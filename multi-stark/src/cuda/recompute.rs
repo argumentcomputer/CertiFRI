@@ -21,11 +21,12 @@ use p3_matrix::{Dimensions, Matrix, dense::RowMajorMatrix};
 use p3_util::{log2_strict_usize, reverse_bits_len};
 
 use super::mmcs::{MAX_DEVICE_LEAF_ROW_BYTES, pack_host_matrix_rows};
-use super::v7_mmcs::CudaV7MixedMerkleTree;
+use super::v7_mmcs::{CudaV7AsyncHashJob, CudaV7DeviceDigestBuffer, CudaV7MixedMerkleTree};
 use super::{
     CudaDft, CudaLde, CudaMixedMerkleTree, barycentric_device_sums, barycentric_sums,
     device_memory_info, extract_column_panel, host_memory_info, memory_diagnostics_enabled,
-    minimum_free_bytes, scatter_lde_panel, scatter_lde_panel_rows,
+    minimum_free_bytes, scatter_lde_panel, scatter_lde_panel_rows, vandermonde_device_sums,
+    vandermonde_sums,
 };
 use crate::p3_adapter::blake3_simd;
 use crate::p3_adapter::domain_blake2b::{Blake2bDomain, Digest64};
@@ -295,12 +296,16 @@ pub struct RecomputeLde {
     // The trace on the device while any `DeviceTraceHold` lives, so that
     // regenerated row blocks transform it without uploading it again.
     device_trace: Arc<Mutex<DeviceTraceSlot>>,
+    // Cached 1x shifted polynomial coefficients (`IDFT(trace)[r] * shift^r`)
+    // held while any `ShiftedCoeffsHold` lives, so regenerating `4-8` coset
+    // blocks runs ONLY ONE IDFT instead of `4-8` identical IDFTs!
+    shifted_coeffs_cache: Arc<Mutex<ShiftedCoeffsSlot>>,
     trace: RecomputeTrace,
     shift: Goldilocks,
     log_blowup: usize,
     /// When `true`, `trace` stores polynomial coefficients already scaled by
-    /// `Goldilocks::GENERATOR^r` rather than evaluations on the trace subgroup,
-    /// so regeneration runs only a scaled forward NTT without an IDFT.
+    /// `self.shift^r` rather than evaluations on the trace subgroup, so
+    /// regeneration runs only a scaled forward NTT without an IDFT.
     shifted_coeffs: bool,
     dft: CudaDft,
     // The rows the last call to `rows` regenerated, shared by clones: an
@@ -330,6 +335,28 @@ impl Drop for DeviceTraceHold {
     }
 }
 
+#[derive(Default)]
+struct ShiftedCoeffsSlot {
+    holders: usize,
+    coeffs: Option<Arc<CudaLde>>,
+}
+
+/// Keeps a [`RecomputeLde`]'s `1x` shifted polynomial coefficients on the
+/// device until dropped so all coset blocks reuse the single IDFT.
+pub(crate) struct ShiftedCoeffsHold {
+    slot: Arc<Mutex<ShiftedCoeffsSlot>>,
+}
+
+impl Drop for ShiftedCoeffsHold {
+    fn drop(&mut self) {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.holders -= 1;
+        if slot.holders == 0 {
+            slot.coeffs = None;
+        }
+    }
+}
+
 impl std::fmt::Debug for RecomputeLde {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecomputeLde")
@@ -354,6 +381,7 @@ impl RecomputeLde {
         Self {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
+            shifted_coeffs_cache: Arc::default(),
             trace: RecomputeTrace::Host(trace),
             shift,
             log_blowup,
@@ -378,6 +406,7 @@ impl RecomputeLde {
         Self {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
+            shifted_coeffs_cache: Arc::default(),
             trace: RecomputeTrace::Device(trace),
             shift,
             log_blowup,
@@ -401,6 +430,7 @@ impl RecomputeLde {
         Self {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
+            shifted_coeffs_cache: Arc::default(),
             trace: RecomputeTrace::Host(shifted_coeffs),
             shift: Goldilocks::GENERATOR,
             log_blowup,
@@ -411,8 +441,9 @@ impl RecomputeLde {
     }
 
     /// Creates a recomputable LDE backed directly by a GPU-resident 1× shifted-
-    /// coefficient [`CudaLde`] (`trace_values != null`), skipping both inverse
-    /// NTTs and host RAM copies while shrinking Quotient VRAM by `1 << log_blowup`.
+    /// coefficient [`CudaLde`] (`trace_values != null`, `c[r] = a_r * g^r`),
+    /// skipping both inverse NTTs and host RAM copies while shrinking VRAM by
+    /// `1 << log_blowup`.
     pub(crate) fn from_device_shifted_coeffs(
         dft: CudaDft,
         shifted_coeffs: Arc<CudaLde>,
@@ -424,6 +455,7 @@ impl RecomputeLde {
         Self {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
+            shifted_coeffs_cache: Arc::default(),
             trace: RecomputeTrace::Device(shifted_coeffs),
             shift: Goldilocks::GENERATOR,
             log_blowup,
@@ -450,6 +482,16 @@ impl RecomputeLde {
                 self.shift,
                 self.log_blowup,
             )
+        }
+    }
+
+    /// Device-backed analogue of [`Self::with_trace`] (zero host roundtrip).
+    pub(crate) fn with_device_trace(&self, trace: Arc<CudaLde>) -> Self {
+        assert_eq!(trace.height(), self.trace_height());
+        if self.shifted_coeffs {
+            Self::from_device_shifted_coeffs(self.dft.clone(), trace, self.log_blowup)
+        } else {
+            Self::from_device_trace(self.dft.clone(), trace, self.shift, self.log_blowup)
         }
     }
 
@@ -535,6 +577,50 @@ impl RecomputeLde {
         slot.holders += 1;
         Some(DeviceTraceHold {
             slot: Arc::clone(&self.device_trace),
+        })
+    }
+
+    /// Computes and caches `1x` shifted polynomial coefficients
+    /// (`IDFT(trace)[r] * self.shift^r`) on the GPU until the returned hold
+    /// drops, so regenerating `4-8` coset blocks runs ONLY ONE IDFT instead of
+    /// `4-8` identical IDFTs!
+    pub(crate) fn hold_shifted_coeffs(&self, budget: usize) -> Option<ShiftedCoeffsHold> {
+        if self.shifted_coeffs {
+            return None;
+        }
+        #[cfg(test)]
+        if FORCE_NO_TRACE_HOLD.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let mut slot = self
+            .shifted_coeffs_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.coeffs.is_none() {
+            let plan = self
+                .dft
+                .lde_plan(self.trace_height(), self.width(), 0, self.shift);
+            let needed = self
+                .trace_bytes()
+                .saturating_add(plan.scratch_bytes())
+                .saturating_add(plan.constant_bytes());
+            if needed > budget {
+                return None;
+            }
+            let coeffs = match &self.trace {
+                RecomputeTrace::Device(dev) => self.dft.trace_to_shifted_coeffs(dev, self.shift),
+                RecomputeTrace::Host(host) => {
+                    let uploaded = self.dft.upload_trace(host);
+                    self.dft
+                        .trace_to_shifted_coeffs_in_place(&uploaded, self.shift);
+                    uploaded
+                }
+            };
+            slot.coeffs = Some(Arc::new(coeffs));
+        }
+        slot.holders += 1;
+        Some(ShiftedCoeffsHold {
+            slot: Arc::clone(&self.shifted_coeffs_cache),
         })
     }
 
@@ -719,6 +805,30 @@ impl RecomputeLde {
             added_bits <= self.max_added_bits(),
             "LDE row block exceeds the transform domain"
         );
+        let held_coeffs = (!self.shifted_coeffs)
+            .then(|| {
+                self.shifted_coeffs_cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .coeffs
+                    .clone()
+            })
+            .flatten();
+        if let Some(coeffs) = &held_coeffs {
+            let relative_shift = block_shift(
+                Goldilocks::ONE,
+                log2_strict_usize(self.height()),
+                self.log_blowup,
+                added_bits,
+                block,
+            );
+            return self.dft.shifted_coeffs_from_device_trace(
+                coeffs,
+                columns,
+                added_bits,
+                relative_shift,
+            );
+        }
         let held = match &self.trace {
             RecomputeTrace::Device(dev) => Some(Arc::clone(dev)),
             RecomputeTrace::Host(_) => self
@@ -796,28 +906,22 @@ impl RecomputeLde {
         lde
     }
 
-    /// Calls `f(first_column, panel)` for column panels covering every
-    /// column of row block `block`, each panel sized to the free device
-    /// memory and dropped once the work `f` queued on the calling thread's
-    /// stream has completed.
-    pub(crate) fn for_each_panel(
+    /// Non-panicking variant of [`Self::for_each_panel`]: returns `false` if
+    /// even a single column panel cannot fit in currently free device memory.
+    pub(crate) fn try_for_each_panel(
         &self,
         added_bits: usize,
         block: usize,
         mut f: impl FnMut(usize, &CudaLde),
-    ) {
+    ) -> bool {
         let (free, _) = device_memory_info(self.device_id());
         let safe_budget = free.saturating_mul(3) / 4;
-        let columns = self
+        let Some(columns) = self
             .panel_columns(added_bits, safe_budget)
             .or_else(|| self.panel_columns(added_bits, free))
-            .unwrap_or_else(|| {
-                panic!(
-                    "recomputing an LDE panel of {} rows needs {} free device bytes, {free} available",
-                    self.trace_height() << added_bits,
-                    self.panel_device_bytes(1, added_bits),
-                )
-            });
+        else {
+            return false;
+        };
         if memory_diagnostics_enabled() {
             eprintln!(
                 "[multi-stark/cuda] recompute LDE panels: rows={} width={} panel_cols={columns} block={block} free={free}",
@@ -831,6 +935,27 @@ impl RecomputeLde {
             f(start, &lde);
             super::synchronize_calling_stream(self.device_id());
         }
+        true
+    }
+
+    /// Calls `f(first_column, panel)` for column panels covering every
+    /// column of row block `block`, each panel sized to the free device
+    /// memory and dropped once the work `f` queued on the calling thread's
+    /// stream has completed.
+    pub(crate) fn for_each_panel(
+        &self,
+        added_bits: usize,
+        block: usize,
+        f: impl FnMut(usize, &CudaLde),
+    ) {
+        if !self.try_for_each_panel(added_bits, block, f) {
+            let (free, _) = device_memory_info(self.device_id());
+            panic!(
+                "recomputing an LDE panel of {} rows needs {} free device bytes, {free} available",
+                self.trace_height() << added_bits,
+                self.panel_device_bytes(1, added_bits),
+            );
+        }
     }
 
     /// The point of row `index` of the committed LDE: `shift · ω_N^{rev(index)}`.
@@ -841,16 +966,13 @@ impl RecomputeLde {
                 .exp_u64(reverse_bits_len(index, log_height) as u64)
     }
 
-    /// Rows `indices` of the committed LDE interpolated from the trace on the
-    /// device, `p(x) = (x^n − 1)/n · Σ_j T_j ω^j / (x − ω^j)`, when that is
-    /// cheaper than regenerating the row blocks holding them. Each row costs
-    /// one multiply-add per trace cell, while regenerating a block uploads
-    /// the trace and transforms it at about `log n` multiplies per output
-    /// cell, so up to `16 · 2^log_blowup` rows are interpolated.
+    /// Rows `indices` of the committed LDE evaluated directly from the 1×
+    /// trace (or 1× shifted coefficients) on the device when cheaper than
+    /// regenerating all coset blocks. Threshold is `128 << log_blowup` (`1024`
+    /// at `lb=3`), raised to `256 << log_blowup` (`2048`) for `H >= 2^25` so
+    /// `drop_levels = 2..3` Merkle openings (`374..1496` rows) ALWAYS hit the
+    /// tiled GPU kernel instead of regenerating 8 full coset blocks!
     fn rows_from_trace(&self, indices: &[usize]) -> Option<Vec<Vec<Goldilocks>>> {
-        if self.shifted_coeffs {
-            return None;
-        }
         #[cfg(test)]
         if FORCE_REGENERATED_ROWS.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
@@ -858,8 +980,35 @@ impl RecomputeLde {
         let mut unique = indices.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        if unique.len() > 32 << self.log_blowup {
+        let max_direct_rows = if self.height() >= (1usize << 25) {
+            256usize << self.log_blowup
+        } else {
+            128usize << self.log_blowup
+        };
+        if unique.len() > max_direct_rows {
             return None;
+        }
+        if self.shifted_coeffs {
+            let log_height = log2_strict_usize(self.height());
+            let omega_n = Goldilocks::two_adic_generator(log_height);
+            let u_points: Vec<Goldilocks> = unique
+                .iter()
+                .map(|&index| omega_n.exp_u64(reverse_bits_len(index, log_height) as u64))
+                .collect();
+            let rows = match &self.trace {
+                RecomputeTrace::Host(host) => vandermonde_sums(self.device_id(), host, &u_points),
+                RecomputeTrace::Device(dev) => {
+                    vandermonde_device_sums(self.device_id(), dev, &u_points)
+                }
+            };
+            return Some(
+                indices
+                    .iter()
+                    .map(|index| {
+                        rows[unique.binary_search(index).expect("deduplicated row")].clone()
+                    })
+                    .collect(),
+            );
         }
         let log_trace_height = log2_strict_usize(self.trace_height());
         let points: Vec<Goldilocks> = unique.iter().map(|&index| self.lde_point(index)).collect();
@@ -1404,9 +1553,350 @@ fn hash_height_group_with_salt(
     digests
 }
 
-/// Protocol `v7` (`BLAKE2b-512`, `64 B` digests) leaf hashing of a Merkle
-/// height group whose matrices are all regenerated from 1× traces in coset
-/// row blocks sized to free VRAM, hashing every block directly on GPU.
+/// Protocol `v7` / `v7-zk` (`BLAKE2b-512`, `64 B` digests) direct-to-GPU leaf
+/// hashing of a Merkle height group whose matrices are regenerated from 1×
+/// traces:
+///   1. Allocates ONE GPU [`CudaV7DeviceDigestBuffer`] (`2 * height` capacity
+///      when `full_tree_capacity == true` so [`CudaV7MixedMerkleTree::from_hybrid_device`]
+///      takes ownership zero-copy, eliminating 1–4 GiB host digest roundtrips!).
+///   2. Caches 1× IDFT (`ShiftedCoeffsHold`) across coset blocks when `blocks > 1`
+///      and VRAM permits (cutting NTT work nearly in half!).
+///   3. Overlaps `sppark` NTT (block `b+1`) with `BLAKE2b-512` hashing (block `b`)
+///      across 2 CUDA streams when 2 blocks fit in VRAM.
+///   4. Streams column panels (`panel_words % 16 == 0`) through the same GPU
+///      digest buffer whenever even a single `1×` coset block of all matrices
+///      exceeds free VRAM (Lever 3C: `ld = 22..24` in `< 45 GiB` VRAM, zero
+///      panics and zero CPU fallback!).
+pub(crate) fn hash_height_group_v7_device(
+    sources: &[&RecomputeLde],
+    leaf_domain: Blake2bDomain,
+    salt_seed: Option<&[u8; 32]>,
+    full_tree_capacity: bool,
+) -> Result<CudaV7DeviceDigestBuffer, String> {
+    if sources.is_empty() {
+        return Err("v7 recompute height group is empty".into());
+    }
+    let first = sources[0];
+    let height = first.height();
+    let trace_height = first.trace_height();
+    let log_blowup = first.log_blowup();
+    let device_id = first.device_id();
+    assert!(sources.iter().all(|source| source.height() == height
+        && source.trace_height() == trace_height
+        && source.device_id() == device_id));
+
+    let capacity_rows = if full_tree_capacity {
+        height
+            .checked_mul(2)
+            .ok_or_else(|| "v7 device digest buffer capacity overflow".to_string())?
+    } else {
+        height
+    };
+    let mut digest_buf = CudaV7DeviceDigestBuffer::try_new(device_id, height, capacity_rows)?;
+
+    let mut unique: Vec<&RecomputeLde> = Vec::new();
+    let slots: Vec<usize> = sources
+        .iter()
+        .map(|source| {
+            unique
+                .iter()
+                .position(|candidate| candidate.same_lde(source))
+                .unwrap_or_else(|| {
+                    unique.push(source);
+                    unique.len() - 1
+                })
+        })
+        .collect();
+    let unique_width: usize = unique.iter().map(|source| source.width()).sum();
+    let total_words: usize = sources.iter().map(|source| source.width()).sum();
+
+    let (free_after_buf, _) = device_memory_info(device_id);
+    let safe_free = free_after_buf.saturating_mul(4) / 5;
+    let block_output_bytes = |bits: usize| {
+        (trace_height << bits)
+            .saturating_mul(unique_width)
+            .saturating_mul(size_of::<Goldilocks>())
+    };
+    let max_bits = first.max_added_bits();
+    let single_col_scratch = |bits: usize| {
+        unique
+            .iter()
+            .map(|source| source.transform_bytes(1, bits))
+            .max()
+            .unwrap_or(0)
+    };
+    let fits_budget = |bits: usize, held: usize, budget: usize| {
+        block_output_bytes(bits)
+            .saturating_add(single_col_scratch(bits))
+            .saturating_add(held)
+            <= budget
+    };
+
+    // Prefer caching 1x shifted polynomial coefficients (eliminates `blocks - 1`
+    // redundant IDFTs across coset blocks!). Fall back to holding raw 1x host
+    // traces on device if shifted-coeff caching does not fit.
+    let mut coeff_holds: Vec<ShiftedCoeffsHold> = Vec::new();
+    let mut trace_holds: Vec<DeviceTraceHold> = Vec::new();
+    let full_block_fits_0 = fits_budget(0, 0, free_after_buf);
+    if log_blowup > 0 && full_block_fits_0 {
+        let min_block_need = block_output_bytes(0).saturating_add(single_col_scratch(0));
+        for source in &unique {
+            if !source.is_shifted_coeffs() {
+                let (cur_free, _) = device_memory_info(device_id);
+                let hold_budget = cur_free
+                    .saturating_sub(min_block_need)
+                    .saturating_sub(minimum_free_bytes());
+                if let Some(hold) = source.hold_shifted_coeffs(hold_budget) {
+                    coeff_holds.push(hold);
+                } else if !source.is_device_backed()
+                    && let Some(hold) = source.hold_device_trace(hold_budget)
+                {
+                    trace_holds.push(hold);
+                }
+            } else if !source.is_device_backed() {
+                let (cur_free, _) = device_memory_info(device_id);
+                let hold_budget = cur_free
+                    .saturating_sub(min_block_need)
+                    .saturating_sub(minimum_free_bytes());
+                if let Some(hold) = source.hold_device_trace(hold_budget) {
+                    trace_holds.push(hold);
+                }
+            }
+        }
+    }
+
+    let (free_now, _) = device_memory_info(device_id);
+    let safe_now = free_now.saturating_mul(4) / 5;
+    let chosen_bits = (0..=max_bits)
+        .rev()
+        .find(|&bits| fits_budget(bits, 0, safe_now))
+        .or_else(|| (0..=max_bits).rev().find(|&bits| fits_budget(bits, 0, free_now)));
+
+    let mut regenerate_time = std::time::Duration::ZERO;
+    let mut hash_time = std::time::Duration::ZERO;
+
+    if let Some(added_bits) = chosen_bits {
+        let block_rows = trace_height << added_bits;
+        let blocks = 1usize << (log_blowup - added_bits);
+        let enable_overlap = blocks >= 2
+            && block_output_bytes(added_bits)
+                .saturating_mul(2)
+                .saturating_add(single_col_scratch(added_bits))
+                <= safe_now;
+        if memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] v7 direct-device recompute hash: height={height} unique_width={unique_width} block_rows={block_rows} blocks={blocks} cached_idfts={} overlap={enable_overlap} free={free_now}",
+                coeff_holds.len(),
+            );
+        }
+
+        let mut prev_job: Option<(CudaV7AsyncHashJob, Vec<Vec<CudaLde>>)> = None;
+        for block in 0..blocks {
+            let regenerate_started = std::time::Instant::now();
+            let column_bytes = block_rows * size_of::<Goldilocks>();
+            let mut pending_columns = unique_width;
+            let mut panels: Vec<Vec<CudaLde>> = Vec::with_capacity(unique.len());
+            for source in &unique {
+                let mut source_panels = Vec::new();
+                let mut start = 0;
+                while start < source.width() {
+                    let (cur_free, _) = device_memory_info(device_id);
+                    let transient_budget =
+                        cur_free.saturating_sub(pending_columns.saturating_mul(column_bytes));
+                    let columns = source.transform_columns(
+                        added_bits,
+                        transient_budget,
+                        source.width() - start,
+                    );
+                    source_panels.push(source.block_panel(
+                        added_bits,
+                        block,
+                        start..start + columns,
+                    ));
+                    start += columns;
+                    pending_columns -= columns;
+                }
+                panels.push(source_panels);
+            }
+            regenerate_time += regenerate_started.elapsed();
+
+            let hash_started = std::time::Instant::now();
+            if let Some((job, prev_panels)) = prev_job.take() {
+                job.wait_on_default_stream();
+                drop(prev_panels);
+            }
+            let lde_refs: Vec<&CudaLde> = slots
+                .iter()
+                .flat_map(|&slot| panels[slot].iter())
+                .collect();
+            if enable_overlap {
+                let job = digest_buf.hash_device_panel_async(
+                    block * block_rows,
+                    block_rows,
+                    &lde_refs,
+                    None,
+                    leaf_domain,
+                    salt_seed,
+                    height,
+                    block * block_rows,
+                    true,
+                    true,
+                    0,
+                );
+                prev_job = Some((job, panels));
+            } else {
+                digest_buf.hash_device_panel(
+                    block * block_rows,
+                    block_rows,
+                    &lde_refs,
+                    None,
+                    leaf_domain,
+                    salt_seed,
+                    height,
+                    block * block_rows,
+                    true,
+                    true,
+                    0,
+                );
+                drop(panels);
+            }
+            hash_time += hash_started.elapsed();
+        }
+        if let Some((job, prev_panels)) = prev_job.take() {
+            job.wait_on_default_stream();
+            drop(prev_panels);
+        }
+    } else {
+        // Lever 3C streaming column-panel path (`ld = 22..24`): even a single
+        // 1x coset block of ALL matrices exceeds free VRAM! Stream column panels
+        // with `panel_words % 16 == 0` (exact 128-byte BLAKE2b blocks), keeping
+        // intermediate chaining state `h[8]` directly inside `digest_buf`!
+        let block_rows = trace_height;
+        let blocks = 1usize << log_blowup;
+        let col_bytes = block_rows
+            .saturating_mul(size_of::<Goldilocks>())
+            .max(size_of::<Goldilocks>());
+        let scratch16 = unique
+            .iter()
+            .map(|s| s.transform_bytes(s.width().min(16), 0))
+            .max()
+            .unwrap_or(0);
+        let usable = safe_free
+            .saturating_sub(scratch16)
+            .saturating_sub(minimum_free_bytes());
+        let mut panel_cap_words = ((usable / col_bytes) / 16) * 16;
+        if panel_cap_words == 0 {
+            let tight_usable = free_after_buf.saturating_sub(scratch16);
+            panel_cap_words = ((tight_usable / col_bytes) / 16) * 16;
+        }
+        if panel_cap_words < 16 && total_words > 16 {
+            return Err(format!(
+                "v7 column-panel streaming cannot fit 16 columns of {block_rows} rows in {free_after_buf} B VRAM"
+            ));
+        }
+        let panel_cap_words = panel_cap_words.max(16);
+
+        // Cache 1x shifted coeffs for individual sources if headroom permits.
+        let panel_reserve = panel_cap_words
+            .saturating_mul(col_bytes)
+            .saturating_add(scratch16)
+            .saturating_add(minimum_free_bytes());
+        if blocks > 1 {
+            for source in &unique {
+                if !source.is_shifted_coeffs() {
+                    let (cur_free, _) = device_memory_info(device_id);
+                    if let Some(hold) =
+                        source.hold_shifted_coeffs(cur_free.saturating_sub(panel_reserve))
+                    {
+                        coeff_holds.push(hold);
+                    }
+                }
+            }
+        }
+
+        if memory_diagnostics_enabled() {
+            eprintln!(
+                "[multi-stark/cuda] v7 Lever-3C column-panel streaming hash: height={height} total_words={total_words} block_rows={block_rows} blocks={blocks} panel_cap_words={panel_cap_words} cached_idfts={} free={free_after_buf}",
+                coeff_holds.len(),
+            );
+        }
+
+        // Precompute `(source_idx, col_start..col_end)` slices for each panel.
+        let mut mat_starts = Vec::with_capacity(sources.len());
+        let mut acc_w = 0usize;
+        for s in sources {
+            mat_starts.push((acc_w, acc_w + s.width()));
+            acc_w += s.width();
+        }
+        let mut panel_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < total_words {
+            let rem = total_words - cursor;
+            let take = if rem <= panel_cap_words {
+                rem
+            } else {
+                // `rem > panel_cap_words >= 16` => at least 1 word remains for
+                // subsequent panels, preserving RFC 7693 non-final block rules!
+                panel_cap_words
+            };
+            panel_ranges.push((cursor, cursor + take));
+            cursor += take;
+        }
+
+        for block in 0..blocks {
+            for (p_idx, &(w_start, w_end)) in panel_ranges.iter().enumerate() {
+                let is_first = p_idx == 0;
+                let is_last = p_idx + 1 == panel_ranges.len();
+                let prev_bytes = (w_start as u64) * 8;
+                let regenerate_started = std::time::Instant::now();
+                let mut slice_ldes: Vec<CudaLde> = Vec::new();
+                for (m_idx, &(m_start, m_end)) in mat_starts.iter().enumerate() {
+                    let ov_start = w_start.max(m_start);
+                    let ov_end = w_end.min(m_end);
+                    if ov_start < ov_end {
+                        let c0 = ov_start - m_start;
+                        let c1 = ov_end - m_start;
+                        slice_ldes.push(sources[m_idx].block_panel(0, block, c0..c1));
+                    }
+                }
+                regenerate_time += regenerate_started.elapsed();
+                let hash_started = std::time::Instant::now();
+                let lde_refs: Vec<&CudaLde> = slice_ldes.iter().collect();
+                digest_buf.hash_device_panel(
+                    block * block_rows,
+                    block_rows,
+                    &lde_refs,
+                    None,
+                    leaf_domain,
+                    salt_seed,
+                    height,
+                    block * block_rows,
+                    is_first,
+                    is_last,
+                    prev_bytes,
+                );
+                drop(slice_ldes);
+                hash_time += hash_started.elapsed();
+            }
+        }
+    }
+
+    drop(trace_holds);
+    drop(coeff_holds);
+    if memory_diagnostics_enabled() {
+        eprintln!(
+            "[multi-stark/cuda] v7 direct-device recompute hash height={height}: regenerate {:.3}s, hash {:.3}s",
+            regenerate_time.as_secs_f64(),
+            hash_time.as_secs_f64(),
+        );
+    }
+    Ok(digest_buf)
+}
+
+/// Protocol `v7` (`BLAKE2b-512`, `64 B` digests) host-digest fallback leaf
+/// hashing of a Merkle height group whose matrices are regenerated from 1×
+/// traces (used only when the GPU cannot allocate a full-height device digest
+/// buffer; never panics on low VRAM).
 pub(crate) fn hash_height_group_v7(
     sources: &[&RecomputeLde],
     leaf_domain: Blake2bDomain,
@@ -1476,78 +1966,150 @@ pub(crate) fn hash_height_group_v7(
             })
             .collect()
     });
-    let added_bits = held_bits
+    let gpu_bits = held_bits
         .or_else(|| (0..=max_bits).rev().find(|&bits| fits(bits, 0)))
-        .or_else(|| (0..=max_bits).rev().find(|&bits| fits_budget(bits, 0, free)))
-        .expect("v7 recompute height group cannot fit even one 1x coset block in VRAM");
-    let block_rows = trace_height << added_bits;
-    let blocks = 1usize << (log_blowup - added_bits);
-    if memory_diagnostics_enabled() {
-        eprintln!(
-            "[multi-stark/cuda] v7 recompute commit hash: height={height} unique_width={unique_width} block_rows={block_rows} blocks={blocks} held_traces={} free={free}",
-            holds.len(),
-        );
-    }
+        .or_else(|| (0..=max_bits).rev().find(|&bits| fits_budget(bits, 0, free)));
 
     let mut digests = vec![[0u64; 8]; height];
-    let mut regenerate_time = std::time::Duration::ZERO;
-    let mut hash_time = std::time::Duration::ZERO;
-    for block in 0..blocks {
-        let out = &mut digests[block * block_rows..(block + 1) * block_rows];
-        let regenerate_started = std::time::Instant::now();
-        let column_bytes = block_rows * size_of::<Goldilocks>();
-        let mut pending_columns = unique_width;
-        let mut panels: Vec<Vec<CudaLde>> = Vec::with_capacity(unique.len());
-        for source in &unique {
-            let mut source_panels = Vec::new();
-            let mut start = 0;
-            while start < source.width() {
-                let (free, _) = device_memory_info(device_id);
-                let transient_budget = free
-                    .saturating_sub(pending_columns.saturating_mul(column_bytes))
-                    .saturating_sub(block_rows.saturating_mul(64));
-                let columns = source.transform_columns(
-                    added_bits,
-                    transient_budget,
-                    source.width() - start,
-                );
-                source_panels.push(source.block_panel(
-                    added_bits,
-                    block,
-                    start..start + columns,
-                ));
-                start += columns;
-                pending_columns -= columns;
+    if let Some(added_bits) = gpu_bits {
+        let block_rows = trace_height << added_bits;
+        let blocks = 1usize << (log_blowup - added_bits);
+        for block in 0..blocks {
+            let out = &mut digests[block * block_rows..(block + 1) * block_rows];
+            let column_bytes = block_rows * size_of::<Goldilocks>();
+            let mut pending_columns = unique_width;
+            let mut panels: Vec<Vec<CudaLde>> = Vec::with_capacity(unique.len());
+            for source in &unique {
+                let mut source_panels = Vec::new();
+                let mut start = 0;
+                while start < source.width() {
+                    let (free, _) = device_memory_info(device_id);
+                    let transient_budget = free
+                        .saturating_sub(pending_columns.saturating_mul(column_bytes))
+                        .saturating_sub(block_rows.saturating_mul(64));
+                    let columns = source.transform_columns(
+                        added_bits,
+                        transient_budget,
+                        source.width() - start,
+                    );
+                    source_panels.push(source.block_panel(
+                        added_bits,
+                        block,
+                        start..start + columns,
+                    ));
+                    start += columns;
+                    pending_columns -= columns;
+                }
+                panels.push(source_panels);
             }
-            panels.push(source_panels);
+            let resident: Vec<Option<&CudaLde>> = slots
+                .iter()
+                .flat_map(|&slot| panels[slot].iter().map(Some))
+                .collect();
+            let host: Vec<Option<&RowMajorMatrix<Goldilocks>>> = vec![None; resident.len()];
+            CudaV7MixedMerkleTree::hash_hybrid_height_group_into(
+                device_id,
+                &resident,
+                &host,
+                leaf_domain,
+                salt_seed,
+                height,
+                block * block_rows,
+                out,
+            );
         }
-        regenerate_time += regenerate_started.elapsed();
-        let hash_started = std::time::Instant::now();
-        let resident: Vec<Option<&CudaLde>> = slots
-            .iter()
-            .flat_map(|&slot| panels[slot].iter().map(Some))
-            .collect();
-        let host: Vec<Option<&RowMajorMatrix<Goldilocks>>> = vec![None; resident.len()];
-        CudaV7MixedMerkleTree::hash_hybrid_height_group_into(
-            device_id,
-            &resident,
-            &host,
-            leaf_domain,
-            salt_seed,
-            height,
-            block * block_rows,
-            out,
-        );
-        hash_time += hash_started.elapsed();
+    } else {
+        // Non-panicking CPU fallback when VRAM shrinks below a 1x coset block.
+        use p3_maybe_rayon::prelude::*;
+        let block_rows = trace_height;
+        let blocks = 1usize << log_blowup;
+        for block in 0..blocks {
+            let host_blocks: Vec<RowMajorMatrix<Goldilocks>> = unique
+                .iter()
+                .map(|source| {
+                    let mut mat = RowMajorMatrix::new(
+                        crate::hugepage::alloc_hugepage_p3_zero_vec::<Goldilocks>(
+                            block_rows * source.width(),
+                        ),
+                        source.width(),
+                    );
+                    if !source.try_for_each_panel(0, block, |start, lde| {
+                        scatter_lde_panel(&mut mat, lde, start);
+                    }) {
+                        use p3_dft::TwoAdicSubgroupDft;
+                        use p3_matrix::bitrev::BitReversibleMatrix;
+                        let dft = p3_dft::Radix2DitParallel::<Goldilocks>::default();
+                        let host_mat = if let Some(h) = source.as_host_trace() {
+                            (**h).clone()
+                        } else {
+                            source
+                                .device_trace_handle()
+                                .expect("recompute source missing backing trace")
+                                .to_row_major_matrix()
+                        };
+                        if source.is_shifted_coeffs() {
+                            let rel_shift = block_shift(
+                                Goldilocks::ONE,
+                                log2_strict_usize(height),
+                                log_blowup,
+                                0,
+                                block,
+                            );
+                            let mut scaled = host_mat;
+                            let w = scaled.width();
+                            let mut p = Goldilocks::ONE;
+                            for r in 0..scaled.height() {
+                                if p != Goldilocks::ONE {
+                                    for v in &mut scaled.values[r * w..(r + 1) * w] {
+                                        *v *= p;
+                                    }
+                                }
+                                p *= rel_shift;
+                            }
+                            mat = dft
+                                .dft_batch(scaled)
+                                .bit_reverse_rows()
+                                .to_row_major_matrix();
+                        } else {
+                            let bshift = block_shift(
+                                source.shift(),
+                                log2_strict_usize(height),
+                                log_blowup,
+                                0,
+                                block,
+                            );
+                            mat = dft
+                                .coset_lde_batch(host_mat, 0, bshift)
+                                .bit_reverse_rows()
+                                .to_row_major_matrix();
+                        }
+                    }
+                    mat
+                })
+                .collect();
+            let out = &mut digests[block * block_rows..(block + 1) * block_rows];
+            let base_row = block * block_rows;
+            out.par_iter_mut().enumerate().for_each(|(r, slot_out)| {
+                let mut st = leaf_domain.state();
+                for &s_idx in &slots {
+                    let row = host_blocks[s_idx].row(r).unwrap();
+                    for elem in row {
+                        st.update(&elem.as_canonical_u64().to_le_bytes());
+                    }
+                }
+                if let Some(seed) = salt_seed {
+                    let salt =
+                        crate::p3_adapter::v7_zk::derive_v7_leaf_salt(seed, height, base_row + r);
+                    st.update(&salt);
+                }
+                let hash = st.finalize();
+                let mut bytes = [0u8; 64];
+                bytes.copy_from_slice(hash.as_bytes());
+                *slot_out = crate::p3_adapter::domain_blake2b::bytes_to_digest64(&bytes);
+            });
+        }
     }
     drop(holds);
-    if memory_diagnostics_enabled() {
-        eprintln!(
-            "[multi-stark/cuda] v7 recompute commit hash height={height}: regenerate {:.3}s, hash {:.3}s",
-            regenerate_time.as_secs_f64(),
-            hash_time.as_secs_f64(),
-        );
-    }
     digests
 }
 

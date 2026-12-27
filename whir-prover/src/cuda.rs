@@ -437,7 +437,10 @@ impl<T> GpuBuf<T> {
     }
 
     pub(crate) fn copy_from_slice_at(&mut self, offset: usize, slice: &[T]) -> Result<(), CudaError> {
-        assert!(offset + slice.len() <= self.len);
+        let end = offset
+            .checked_add(slice.len())
+            .expect("GpuBuf::copy_from_slice_at offset + len overflow");
+        assert!(end <= self.len);
         if !slice.is_empty() {
             let bytes = size_of_val(slice);
             check_cuda(
@@ -462,7 +465,9 @@ impl<T> GpuBuf<T> {
         assert!(count <= self.len);
         let mut out = vec![T::default(); count];
         if count > 0 {
-            let bytes = count * size_of::<T>();
+            let bytes = count
+                .checked_mul(size_of::<T>())
+                .expect("GpuBuf::copy_to_vec byte size overflow");
             check_cuda(
                 unsafe {
                     whir_cuda_memcpy_d2h(
@@ -696,7 +701,11 @@ impl CudaContext {
         )?;
 
         let d_lde0 = if !d_lde_ptr.is_null() {
-            Some(unsafe { GpuBuf::from_raw(self.device, d_lde_ptr, params.num_cols * domain_len) })
+            let lde_elems = params
+                .num_cols
+                .checked_mul(domain_len)
+                .expect("WHIR base LDE element count overflow");
+            Some(unsafe { GpuBuf::from_raw(self.device, d_lde_ptr, lde_elems) })
         } else {
             None
         };
@@ -800,7 +809,10 @@ impl CudaContext {
         )?;
 
         let d_lde0 = if !d_lde_ptr.is_null() {
-            Some(unsafe { GpuBuf::from_raw(self.device, d_lde_ptr, total_cols * domain_len) })
+            let lde_elems = total_cols
+                .checked_mul(domain_len)
+                .expect("WHIR ZK base LDE element count overflow");
+            Some(unsafe { GpuBuf::from_raw(self.device, d_lde_ptr, lde_elems) })
         } else {
             None
         };

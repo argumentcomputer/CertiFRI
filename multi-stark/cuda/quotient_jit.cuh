@@ -200,14 +200,61 @@ inline size_t configured_jit_workers() {
     return val;
 }
 
+inline void jit_mkdir_p(const std::string& path) {
+    if (path.empty()) return;
+    std::string cur;
+    cur.reserve(path.size());
+    size_t i = 0;
+    if (path[0] == '/') {
+        cur.push_back('/');
+        i = 1;
+    }
+    while (i < path.size()) {
+        const size_t slash = path.find('/', i);
+        const size_t end = (slash == std::string::npos) ? path.size() : slash;
+        if (end > i) {
+            if (!cur.empty() && cur.back() != '/') cur.push_back('/');
+            cur.append(path, i, end - i);
+            (void)mkdir(cur.c_str(), 0755);
+        }
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+    }
+}
+
 inline const std::string& configured_jit_cache_dir() {
     static const std::string* dir = []() {
         auto* s = new std::string();
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_CACHE_DIR");
         if (raw != nullptr && raw[0] != '\0') {
+            if (strcmp(raw, "0") == 0 || strcmp(raw, "off") == 0 ||
+                strcmp(raw, "OFF") == 0 || strcmp(raw, "none") == 0 ||
+                strcmp(raw, "false") == 0) {
+                return s;
+            }
             *s = raw;
-            (void)mkdir(s->c_str(), 0755);
+            jit_mkdir_p(*s);
+            return s;
         }
+        auto try_dir = [&](const std::string& cand) -> bool {
+            if (cand.empty()) return false;
+            jit_mkdir_p(cand);
+            if (access(cand.c_str(), W_OK | X_OK) == 0) {
+                *s = cand;
+                return true;
+            }
+            return false;
+        };
+        if (const char* xdg = getenv("XDG_CACHE_HOME"); xdg != nullptr && xdg[0] != '\0') {
+            if (try_dir(std::string(xdg) + "/ix-qjit")) return s;
+        }
+        if (const char* home = getenv("HOME"); home != nullptr && home[0] != '\0') {
+            if (try_dir(std::string(home) + "/.cache/ix-qjit")) return s;
+        }
+        char fallback[96];
+        snprintf(fallback, sizeof(fallback), "/tmp/ix-qjit-cache-%lu",
+                 static_cast<unsigned long>(getuid()));
+        (void)try_dir(std::string(fallback));
         return s;
     }();
     return *dir;
@@ -681,6 +728,8 @@ struct JitCompiledKernel {
     uint32_t group_size = 0;
     uint64_t hash0 = 0;
     uint64_t hash1 = 0;
+    uint64_t ptx_hash0 = 0;
+    uint64_t ptx_hash1 = 0;
     // Exact structural key for collision-free lookup:
     std::vector<uint8_t> nodes_bytes;
     std::vector<uint32_t> root_nodes;
@@ -717,6 +766,8 @@ struct JitWorkCounter {
     uint32_t group_size = 0;
     uint64_t hash0 = 0;
     uint64_t hash1 = 0;
+    uint64_t ptx_hash0 = 0;
+    uint64_t ptx_hash1 = 0;
     uint64_t cumulative_work = 0;
 };
 
@@ -760,13 +811,14 @@ inline std::string jit_disk_cache_path(const JitCompiledKernel* e,
                                        unsigned int opt_level, unsigned int max_regs) {
     const std::string& dir = configured_jit_cache_dir();
     if (dir.empty()) return std::string();
-    char buf[256];
+    char buf[320];
     snprintf(buf, sizeof(buf),
-             "%s/qjit_v6_sm%d%d_e%u_o%u_r%u_c%zu_%016llx_%016llx.cubin",
+             "%s/qjit_v7_sm%d%d_e%u_o%u_r%u_c%zu_%016llx_%016llx_%016llx.cubin",
              dir.c_str(), e->sm_major, e->sm_minor, e->ext_degree,
              opt_level, max_regs, configured_jit_chunk_nodes(),
              static_cast<unsigned long long>(e->hash0),
-             static_cast<unsigned long long>(e->hash1));
+             static_cast<unsigned long long>(e->hash1),
+             static_cast<unsigned long long>(e->ptx_hash0 ^ e->ptx_hash1));
     return std::string(buf);
 }
 

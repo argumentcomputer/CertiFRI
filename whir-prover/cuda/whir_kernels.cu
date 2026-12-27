@@ -1153,7 +1153,9 @@ int whir_cuda_commit_base_oracle(
     int keep_resident,
     uint64_t** d_lde_resident_out,
     Digest64* h_nodes_out) noexcept {
-    if (d_in_cols == nullptr || h_nodes_out == nullptr || num_cols == 0U || cut > 8U) {
+    if (device < 0 || d_in_cols == nullptr || h_nodes_out == nullptr || num_cols == 0U ||
+        cut > 8U || log_inv_rate >= 32U || log_n > 32U ||
+        log_inv_rate > 32U - log_n) {
         return WHIR_ERR_INVALID_ARG;
     }
     const uint32_t log_domain = log_n + log_inv_rate;
@@ -1168,6 +1170,9 @@ int whir_cuda_commit_base_oracle(
 
     const size_t n = static_cast<size_t>(1U) << log_n;
     const size_t d = static_cast<size_t>(1U) << log_domain;
+    if (static_cast<size_t>(num_cols) > (SIZE_MAX / sizeof(uint64_t)) / d) {
+        return WHIR_ERR_INVALID_ARG;
+    }
     const size_t num_leaves = static_cast<size_t>(1U) << depth;
     const size_t total_nodes = ((2U * num_leaves) >> cut) - 1U;
     const uint32_t total_q = 1U << log_inv_rate;

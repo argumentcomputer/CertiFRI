@@ -39,23 +39,28 @@ use p3_util::linear_map::LinearMap;
 use p3_util::{log2_strict_usize, reverse_slice_index_bits};
 
 use super::pcs::bit_reversed_coset;
+use super::recompute::RecomputeLde;
 use super::v7_hiding_mmcs::{
     CudaV7HidingChallengeMmcs, CudaV7HidingFriMmcs, CudaV7HidingMmcs, CudaV7HidingMmcsData,
 };
 use super::v7_pcs::{
-    CudaV7FriWorkspace, CudaV7ReducedOpening, ext5_from_goldilocks, ext5_to_u64,
-    v7_accelerated_quotient_values_from_ldes, v7_accelerated_stage_1_pins_from_ldes,
-    v7_accelerated_witness_pins, v7_batch_temp_cap, v7_coset_selectors, v7_fri_fold_resident,
-    v7_lookup_scan_circuit, v7_quotient_gather_slices_zk_batch, v7_zk_interleave_1x_to_lde,
-    v7_zk_randomizer_lde_prep,
+    CudaV7FriWorkspace, CudaV7ReducedOpening, V7RecomputedReduction, ext5_from_goldilocks,
+    ext5_to_u64, v7_accelerated_quotient_values_from_ldes, v7_accelerated_stage_1_pins_from_ldes,
+    v7_accelerated_stage_1_pins_mixed, v7_accelerated_witness_pins, v7_batch_temp_cap,
+    v7_coset_selectors, v7_fri_fold_resident, v7_interpolate_recomputed_batch,
+    v7_lookup_scan_circuit_v2, v7_quotient_gather_slices_zk_batch,
+    v7_quotient_shifted_coeffs_zk_from_transformed, v7_reduce_recomputed,
+    v7_zk_interleave_1x_to_lde, v7_zk_interleave_1x_to_trace, v7_zk_randomizer_lde_prep,
+    v7_zk_randomizer_trace_prep,
 };
 use super::v7_plan::{
     V7_EXT5_DEGREE, V7CommitPlacement, V7FriWorkspacePlan, V7InterpolationTask, V7MemoryPlan,
     V7ReductionTask,
 };
 use super::{
-    CudaCosetSelectors, CudaDft, CudaLde, lookup_graph_lde_memory_upper_bound,
-    quotient_graph_supported, quotient_lde_memory_upper_bound, raw_u64,
+    CudaCosetSelectors, CudaDft, CudaLde, QuotientBlockSource,
+    lookup_graph_lde_memory_upper_bound, quotient_eval_regenerated_zk, quotient_graph_supported,
+    quotient_lde_memory_upper_bound, quotient_regenerated_block_bytes_for, raw_u64,
 };
 use crate::config::{BatchRowBudget, ProofConfig, ProtocolVersion, TranscriptMode};
 use crate::p3_adapter::cap::{CapValidatingMmcs, validate_fri_commitment_caps};
@@ -617,6 +622,15 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
             .saturating_add(fri_plan.inv_denom_bytes)
             .saturating_add(fri_plan.coset_bytes)
             .saturating_add(super::minimum_free_bytes());
+        let tree_headroom_target = phase1_needed
+            .saturating_add(fri_plan.fold_and_tree_bytes)
+            .saturating_add(8usize << 30);
+        let initial_free = if initial_free >= tree_headroom_target {
+            initial_free
+        } else {
+            self.mmcs
+                .truncate_device_trees_for_headroom(&datas_ref, tree_headroom_target)
+        };
         let free_after_evict = if initial_free >= phase1_needed {
             initial_free
         } else {
@@ -670,9 +684,11 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
             enum InterpSlot {
                 Ready(Vec<ExtVal5>),
                 GpuSlice(usize, usize),
+                RecompSlot(usize, usize),
             }
             let mut gpu_interp_tasks: Vec<V7InterpolationTask> = Vec::new();
             let mut gpu_output_count = 0usize;
+            let mut recomp_reqs: Vec<(&RecomputeLde, Vec<(ExtVal5, usize, ExtVal5)>)> = Vec::new();
             let layouts: Vec<Vec<Vec<InterpSlot>>> =
                 tracing::info_span!("stark/fri_interpolate").in_scope(|| {
                     let mut out = Vec::with_capacity(commitment_data_with_opening_points.len());
@@ -715,6 +731,31 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                                         scale: ext5_to_u64(scale),
                                     });
                                     mat_slots.push(InterpSlot::GpuSlice(off, w));
+                                }
+                                round_slots.push(mat_slots);
+                            } else if let Some(source) = data.recompute_source(mat_idx) {
+                                let mut mat_slots = Vec::with_capacity(pts.len());
+                                let mut unknown_pts = Vec::new();
+                                let req_idx = recomp_reqs.len();
+                                for (pt_i, &pt) in pts.iter().enumerate() {
+                                    if let Some(row) = crate::traits::known_opening(
+                                        known, round_idx, mat_idx, pt_i,
+                                    ) {
+                                        mat_slots.push(InterpSlot::Ready(row.to_vec()));
+                                    } else {
+                                        let pos = unknown_pts.len();
+                                        let scale =
+                                            (pt.exp_power_of_2(lh) - shift_pow) * inv_h_shift;
+                                        unknown_pts.push((
+                                            pt,
+                                            *inv_offsets.get(&pt).unwrap(),
+                                            scale,
+                                        ));
+                                        mat_slots.push(InterpSlot::RecompSlot(req_idx, pos));
+                                    }
+                                }
+                                if !unknown_pts.is_empty() {
+                                    recomp_reqs.push((source, unknown_pts));
                                 }
                                 round_slots.push(mat_slots);
                             } else if let Some(sp) = spilled_mats[mat_idx] {
@@ -789,6 +830,21 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                 tracing::info_span!("stark/fri_interpolate_gpu")
                     .in_scope(|| workspace.interpolate(&gpu_interp_tasks, gpu_output_count))
             };
+            let mut recomp_results: Vec<Vec<Option<Vec<ExtVal5>>>> = if recomp_reqs.is_empty() {
+                Vec::new()
+            } else {
+                let slices: Vec<(&RecomputeLde, &[(ExtVal5, usize, ExtVal5)])> = recomp_reqs
+                    .iter()
+                    .map(|(src, pts)| (*src, pts.as_slice()))
+                    .collect();
+                tracing::info_span!("stark/fri_interpolate_recomputed")
+                    .in_scope(|| {
+                        v7_interpolate_recomputed_batch(device_id, &mut workspace, &slices)
+                    })
+                    .into_iter()
+                    .map(|rows| rows.into_iter().map(Some).collect())
+                    .collect()
+            };
             let all_opened_values: OpenedValues<ExtVal5> = layouts
                 .into_iter()
                 .map(|round| {
@@ -802,6 +858,9 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                                         InterpSlot::GpuSlice(off, w) => {
                                             gpu_flat[off..off + w].to_vec()
                                         }
+                                        InterpSlot::RecompSlot(ri, pi) => recomp_results[ri][pi]
+                                            .take()
+                                            .expect("recomputed v7-zk opening consumed twice"),
                                     };
                                     challenger.observe_algebra_slice(&ys);
                                     ys
@@ -831,6 +890,7 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
             let mut gpu_reduced: [Option<CudaV7ReducedOpening>; 33] = core::array::from_fn(|_| None);
             let mut cpu_reduced: [Option<Vec<ExtVal5>>; 33] = core::array::from_fn(|_| None);
             let mut gpu_tasks: Vec<V7ReductionTask> = Vec::new();
+            let mut recomputed_jobs: Vec<V7RecomputedReduction<'_>> = Vec::new();
 
             tracing::info_span!("stark/fri_reduce").in_scope(|| {
                 for (((((data, points), (dims, _)), openings_round), cpu_mats), spilled_mats) in
@@ -871,6 +931,14 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                                     row_start: 0,
                                 });
                             }
+                        } else if let Some(source) = data.recompute_source(mat_idx) {
+                            let entries: Vec<(usize, ExtVal5, ExtVal5)> = point_params
+                                .iter()
+                                .map(|&(pt, w_open, rv)| {
+                                    (*inv_offsets.get(&pt).unwrap(), rv, w_open)
+                                })
+                                .collect();
+                            recomputed_jobs.push((source, lh, entries));
                         } else if let Some(sp) = spilled_mats[mat_idx] {
                             let inv_offs: Vec<usize> = point_params
                                 .iter()
@@ -911,6 +979,7 @@ impl<FriMmcs> CudaV7HidingTensorTwoAdicFriPcs<CudaDft, FriMmcs> {
                     }
                 }
                 workspace.reduce(&gpu_tasks, col_weights);
+                v7_reduce_recomputed(&mut workspace, &mut gpu_reduced, &recomputed_jobs, col_weights);
             });
             drop(workspace);
 
@@ -1272,6 +1341,19 @@ where
             lde.copy_rows_to_host(0, poly_height, &mut raw);
             let vals: Vec<Val> = raw.into_iter().map(Val::new).collect();
             let low_coset = RowMajorMatrix::new(vals, width)
+                .bit_reverse_rows()
+                .to_row_major_matrix();
+            return self.re_evaluate_from_lde(low_coset, poly_height, domain);
+        }
+        if let Some(source) = prover_data.recompute_source(idx) {
+            if domain.shift() == Val::GENERATOR && source.height() >= domain_size {
+                let prefix = source.prefix_host(domain_size);
+                return RowMajorMatrixCow::new(Cow::Owned(prefix.values), source.width())
+                    .bit_reverse_rows();
+            }
+            let poly_height = source.trace_height();
+            let low_coset = source
+                .prefix_host(poly_height)
                 .bit_reverse_rows()
                 .to_row_major_matrix();
             return self.re_evaluate_from_lde(low_coset, poly_height, domain);
@@ -1663,9 +1745,6 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             ),
         >,
     ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
-        let inner = self.pcs.inner().inner();
-        let log_blowup = self.commitment_params.log_blowup;
-        let device_id = inner.device_id();
         let items: Vec<(
             TwoAdicMultiplicativeCoset<Val>,
             crate::witness::TraceSource<Val>,
@@ -1676,101 +1755,38 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
         if items.is_empty() {
             return None;
         }
-        let all_supported = items.iter().all(|(_, src, _)| {
-            let h2 = src.height().checked_shl(1).unwrap_or(0);
-            h2 > 0 && CudaDft::supports_cuda_coset_lde(h2, src.width(), log_blowup)
-        });
-        let lde_dims: Vec<Dimensions> = items
-            .iter()
-            .map(|(_, src, _)| Dimensions {
-                width: src.width(),
-                height: (src.height() << 1) << log_blowup,
-            })
+        Some(v7_zk_commit_main_streaming_inner(
+            self.pcs.inner().inner(),
+            items,
+            false,
+        ))
+    }
+
+    fn commit_main_streaming_header_only(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                crate::witness::TraceSource<Val>,
+                bool,
+            ),
+        >,
+    ) -> Option<(crate::config::Com<Self>, crate::config::PcsData<Self>)> {
+        let items: Vec<(
+            TwoAdicMultiplicativeCoset<Val>,
+            crate::witness::TraceSource<Val>,
+            bool,
+        )> = evaluations
+            .map(|(domain, trace, retain_1x)| (domain.into_inner(), trace, retain_1x))
             .collect();
-        let max_scratch = if all_supported {
-            items
-                .iter()
-                .map(|(d, src, _)| {
-                    inner
-                        .dft()
-                        .lde_plan(
-                            src.height() << 1,
-                            src.width(),
-                            log_blowup,
-                            Val::GENERATOR / d.shift(),
-                        )
-                        .scratch_bytes()
-                })
-                .max()
-                .unwrap_or(0)
-        } else {
-            usize::MAX
-        };
-        let (free_bytes, _) = super::device_memory_info(device_id);
-        let plan = V7MemoryPlan::plan_commit(
-            &lde_dims,
-            free_bytes,
-            0,
-            super::minimum_free_bytes(),
-            max_scratch,
-        );
-        if !all_supported || plan.placement != V7CommitPlacement::Resident {
-            let materialized = items
-                .into_iter()
-                .map(|(domain, src, _)| (domain, src.materialize()));
-            return Some(
-                <CudaV7HidingTensorTwoAdicFriPcs<CudaDft, CudaV7HidingChallengeMmcs<ExtVal5>> as Pcs<
-                    ExtVal5,
-                    Blake2b512V7Challenger<ExtVal5>,
-                >>::commit(inner, materialized),
-            );
+        if items.is_empty() {
+            return None;
         }
-        let retained_source_bytes: usize = items
-            .iter()
-            .filter(|(_, _, retain)| *retain)
-            .map(|(_, src, _)| {
-                src.height()
-                    .saturating_mul(src.width())
-                    .saturating_mul(size_of::<Val>())
-            })
-            .sum();
-        let allow_retain = plan.total_resident_bytes.saturating_add(retained_source_bytes)
-            <= plan.available_after_reserve;
-        let interleave_seed = random_seed();
-        let mut ldes = Vec::with_capacity(items.len());
-        let mut groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
-            std::collections::BTreeMap::new();
-        for (idx, (domain, src, retain)) in items.into_iter().enumerate() {
-            let mat = src.materialize();
-            let shift = Val::GENERATOR / domain.shift();
-            let base_h = mat.height() << 1;
-            groups
-                .entry((base_h, raw_u64(shift)))
-                .or_insert_with(|| (shift, Vec::new()))
-                .1
-                .push(idx);
-            ldes.push(v7_zk_interleave_1x_to_lde(
-                device_id,
-                &mat,
-                log_blowup,
-                allow_retain && retain,
-                &interleave_seed,
-                0x5354_4731_0000_0000u64 | (idx as u64),
-            ));
-        }
-        let batch_temp_cap = v7_batch_temp_cap(device_id, 0).max(max_scratch);
-        for ((base_h, _), (shift, indices)) in groups {
-            let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
-            inner
-                .dft()
-                .coset_lde_in_place_batch(&refs, base_h, log_blowup, shift, batch_temp_cap);
-        }
-        let salt_seed = random_seed();
-        Some(if inner.spill_dir().is_some() {
-            inner.mmcs().commit_cuda_spillable_with_seed(ldes, salt_seed)
-        } else {
-            inner.mmcs().commit_cuda_resident_with_seed(ldes, salt_seed)
-        })
+        Some(v7_zk_commit_main_streaming_inner(
+            self.pcs.inner().inner(),
+            items,
+            true,
+        ))
     }
 
     fn device_memory_free_bytes(&self) -> Option<usize> {
@@ -1802,9 +1818,23 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
         let ldes: Vec<Option<&CudaLde>> = (0..log_degrees.len())
             .map(|pos| stage_1_data.resident(pos))
             .collect();
-        v7_accelerated_stage_1_pins_from_ldes(
+        if !stage_1_data.has_recompute() {
+            return v7_accelerated_stage_1_pins_from_ldes(
+                self.pcs.inner().inner().device_id(),
+                &ldes,
+                log_degrees,
+                true,
+                fixed,
+                point,
+            );
+        }
+        let recomps: Vec<Option<&RecomputeLde>> = (0..log_degrees.len())
+            .map(|pos| stage_1_data.recompute_source(pos))
+            .collect();
+        v7_accelerated_stage_1_pins_mixed(
             self.pcs.inner().inner().device_id(),
             &ldes,
+            &recomps,
             log_degrees,
             true,
             fixed,
@@ -1852,28 +1882,36 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
 
         let mut lde_dims = Vec::with_capacity(num_active + usize::from(use_zk_acc_mask));
         let mut max_scratch = 0usize;
+        let mut all_resident_supported = true;
         for input in inputs {
             let (height, num_lookups, _, _, arg_offsets) = input.lookup_values.cuda_parts();
             let group_size = input.circuit.lookup_group_size.max(1);
             let groups = num_lookups.div_ceil(group_size).max(1);
             let width = V7_EXT5_DEGREE * groups;
             let base_h = height.checked_shl(1)?;
-            if !CudaDft::supports_cuda_coset_lde(base_h, width, log_blowup) {
+            if !CudaDft::supports_cuda_recompute_lde(base_h, width, log_blowup) {
                 return None;
+            }
+            if !CudaDft::supports_cuda_coset_lde(base_h, width, log_blowup) {
+                all_resident_supported = false;
             }
             let ext_h = base_h.checked_shl(u32::try_from(log_blowup).ok()?)?;
             lde_dims.push(Dimensions {
                 width,
                 height: ext_h,
             });
-            let ntt_scratch = dft
-                .lde_plan(base_h, width, log_blowup, Val::GENERATOR)
-                .scratch_bytes();
+            let ntt_scratch = if CudaDft::supports_cuda_coset_lde(base_h, width, log_blowup) {
+                dft.lde_plan(base_h, width, log_blowup, Val::GENERATOR)
+                    .scratch_bytes()
+            } else {
+                dft.lde_plan(base_h, width, 0, Val::GENERATOR)
+                    .scratch_bytes()
+            };
             let scan_tmp = if num_lookups > 0 {
                 let main_w = input
                     .stage_1
                     .0
-                    .resident(input.stage_1.1)
+                    .trace_handle_for_lookup(input.stage_1.1)
                     .map_or(0, CudaLde::width);
                 let prep_w = input
                     .preprocessed
@@ -1919,32 +1957,140 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             };
             max_scratch = max_scratch.max(ntt_scratch).max(scan_tmp);
         }
-        if use_zk_acc_mask {
+        let mask_ext_h = if use_zk_acc_mask {
             let mask_cols = (num_active - 1) * V7_EXT5_DEGREE;
             let mask_base_h = min_height.checked_shl(1)?;
-            if !CudaDft::supports_cuda_coset_lde(mask_base_h, mask_cols, log_blowup) {
+            if !CudaDft::supports_cuda_recompute_lde(mask_base_h, mask_cols, log_blowup) {
                 return None;
             }
-            let mask_ext_h = mask_base_h.checked_shl(u32::try_from(log_blowup).ok()?)?;
+            if !CudaDft::supports_cuda_coset_lde(mask_base_h, mask_cols, log_blowup) {
+                all_resident_supported = false;
+            }
+            let h = mask_base_h.checked_shl(u32::try_from(log_blowup).ok()?)?;
             lde_dims.push(Dimensions {
                 width: mask_cols,
-                height: mask_ext_h,
+                height: h,
             });
-            let mask_ntt = dft
-                .lde_plan(mask_base_h, mask_cols, log_blowup, Val::GENERATOR)
-                .scratch_bytes();
+            let mask_ntt = if CudaDft::supports_cuda_coset_lde(mask_base_h, mask_cols, log_blowup) {
+                dft.lde_plan(mask_base_h, mask_cols, log_blowup, Val::GENERATOR)
+                    .scratch_bytes()
+            } else {
+                dft.lde_plan(mask_base_h, mask_cols, 0, Val::GENERATOR)
+                    .scratch_bytes()
+            };
             max_scratch = max_scratch.max(mask_ntt);
-        }
+            h
+        } else {
+            0
+        };
 
         let (free_bytes, _) = super::device_memory_info(device_id);
-        let mem_plan = V7MemoryPlan::plan_commit(
+        let mut mem_plan = V7MemoryPlan::plan_commit(
             &lde_dims,
             free_bytes,
             0,
             super::minimum_free_bytes(),
             max_scratch,
         );
-        if mem_plan.placement != V7CommitPlacement::Resident {
+        let proactive_need = mem_plan
+            .total_resident_bytes
+            .saturating_add(super::minimum_free_bytes())
+            .saturating_add(12usize << 30);
+        let free_after_trunc = if !all_resident_supported
+            || mem_plan.placement != V7CommitPlacement::Resident
+            || free_bytes < proactive_need
+        {
+            let f = mmcs.truncate_device_trees_for_headroom(&[inputs[0].stage_1.0], proactive_need);
+            mem_plan = V7MemoryPlan::plan_commit(
+                &lde_dims,
+                f,
+                0,
+                super::minimum_free_bytes(),
+                max_scratch,
+            );
+            f
+        } else {
+            free_bytes
+        };
+
+        let force_recomp_min_h: Option<usize> =
+            std::env::var("MULTI_STARK_V7_RECOMPUTE_MIN_LDE_HEIGHT")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok());
+        let s2_resident_cap = free_after_trunc.saturating_sub(18usize << 30);
+        let needs_s2_recomp = !all_resident_supported
+            || force_recomp_min_h.is_some()
+            || mem_plan.placement != V7CommitPlacement::Resident
+            || mem_plan.lde_bytes > s2_resident_cap;
+        let mut recomputed_s2_heights = std::collections::BTreeSet::new();
+        if needs_s2_recomp {
+            let mut by_height: std::collections::BTreeMap<usize, usize> =
+                std::collections::BTreeMap::new();
+            for dim in &lde_dims {
+                let bytes = dim
+                    .height
+                    .saturating_mul(dim.width)
+                    .saturating_mul(size_of::<Val>());
+                *by_height.entry(dim.height).or_default() += bytes;
+                if !CudaDft::supports_cuda_coset_lde(dim.height >> log_blowup, dim.width, log_blowup)
+                {
+                    recomputed_s2_heights.insert(dim.height);
+                }
+            }
+            if let Some(min_h) = force_recomp_min_h {
+                for (&h, _) in &by_height {
+                    if h >= min_h {
+                        recomputed_s2_heights.insert(h);
+                    }
+                }
+            }
+            let target_s2_resident = free_after_trunc.saturating_sub(24usize << 30);
+            let mut remaining_resident: usize = by_height
+                .iter()
+                .filter(|(h, _)| !recomputed_s2_heights.contains(h))
+                .map(|(_, &b)| b)
+                .sum();
+            let mut ranked_heights: Vec<(usize, usize)> = by_height
+                .iter()
+                .filter(|(h, _)| !recomputed_s2_heights.contains(h))
+                .map(|(&h, &b)| (h, b))
+                .collect();
+            ranked_heights.sort_unstable_by_key(|&(_, b)| core::cmp::Reverse(b));
+            for (h, bytes) in ranked_heights {
+                if remaining_resident <= target_s2_resident
+                    && (recomputed_s2_heights.is_empty()
+                        || remaining_resident
+                            .saturating_add(super::minimum_free_bytes())
+                            <= free_after_trunc)
+                {
+                    break;
+                }
+                recomputed_s2_heights.insert(h);
+                remaining_resident = remaining_resident.saturating_sub(bytes);
+            }
+            if !recomputed_s2_heights.is_empty() {
+                let trace_1x_bytes: usize = lde_dims
+                    .iter()
+                    .filter(|d| recomputed_s2_heights.contains(&d.height))
+                    .map(|d| {
+                        (d.height >> log_blowup)
+                            .saturating_mul(d.width)
+                            .saturating_mul(size_of::<Val>())
+                    })
+                    .sum();
+                let max_h = lde_dims.iter().map(|d| d.height).max().unwrap_or(0);
+                let tree_bytes = max_h.saturating_mul(128);
+                if remaining_resident
+                    .saturating_add(trace_1x_bytes)
+                    .saturating_add(tree_bytes)
+                    .saturating_add(super::minimum_free_bytes())
+                    > free_after_trunc
+                {
+                    return None;
+                }
+            }
+        }
+        if recomputed_s2_heights.is_empty() && mem_plan.placement != V7CommitPlacement::Resident {
             return None;
         }
 
@@ -1958,11 +2104,14 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             (0..num_active).map(|_| None).collect();
         let is_small_parallel = |idx: usize| -> bool {
             let input = &inputs[idx];
+            if recomputed_s2_heights.contains(&lde_dims[idx].height) {
+                return false;
+            }
             let (height, num_lookups, ..) = input.lookup_values.cuda_parts();
             if num_lookups == 0 {
                 return false;
             }
-            let Some(mlde) = input.stage_1.0.resident(input.stage_1.1) else {
+            let Some(mlde) = input.stage_1.0.trace_handle_for_lookup(input.stage_1.1) else {
                 return false;
             };
             if !mlde.has_device_trace() {
@@ -2003,11 +2152,13 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                     PARALLEL_LOOKUP_WORKERS,
                     |&pos| {
                         let input = &inputs[pos];
-                        let main_lde = input.stage_1.0.resident(input.stage_1.1);
+                        let main_lde = input.stage_1.0.trace_handle_for_lookup(input.stage_1.1);
+                        let main_interleaved =
+                            input.stage_1.0.recompute_source(input.stage_1.1).is_some();
                         let prep_lde = input.preprocessed.and_then(|(d, i)| d.resident(i));
                         (
                             pos,
-                            v7_lookup_scan_circuit(
+                            v7_lookup_scan_circuit_v2(
                                 device_id,
                                 input.circuit,
                                 input.lookup_values,
@@ -2020,6 +2171,8 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                                 use_zk_acc_mask,
                                 Some(&interleave_seed),
                                 0x5354_4732_0000_0000u64 | (pos as u64),
+                                main_interleaved,
+                                false,
                             ),
                         )
                     },
@@ -2031,9 +2184,11 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                 continue;
             }
             let input = &inputs[cursor];
-            let main_lde = input.stage_1.0.resident(input.stage_1.1);
+            let s2_recomp = recomputed_s2_heights.contains(&lde_dims[cursor].height);
+            let main_lde = input.stage_1.0.trace_handle_for_lookup(input.stage_1.1);
+            let main_interleaved = input.stage_1.0.recompute_source(input.stage_1.1).is_some();
             let prep_lde = input.preprocessed.and_then(|(d, i)| d.resident(i));
-            let res = v7_lookup_scan_circuit(
+            let res = v7_lookup_scan_circuit_v2(
                 device_id,
                 input.circuit,
                 input.lookup_values,
@@ -2046,18 +2201,31 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                 use_zk_acc_mask,
                 Some(&interleave_seed),
                 0x5354_4732_0000_0000u64 | (cursor as u64),
+                main_interleaved,
+                s2_recomp,
             )?;
             scan_results[cursor] = Some(res);
             cursor += 1;
         }
 
-        let mut ldes = Vec::with_capacity(num_active + usize::from(use_zk_acc_mask));
+        let total_mats = num_active + usize::from(use_zk_acc_mask);
+        let mut lde_slots: Vec<Option<CudaLde>> = (0..total_mats).map(|_| None).collect();
+        let mut recomp_slots: Vec<Option<RecomputeLde>> = (0..total_mats).map(|_| None).collect();
         let mut intermediates = Vec::with_capacity(num_active);
-        for res in scan_results {
+        for (idx, res) in scan_results.into_iter().enumerate() {
             let (lde, delta, _needs_lde) = res?;
             accumulator += delta;
             intermediates.push(accumulator);
-            ldes.push(lde);
+            if recomputed_s2_heights.contains(&lde_dims[idx].height) {
+                recomp_slots[idx] = Some(RecomputeLde::from_device_trace(
+                    dft.clone(),
+                    std::sync::Arc::new(lde),
+                    Val::GENERATOR,
+                    log_blowup,
+                ));
+            } else {
+                lde_slots[idx] = Some(lde);
+            }
         }
 
         if use_zk_acc_mask {
@@ -2076,15 +2244,30 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                 mask_values.extend(v7_csprng_field_vec((min_height - 1) * mask_cols));
             }
             let mask_mat = RowMajorMatrix::new(mask_values, mask_cols);
-            let u_lde = v7_zk_interleave_1x_to_lde(
-                device_id,
-                &mask_mat,
-                log_blowup,
-                false,
-                &interleave_seed,
-                0x4D41_534B_0000_0000u64,
-            );
-            ldes.push(u_lde);
+            if recomputed_s2_heights.contains(&mask_ext_h) {
+                let u_trace = v7_zk_interleave_1x_to_trace(
+                    device_id,
+                    &mask_mat,
+                    &interleave_seed,
+                    0x4D41_534B_0000_0000u64,
+                );
+                recomp_slots[num_active] = Some(RecomputeLde::from_device_trace(
+                    dft.clone(),
+                    std::sync::Arc::new(u_trace),
+                    Val::GENERATOR,
+                    log_blowup,
+                ));
+            } else {
+                let u_lde = v7_zk_interleave_1x_to_lde(
+                    device_id,
+                    &mask_mat,
+                    log_blowup,
+                    false,
+                    &interleave_seed,
+                    0x4D41_534B_0000_0000u64,
+                );
+                lde_slots[num_active] = Some(u_lde);
+            }
         }
 
         // Release 1× stage-1 device traces immediately before batched NTTs + Merkle.
@@ -2092,21 +2275,38 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
 
         let mut height_groups: std::collections::BTreeMap<usize, Vec<usize>> =
             std::collections::BTreeMap::new();
-        for (idx, lde) in ldes.iter().enumerate() {
-            let base_h = lde.height() >> log_blowup;
-            height_groups.entry(base_h).or_default().push(idx);
+        for (idx, lde) in lde_slots.iter().enumerate() {
+            if let Some(lde) = lde.as_ref() {
+                let base_h = lde.height() >> log_blowup;
+                height_groups.entry(base_h).or_default().push(idx);
+            }
         }
         let batch_temp_cap = v7_batch_temp_cap(device_id, 0).max(max_scratch);
         for (base_h, indices) in height_groups {
-            let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
+            let refs: Vec<&CudaLde> = indices
+                .iter()
+                .map(|&idx| lde_slots[idx].as_ref().expect("resident v7-zk s2 LDE missing"))
+                .collect();
             dft.coset_lde_in_place_batch(&refs, base_h, log_blowup, Val::GENERATOR, batch_temp_cap);
         }
 
         let salt_seed = random_seed();
-        let (commit, data) = if inner.spill_dir().is_some() {
-            mmcs.commit_cuda_spillable_with_seed(ldes, salt_seed)
+        let s2_recomp_count = recomp_slots.iter().filter(|s| s.is_some()).count();
+        let (commit, data) = if s2_recomp_count > 0 {
+            let retained = vec![None; total_mats];
+            mmcs.commit_cuda_streaming_with_recompute_with_seed(
+                lde_slots,
+                recomp_slots,
+                retained,
+                salt_seed,
+            )
         } else {
-            mmcs.commit_cuda_resident_with_seed(ldes, salt_seed)
+            let ldes: Vec<CudaLde> = lde_slots.into_iter().map(Option::unwrap).collect();
+            if inner.spill_dir().is_some() {
+                mmcs.commit_cuda_spillable_with_seed(ldes, salt_seed)
+            } else {
+                mmcs.commit_cuda_resident_with_seed(ldes, salt_seed)
+            }
         };
         Some((commit, data, intermediates))
     }
@@ -2126,16 +2326,23 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
         let mmcs = inner.mmcs();
 
         let use_zk_acc_mask = inputs[0].zk_boundary_mask.is_some();
-        let u_lde = if let Some(mask) = inputs[0].zk_boundary_mask {
-            Some(mask.data.resident(mask.matrix_index)?)
-        } else {
-            None
-        };
-        let u_poly_h = u_lde.map(|u| u.height() >> log_blowup);
+        let u_res = inputs[0]
+            .zk_boundary_mask
+            .and_then(|m| m.data.resident(m.matrix_index));
+        let u_recomp = inputs[0]
+            .zk_boundary_mask
+            .and_then(|m| m.data.recompute_source(m.matrix_index));
+        if use_zk_acc_mask && u_res.is_none() && u_recomp.is_none() {
+            return None;
+        }
+        let u_poly_h = u_res
+            .map(|u| u.height() >> log_blowup)
+            .or_else(|| u_recomp.map(RecomputeLde::trace_height));
 
         let mut lde_dims = Vec::with_capacity(inputs.len() + 1);
         let mut max_ext_height = 0usize;
         let mut max_scratch = 0usize;
+        let mut all_resident_supported = true;
         for input in inputs {
             if input.zk_boundary_mask.is_some() != use_zk_acc_mask
                 || !quotient_graph_supported(&input.circuit.graph)
@@ -2152,7 +2359,7 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             }
             if let Some(m_h) = u_poly_h
                 && (qsize < m_h
-                    || !CudaDft::supports_cuda_shifted_coeffs_lde(
+                    || !CudaDft::supports_cuda_recompute_lde(
                         m_h,
                         V7_EXT5_DEGREE,
                         log2_strict_usize(qsize) - log2_strict_usize(m_h),
@@ -2160,24 +2367,45 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             {
                 return None;
             }
-            let main = input.stage_1.0.resident(input.stage_1.1)?;
-            let s2 = input.stage_2.0.resident(input.stage_2.1)?;
+            let trace_h = qsize / num_slices;
+            let coeff_h = trace_h.checked_shl(1)?;
+            let main_height = if let Some(m) = input.stage_1.0.resident(input.stage_1.1) {
+                m.height()
+            } else if let Some(r) = input.stage_1.0.recompute_source(input.stage_1.1) {
+                if r.trace_height() != coeff_h {
+                    return None;
+                }
+                r.height()
+            } else {
+                return None;
+            };
+            let s2_height = if let Some(s) = input.stage_2.0.resident(input.stage_2.1) {
+                s.height()
+            } else if let Some(r) = input.stage_2.0.recompute_source(input.stage_2.1) {
+                if r.trace_height() != coeff_h {
+                    return None;
+                }
+                r.height()
+            } else {
+                return None;
+            };
             let prep = match input.preprocessed {
                 Some((d, idx)) => Some(d.resident(idx)?),
                 None => None,
             };
-            if main.height() < qsize
-                || s2.height() < qsize
+            if main_height < qsize
+                || s2_height < qsize
                 || prep.is_some_and(|p| p.height() < qsize)
             {
                 return None;
             }
-            let trace_h = qsize / num_slices;
-            let coeff_h = trace_h.checked_shl(1)?;
             let lde_h = coeff_h.checked_shl(u32::try_from(log_blowup).ok()?)?;
             let width = V7_EXT5_DEGREE * num_slices;
-            if !CudaDft::supports_cuda_shifted_coeffs_lde(coeff_h, width, log_blowup) {
+            if !CudaDft::supports_cuda_recompute_lde(coeff_h, width, log_blowup) {
                 return None;
+            }
+            if !CudaDft::supports_cuda_shifted_coeffs_lde(coeff_h, width, log_blowup) {
+                all_resident_supported = false;
             }
             max_ext_height = max_ext_height.max(coeff_h);
             lde_dims.push(Dimensions {
@@ -2194,54 +2422,204 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                 V7_EXT5_DEGREE,
                 input.circuit.lookup_group_size,
             );
+            let mut recomp_sources: Vec<QuotientBlockSource<'_>> = Vec::new();
+            if let Some(src) = input.stage_1.0.recompute_source(input.stage_1.1) {
+                recomp_sources.push(QuotientBlockSource::Regenerated(src));
+            }
+            if let Some(src) = input.stage_2.0.recompute_source(input.stage_2.1) {
+                recomp_sources.push(QuotientBlockSource::Regenerated(src));
+            }
+            let recomp_block_scratch = if recomp_sources.is_empty() {
+                0
+            } else {
+                quotient_regenerated_block_bytes_for(&recomp_sources, coeff_h)
+                    .saturating_add(qsize.saturating_mul(V7_EXT5_DEGREE * size_of::<Val>()))
+            };
             let delta_rows_bytes = if use_zk_acc_mask {
                 qsize
+                    .min(1usize << 24)
                     .saturating_mul(V7_EXT5_DEGREE)
                     .saturating_mul(size_of::<Val>())
             } else {
                 0
             };
             let q_ntt = dft.forward_plan(qsize, V7_EXT5_DEGREE).scratch_bytes();
-            let lde_ntt = dft.forward_plan(lde_h, width).scratch_bytes();
+            let lde_ntt = if CudaDft::supports_cuda_shifted_coeffs_lde(coeff_h, width, log_blowup) {
+                dft.forward_plan(lde_h, width).scratch_bytes()
+            } else {
+                dft.forward_plan(coeff_h, width).scratch_bytes()
+            };
             max_scratch = max_scratch
-                .max(eval_scratch.saturating_add(delta_rows_bytes))
+                .max(
+                    eval_scratch
+                        .saturating_add(delta_rows_bytes)
+                        .saturating_add(recomp_block_scratch),
+                )
                 .max(q_ntt)
                 .max(lde_ntt);
         }
         // Account for randomizer matrix `R(X)` committed alongside the quotient slices.
         let r_lde_h = max_ext_height.checked_shl(u32::try_from(log_blowup).ok()?)?;
+        if !CudaDft::supports_cuda_recompute_lde(max_ext_height, self.randomizer_width, log_blowup)
+        {
+            return None;
+        }
         if !CudaDft::supports_cuda_shifted_coeffs_lde(
             max_ext_height,
             self.randomizer_width,
             log_blowup,
         ) {
-            return None;
+            all_resident_supported = false;
         }
         lde_dims.push(Dimensions {
             width: self.randomizer_width,
             height: r_lde_h,
         });
-        let r_ntt = dft
-            .forward_plan(r_lde_h, self.randomizer_width)
-            .scratch_bytes();
+        let r_ntt = if CudaDft::supports_cuda_shifted_coeffs_lde(
+            max_ext_height,
+            self.randomizer_width,
+            log_blowup,
+        ) {
+            dft.forward_plan(r_lde_h, self.randomizer_width)
+                .scratch_bytes()
+        } else {
+            dft.forward_plan(max_ext_height, self.randomizer_width)
+                .scratch_bytes()
+        };
         max_scratch = max_scratch.max(r_ntt);
 
         let (free_bytes, _) = super::device_memory_info(device_id);
-        let mem_plan = V7MemoryPlan::plan_commit(
+        let mut mem_plan = V7MemoryPlan::plan_commit(
             &lde_dims,
             free_bytes,
             0,
             super::minimum_free_bytes(),
             max_scratch,
         );
-        if mem_plan.placement != V7CommitPlacement::Resident {
+        let proactive_need = mem_plan
+            .total_resident_bytes
+            .saturating_add(super::minimum_free_bytes())
+            .saturating_add(12usize << 30);
+        let free_after_trunc = if !all_resident_supported
+            || mem_plan.placement != V7CommitPlacement::Resident
+            || free_bytes < proactive_need
+        {
+            let f = mmcs.truncate_device_trees_for_headroom(
+                &[inputs[0].stage_1.0, inputs[0].stage_2.0],
+                proactive_need,
+            );
+            mem_plan = V7MemoryPlan::plan_commit(
+                &lde_dims,
+                f,
+                0,
+                super::minimum_free_bytes(),
+                max_scratch,
+            );
+            f
+        } else {
+            free_bytes
+        };
+
+        let force_recomp_min_h: Option<usize> =
+            std::env::var("MULTI_STARK_V7_RECOMPUTE_MIN_LDE_HEIGHT")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok());
+        let quot_resident_cap = free_after_trunc.saturating_sub(28usize << 30);
+        let needs_quot_recomp = !all_resident_supported
+            || force_recomp_min_h.is_some()
+            || mem_plan.placement != V7CommitPlacement::Resident
+            || mem_plan.lde_bytes > quot_resident_cap;
+        let mut recomputed_quot_heights = std::collections::BTreeSet::new();
+        if needs_quot_recomp {
+            let mut by_height: std::collections::BTreeMap<usize, usize> =
+                std::collections::BTreeMap::new();
+            for dim in &lde_dims {
+                let bytes = dim
+                    .height
+                    .saturating_mul(dim.width)
+                    .saturating_mul(size_of::<Val>());
+                *by_height.entry(dim.height).or_default() += bytes;
+                if !CudaDft::supports_cuda_shifted_coeffs_lde(
+                    dim.height >> log_blowup,
+                    dim.width,
+                    log_blowup,
+                ) {
+                    recomputed_quot_heights.insert(dim.height);
+                }
+            }
+            if let Some(min_h) = force_recomp_min_h {
+                for (&h, _) in &by_height {
+                    if h >= min_h {
+                        recomputed_quot_heights.insert(h);
+                    }
+                }
+            }
+            let target_quot_resident = free_after_trunc.saturating_sub(36usize << 30);
+            let mut remaining_resident: usize = by_height
+                .iter()
+                .filter(|(h, _)| !recomputed_quot_heights.contains(h))
+                .map(|(_, &b)| b)
+                .sum();
+            let mut ranked_heights: Vec<(usize, usize)> = by_height
+                .iter()
+                .filter(|(h, _)| !recomputed_quot_heights.contains(h))
+                .map(|(&h, &b)| (h, b))
+                .collect();
+            ranked_heights.sort_unstable_by_key(|&(_, b)| core::cmp::Reverse(b));
+            for (h, bytes) in ranked_heights {
+                if remaining_resident <= target_quot_resident
+                    && (recomputed_quot_heights.is_empty()
+                        || remaining_resident
+                            .saturating_add(max_scratch)
+                            .saturating_add(super::minimum_free_bytes())
+                            <= free_after_trunc)
+                {
+                    break;
+                }
+                recomputed_quot_heights.insert(h);
+                remaining_resident = remaining_resident.saturating_sub(bytes);
+            }
+            if !recomputed_quot_heights.is_empty() {
+                let mut coeff_1x_bytes = 0usize;
+                let mut max_recomp_work = 0usize;
+                for &h in &recomputed_quot_heights {
+                    let coeff_h = h >> log_blowup;
+                    let mut group_width = 0usize;
+                    let mut max_col_scratch = 0usize;
+                    for dim in &lde_dims {
+                        if dim.height == h {
+                            group_width = group_width.saturating_add(dim.width);
+                            let col_s = dft.forward_plan(coeff_h, 1).scratch_bytes();
+                            max_col_scratch = max_col_scratch.max(col_s);
+                        }
+                    }
+                    let group_1x = coeff_h
+                        .saturating_mul(group_width)
+                        .saturating_mul(size_of::<Val>());
+                    coeff_1x_bytes = coeff_1x_bytes.saturating_add(group_1x);
+                    let work = group_1x
+                        .saturating_add(coeff_h.saturating_mul(64))
+                        .saturating_add(max_col_scratch);
+                    max_recomp_work = max_recomp_work.max(work);
+                }
+                let avail = free_after_trunc.saturating_sub(super::minimum_free_bytes());
+                if remaining_resident
+                    .saturating_add(coeff_1x_bytes)
+                    .saturating_add(max_recomp_work)
+                    > avail
+                {
+                    return None;
+                }
+            }
+        }
+        if recomputed_quot_heights.is_empty() && mem_plan.placement != V7CommitPlacement::Resident {
             return None;
         }
 
         // For multi-circuit `v7-zk`, recover the shifted coefficients `tilde_U` of the
         // boundary mask matrix `U` (height `M = 2 * min_height`, typically <= 4096 rows)
         // once on host so each circuit's `delta_eff(X)` LDE is built cleanly on GPU.
-        let tilde_u: Option<RowMajorMatrix<Val>> = u_lde.map(|u| {
+        let tilde_u: Option<RowMajorMatrix<Val>> = if let Some(u) = u_res {
             let m_h = u_poly_h.unwrap();
             let u_w = u.width();
             let mut raw = vec![0u64; m_h * u_w];
@@ -2250,12 +2628,26 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             let u_nat = RowMajorMatrix::new(vals, u_w)
                 .bit_reverse_rows()
                 .to_row_major_matrix();
-            Radix2DitParallel::<Val>::default().idft_batch(u_nat)
-        });
+            Some(Radix2DitParallel::<Val>::default().idft_batch(u_nat))
+        } else if let Some(u_r) = u_recomp {
+            let m_h = u_poly_h.unwrap();
+            let u_nat = u_r
+                .prefix_host(m_h)
+                .bit_reverse_rows()
+                .to_row_major_matrix();
+            Some(Radix2DitParallel::<Val>::default().idft_batch(u_nat))
+        } else {
+            None
+        };
 
-        // Phase A (batched ZK): group circuits sharing `(quotient_size, next_step, selectors)`
-        // and evaluate via packed bytecode (plus direct PTX JIT for single-circuit v7-zk).
-        let mut lde_slots: Vec<Option<CudaLde>> = (0..inputs.len()).map(|_| None).collect();
+        // Phase A (batched ZK): resident circuits run in batched
+        // `quotient_eval_batch_zk_resident_ext5`; circuits with recomputed
+        // Stage-1/Stage-2/Quotient run coset-block `quotient_eval_regenerated_zk`
+        // + `v7_quotient_shifted_coeffs_zk_from_transformed`.
+        let mut lde_slots: Vec<Option<CudaLde>> = (0..inputs.len() + 1).map(|_| None).collect();
+        let mut recomp_slots: Vec<Option<RecomputeLde>> =
+            (0..inputs.len() + 1).map(|_| None).collect();
+        let mut is_recomputed_slot = vec![false; inputs.len() + 1];
         let mut q_sizes = vec![0usize; inputs.len()];
         let mut q_degs = vec![0usize; inputs.len()];
         type QuotientGroupKey = (usize, usize, u64, u64, u64, u64, u64);
@@ -2263,6 +2655,7 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             QuotientGroupKey,
             (CudaCosetSelectors, Vec<usize>),
         > = std::collections::BTreeMap::new();
+        let mut recomp_indices: Vec<(usize, CudaCosetSelectors, usize, usize, bool)> = Vec::new();
         for (idx, input) in inputs.iter().enumerate() {
             let trace_dom = input.trace_domain.into_inner();
             let quot_dom = input.quotient_domain.into_inner();
@@ -2272,6 +2665,15 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             q_sizes[idx] = qsize;
             q_degs[idx] = qdeg;
             let selectors = v7_coset_selectors(trace_dom, quot_dom);
+            let quot_recomp = recomputed_quot_heights.contains(&lde_dims[idx].height);
+            if input.stage_1.0.recompute_source(input.stage_1.1).is_some()
+                || input.stage_2.0.recompute_source(input.stage_2.1).is_some()
+                || quot_recomp
+            {
+                is_recomputed_slot[idx] = true;
+                recomp_indices.push((idx, selectors, qsize, next_step, quot_recomp));
+                continue;
+            }
             let key = (
                 qsize,
                 next_step,
@@ -2308,6 +2710,152 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                 }
                 flat
             });
+        }
+
+        let slice_seed = random_seed();
+        for (idx, selectors, qsize, next_step, quot_recomp) in recomp_indices {
+            let input = &inputs[idx];
+            let trace_dom = input.trace_domain.into_inner();
+            let trace_h = trace_dom.size();
+            let qdeg = q_degs[idx];
+            let mut delta_res_hold: Option<CudaLde> = None;
+            let mut delta_recomp_hold: Option<RecomputeLde> = None;
+            if let (Some(mask), Some(tu)) = (input.zk_boundary_mask, tilde_u.as_ref()) {
+                let m_h = tu.height();
+                let u_w = tu.width();
+                let pos = mask.active_pos;
+                let num_active = mask.num_active;
+                let inv_n = Val::from_usize(trace_h).inverse();
+                let delta_tilde: [Val; V7_EXT5_DEGREE] = core::array::from_fn(|k| {
+                    input.lookup_publics[3 * V7_EXT5_DEGREE + k]
+                        - input.lookup_publics[2 * V7_EXT5_DEGREE + k]
+                });
+                let mut d_eff_vals = vec![Val::ZERO; m_h * V7_EXT5_DEGREE];
+                for r in 0..m_h {
+                    for k in 0..V7_EXT5_DEGREE {
+                        let mut v = if r == 0 { delta_tilde[k] } else { Val::ZERO };
+                        if pos + 1 < num_active {
+                            v -= tu.values[r * u_w + pos * V7_EXT5_DEGREE + k];
+                        }
+                        if pos > 0 {
+                            v += tu.values[r * u_w + (pos - 1) * V7_EXT5_DEGREE + k];
+                        }
+                        d_eff_vals[r * V7_EXT5_DEGREE + k] = v * inv_n;
+                    }
+                }
+                let d_eff_shifted = RowMajorMatrix::new(d_eff_vals, V7_EXT5_DEGREE);
+                let added_bits = log2_strict_usize(qsize) - log2_strict_usize(m_h);
+                if added_bits > 0
+                    && (qsize >= (1usize << 23)
+                        || !CudaDft::supports_cuda_shifted_coeffs_lde(
+                            m_h,
+                            V7_EXT5_DEGREE,
+                            added_bits,
+                        ))
+                {
+                    delta_recomp_hold = Some(RecomputeLde::from_shifted_coeffs(
+                        dft.clone(),
+                        std::sync::Arc::new(d_eff_shifted),
+                        added_bits,
+                    ));
+                } else {
+                    delta_res_hold =
+                        Some(dft.shifted_coeffs_to_lde_resident(&d_eff_shifted, added_bits));
+                }
+            }
+            let delta: [Val; V7_EXT5_DEGREE] = if use_zk_acc_mask {
+                [Val::ZERO; V7_EXT5_DEGREE]
+            } else {
+                let n = Val::from_usize(trace_h);
+                let g = Val::two_adic_generator(trace_h.ilog2() as usize);
+                let norm = (n * g).inverse();
+                core::array::from_fn(|c| {
+                    (input.lookup_publics[3 * V7_EXT5_DEGREE + c]
+                        - input.lookup_publics[2 * V7_EXT5_DEGREE + c])
+                        * norm
+                })
+            };
+            let prep = input
+                .preprocessed
+                .and_then(|(d, i)| d.resident(i))
+                .map(QuotientBlockSource::Resident);
+            let main = if let Some(m) = input.stage_1.0.resident(input.stage_1.1) {
+                QuotientBlockSource::Resident(m)
+            } else {
+                QuotientBlockSource::Regenerated(
+                    input
+                        .stage_1
+                        .0
+                        .recompute_source(input.stage_1.1)
+                        .expect("recomputed v7-zk stage1 matrix missing"),
+                )
+            };
+            let stage2 = if let Some(s2) = input.stage_2.0.resident(input.stage_2.1) {
+                QuotientBlockSource::Resident(s2)
+            } else {
+                QuotientBlockSource::Regenerated(
+                    input
+                        .stage_2
+                        .0
+                        .recompute_source(input.stage_2.1)
+                        .expect("recomputed v7-zk stage2 matrix missing"),
+                )
+            };
+            let delta_src = if let Some(ref lde) = delta_res_hold {
+                Some(QuotientBlockSource::Resident(lde))
+            } else {
+                delta_recomp_hold
+                    .as_ref()
+                    .map(QuotientBlockSource::Regenerated)
+            };
+            let (transformed_opt, _) = quotient_eval_regenerated_zk(
+                dft,
+                &input.circuit.graph,
+                prep,
+                main,
+                stage2,
+                delta_src,
+                &input.lookup_publics,
+                selectors,
+                &alpha_cache[&input.constraint_count],
+                &delta,
+                Val::ZERO,
+                V7_EXT5_DEGREE,
+                qsize,
+                next_step,
+                2 * trace_h,
+                use_zk_acc_mask,
+                input.circuit.lookup_group_size,
+                true,
+            );
+            drop(delta_res_hold);
+            drop(delta_recomp_hold);
+            let transformed = transformed_opt.expect("v7-zk regenerated quotient missing transform");
+            let coeffs = v7_quotient_shifted_coeffs_zk_from_transformed(
+                device_id,
+                &transformed,
+                qdeg,
+                trace_h,
+                &slice_seed,
+                idx as u64,
+            );
+            drop(transformed);
+            if quot_recomp {
+                recomp_slots[idx] = Some(RecomputeLde::from_device_shifted_coeffs(
+                    dft.clone(),
+                    std::sync::Arc::new(coeffs),
+                    log_blowup,
+                ));
+            } else {
+                let panel = dft.shifted_coeffs_from_device_trace(
+                    &coeffs,
+                    0..coeffs.width(),
+                    log_blowup,
+                    Val::ONE,
+                );
+                drop(coeffs);
+                lde_slots[idx] = Some(panel);
+            }
         }
 
         for ((qsize, next_step, ..), (selectors, indices)) in groups {
@@ -2412,63 +2960,109 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
                 lde_slots[idx] = Some(lde);
             }
         }
-        let mut ldes: Vec<CudaLde> = Vec::with_capacity(inputs.len() + 1);
-        for slot in lde_slots {
-            ldes.push(slot.unwrap());
-        }
 
-        // Phase B1 (ZK): Batched forward NTT on staged quotient evaluations grouped by `quotient_size`.
+        // Phase B1 (ZK): Batched forward NTT on staged resident quotient evaluations.
         let batch_temp_cap = v7_batch_temp_cap(device_id, 0).max(max_scratch);
         let mut q_groups: std::collections::BTreeMap<usize, Vec<usize>> =
             std::collections::BTreeMap::new();
         for (idx, &qsize) in q_sizes.iter().enumerate() {
-            q_groups.entry(qsize).or_default().push(idx);
+            if !is_recomputed_slot[idx] {
+                q_groups.entry(qsize).or_default().push(idx);
+            }
         }
         for (qsize, indices) in q_groups {
-            let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
+            let refs: Vec<&CudaLde> = indices
+                .iter()
+                .map(|&idx| lde_slots[idx].as_ref().expect("resident v7-zk quotient LDE missing"))
+                .collect();
             dft.quotient_forward_zk_batch(&refs, qsize, V7_EXT5_DEGREE, batch_temp_cap);
         }
 
         // Phase B2 (ZK): Telescoping blinded half-stride slice gather + tail zeroing on GPU.
-        let slice_refs: Vec<&CudaLde> = ldes.iter().collect();
-        let slice_seed = random_seed();
-        v7_quotient_gather_slices_zk_batch(
-            device_id,
-            &slice_refs,
-            &q_sizes,
-            &q_degs,
-            log_blowup,
-            &slice_seed,
-        );
+        let res_refs: Vec<&CudaLde> = (0..inputs.len())
+            .filter_map(|i| (!is_recomputed_slot[i]).then_some(lde_slots[i].as_ref()).flatten())
+            .collect();
+        if !res_refs.is_empty() {
+            let res_q_sizes: Vec<usize> = (0..inputs.len())
+                .filter_map(|i| (!is_recomputed_slot[i]).then_some(q_sizes[i]))
+                .collect();
+            let res_q_degs: Vec<usize> = (0..inputs.len())
+                .filter_map(|i| (!is_recomputed_slot[i]).then_some(q_degs[i]))
+                .collect();
+            v7_quotient_gather_slices_zk_batch(
+                device_id,
+                &res_refs,
+                &res_q_sizes,
+                &res_q_degs,
+                log_blowup,
+                &slice_seed,
+            );
+        }
 
-        // Append GPU-generated randomizer polynomial `R(X)` before batched forward NTTs.
+        // Append GPU-generated randomizer polynomial `R(X)` at slot `inputs.len()`.
         let rand_seed = random_seed();
-        let r_lde = v7_zk_randomizer_lde_prep(
-            device_id,
-            max_ext_height,
-            self.randomizer_width,
-            log_blowup,
-            &rand_seed,
-            0x5241_4E44_0000_0000u64,
-        );
-        ldes.push(r_lde);
+        let r_idx = inputs.len();
+        if recomputed_quot_heights.contains(&r_lde_h) {
+            let r_trace = v7_zk_randomizer_trace_prep(
+                device_id,
+                max_ext_height,
+                self.randomizer_width,
+                &rand_seed,
+                0x5241_4E44_0000_0000u64,
+            );
+            recomp_slots[r_idx] = Some(RecomputeLde::from_device_shifted_coeffs(
+                dft.clone(),
+                std::sync::Arc::new(r_trace),
+                log_blowup,
+            ));
+            is_recomputed_slot[r_idx] = true;
+        } else {
+            let r_lde = v7_zk_randomizer_lde_prep(
+                device_id,
+                max_ext_height,
+                self.randomizer_width,
+                log_blowup,
+                &rand_seed,
+                0x5241_4E44_0000_0000u64,
+            );
+            lde_slots[r_idx] = Some(r_lde);
+        }
 
-        // Phase B3: Batched forward NTT across all quotient matrices + `R(X)` grouped by `lde_height`.
+        // Phase B3: Batched forward NTT across resident quotient matrices + `R(X)`.
         let mut lde_groups: std::collections::BTreeMap<usize, Vec<usize>> =
             std::collections::BTreeMap::new();
-        for (idx, lde) in ldes.iter().enumerate() {
-            lde_groups.entry(lde.height()).or_default().push(idx);
+        for (idx, lde) in lde_slots.iter().enumerate() {
+            if !is_recomputed_slot[idx]
+                && let Some(lde) = lde.as_ref()
+            {
+                lde_groups.entry(lde.height()).or_default().push(idx);
+            }
         }
         for (lde_h, indices) in lde_groups {
-            let refs: Vec<&CudaLde> = indices.iter().map(|&idx| &ldes[idx]).collect();
+            let refs: Vec<&CudaLde> = indices
+                .iter()
+                .map(|&idx| lde_slots[idx].as_ref().expect("resident v7-zk LDE missing"))
+                .collect();
             dft.forward_in_place_batch(&refs, lde_h, batch_temp_cap);
         }
 
         let salt_seed = random_seed();
-        let (commit, data) = if inner.spill_dir().is_some() {
-            mmcs.commit_cuda_spillable_with_seed(ldes, salt_seed)
+        let quot_recomp_count = recomp_slots.iter().filter(|s| s.is_some()).count();
+        let (commit, data) = if quot_recomp_count > 0 {
+            let retained = vec![None; inputs.len() + 1];
+            mmcs.commit_cuda_streaming_with_recompute_with_seed(
+                lde_slots,
+                recomp_slots,
+                retained,
+                salt_seed,
+            )
         } else {
-            mmcs.commit_cuda_resident_with_seed(ldes, salt_seed)
+            let ldes: Vec<CudaLde> = lde_slots.into_iter().map(Option::unwrap).collect();
+            if inner.spill_dir().is_some() {
+                mmcs.commit_cuda_spillable_with_seed(ldes, salt_seed)
+            } else {
+                mmcs.commit_cuda_resident_with_seed(ldes, salt_seed)
+            }
         };
         Some((commit, data))
     }
@@ -2502,5 +3096,303 @@ impl ProofConfig for CudaGoldilocksV7ZkConfig {
             alpha,
             constraint_count,
         )
+    }
+}
+
+/// Streaming Stage-1 commitment for [`CudaGoldilocksV7ZkConfig`] with resident
+/// GPU 2× row interleaving AND Lever-3C `RecomputeLde` (`ld = 22..23` in
+/// `< 45 GiB` VRAM without OOM or CPU fallback!).
+fn v7_zk_commit_main_streaming_inner(
+    inner: &CudaV7HidingTensorTwoAdicFriPcs<CudaDft, CudaV7HidingChallengeMmcs<ExtVal5>>,
+    items: Vec<(
+        TwoAdicMultiplicativeCoset<Val>,
+        crate::witness::TraceSource<Val>,
+        bool,
+    )>,
+    header_only: bool,
+) -> (Commitment64, CudaV7HidingMmcsData<RowMajorMatrix<Val>>) {
+    use std::sync::Arc;
+
+    let log_blowup = inner.fri.log_blowup;
+    let device_id = inner.device_id();
+    let dft = inner.dft();
+    let mmcs = inner.mmcs();
+
+    let all_supported = items.iter().all(|(_, src, _)| {
+        let h2 = src.height().checked_shl(1).unwrap_or(0);
+        h2 > 0 && CudaDft::supports_cuda_coset_lde(h2, src.width(), log_blowup)
+    });
+    let all_recompute_supported = items.iter().all(|(_, src, _)| {
+        let h2 = src.height().checked_shl(1).unwrap_or(0);
+        h2 > 0 && CudaDft::supports_cuda_recompute_lde(h2, src.width(), log_blowup)
+    });
+    let lde_dims: Vec<Dimensions> = items
+        .iter()
+        .map(|(_, src, _)| Dimensions {
+            width: src.width(),
+            height: (src.height() << 1) << log_blowup,
+        })
+        .collect();
+    let max_scratch = if all_supported {
+        items
+            .iter()
+            .map(|(d, src, _)| {
+                dft.lde_plan(
+                    src.height() << 1,
+                    src.width(),
+                    log_blowup,
+                    Val::GENERATOR / d.shift(),
+                )
+                .scratch_bytes()
+            })
+            .max()
+            .unwrap_or(0)
+    } else {
+        usize::MAX
+    };
+    let (free_bytes, total_vram) = super::device_memory_info(device_id);
+    let plan = V7MemoryPlan::plan_commit(
+        &lde_dims,
+        free_bytes,
+        0,
+        super::minimum_free_bytes(),
+        max_scratch,
+    );
+    let force_recomp_min_h: Option<usize> = std::env::var("MULTI_STARK_V7_RECOMPUTE_MIN_LDE_HEIGHT")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok());
+    let s1_resident_cap = if header_only {
+        ((total_vram / 100).saturating_mul(80))
+            .min(75usize << 30)
+            .min(plan.available_after_reserve)
+    } else {
+        ((total_vram / 100).saturating_mul(32)).min(plan.available_after_reserve)
+    };
+    let fits_all_resident = all_supported
+        && force_recomp_min_h.is_none()
+        && plan.lde_bytes <= s1_resident_cap
+        && plan.placement == V7CommitPlacement::Resident;
+
+    let mut recomputed_heights = std::collections::BTreeSet::new();
+    let mut recompute_host_backed = false;
+    if all_recompute_supported && !fits_all_resident && !items.is_empty() {
+        let mut by_height: std::collections::BTreeMap<usize, usize> =
+            std::collections::BTreeMap::new();
+        for (idx, dim) in lde_dims.iter().enumerate() {
+            let bytes = dim
+                .height
+                .saturating_mul(dim.width)
+                .saturating_mul(size_of::<Val>());
+            *by_height.entry(dim.height).or_default() += bytes;
+            let base_h = items[idx].1.height() << 1;
+            if !CudaDft::supports_cuda_coset_lde(base_h, dim.width, log_blowup) {
+                recomputed_heights.insert(dim.height);
+            }
+        }
+        if let Some(min_h) = force_recomp_min_h {
+            for (&h, _) in &by_height {
+                if h >= min_h {
+                    recomputed_heights.insert(h);
+                }
+            }
+        }
+        let target_resident_bytes = if header_only {
+            ((total_vram / 100).saturating_mul(50))
+                .min(48usize << 30)
+                .min(plan.available_after_reserve)
+        } else {
+            ((total_vram / 100).saturating_mul(18)).min(plan.available_after_reserve)
+        };
+        let mut remaining_resident: usize = by_height
+            .iter()
+            .filter(|(h, _)| !recomputed_heights.contains(h))
+            .map(|(_, &b)| b)
+            .sum();
+        let mut ranked_heights: Vec<(usize, usize)> = by_height
+            .iter()
+            .filter(|(h, _)| !recomputed_heights.contains(h))
+            .map(|(&h, &b)| (h, b))
+            .collect();
+        ranked_heights.sort_unstable_by_key(|&(_, b)| core::cmp::Reverse(b));
+        for (h, bytes) in ranked_heights {
+            if remaining_resident <= target_resident_bytes {
+                break;
+            }
+            recomputed_heights.insert(h);
+            remaining_resident = remaining_resident.saturating_sub(bytes);
+        }
+        if !recomputed_heights.is_empty() {
+            let mut trace_1x_bytes = 0usize;
+            let mut max_group_work = 0usize;
+            let max_h = lde_dims.iter().map(|d| d.height).max().unwrap_or(0);
+            let merkle_tree_bytes = max_h.saturating_mul(128);
+            for &h in &recomputed_heights {
+                let base_h = h >> log_blowup;
+                let mut group_width = 0usize;
+                let mut max_col_scratch = 0usize;
+                for (idx, dim) in lde_dims.iter().enumerate() {
+                    if dim.height == h {
+                        group_width = group_width.saturating_add(dim.width);
+                        let col_s = dft
+                            .lde_plan(base_h, 1, 0, Val::GENERATOR / items[idx].0.shift())
+                            .scratch_bytes();
+                        max_col_scratch = max_col_scratch.max(col_s);
+                    }
+                }
+                let group_1x = base_h
+                    .saturating_mul(group_width)
+                    .saturating_mul(size_of::<Val>());
+                trace_1x_bytes = trace_1x_bytes.saturating_add(group_1x);
+                max_group_work = max_group_work.max(group_1x.saturating_add(max_col_scratch));
+            }
+            let remaining_res: usize = lde_dims
+                .iter()
+                .filter(|d| !recomputed_heights.contains(&d.height))
+                .map(|d| {
+                    d.height
+                        .saturating_mul(d.width)
+                        .saturating_mul(size_of::<Val>())
+                })
+                .sum();
+            let dev_1x_total_needed = remaining_res
+                .saturating_add(trace_1x_bytes)
+                .saturating_add(merkle_tree_bytes)
+                .saturating_add(max_group_work);
+            if dev_1x_total_needed > plan.available_after_reserve {
+                let min_panel_bytes = (max_h >> log_blowup)
+                    .saturating_mul(16)
+                    .saturating_mul(size_of::<Val>());
+                if remaining_res
+                    .saturating_add(merkle_tree_bytes)
+                    .saturating_add(min_panel_bytes)
+                    <= plan.available_after_reserve
+                {
+                    recompute_host_backed = true;
+                } else {
+                    for (&h, _) in &by_height {
+                        recomputed_heights.insert(h);
+                    }
+                    if merkle_tree_bytes.saturating_add(min_panel_bytes)
+                        <= plan.available_after_reserve
+                    {
+                        recompute_host_backed = true;
+                    } else {
+                        recomputed_heights.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    if !fits_all_resident && recomputed_heights.is_empty() {
+        let materialized = items
+            .into_iter()
+            .map(|(domain, src, _)| (domain, src.materialize()));
+        return <CudaV7HidingTensorTwoAdicFriPcs<CudaDft, CudaV7HidingChallengeMmcs<ExtVal5>> as Pcs<
+            ExtVal5,
+            Blake2b512V7Challenger<ExtVal5>,
+        >>::commit(inner, materialized);
+    }
+
+    let retained_source_bytes: usize = items
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, _, retain))| *retain && !recomputed_heights.contains(&lde_dims[*i].height))
+        .map(|(_, (_, src, _))| {
+            src.height()
+                .saturating_mul(src.width())
+                .saturating_mul(size_of::<Val>())
+        })
+        .sum();
+    let allow_retain = plan.total_resident_bytes.saturating_add(retained_source_bytes)
+        <= plan.available_after_reserve;
+    let interleave_seed = random_seed();
+    let mut lde_slots: Vec<Option<CudaLde>> = (0..items.len()).map(|_| None).collect();
+    let mut recomp_slots: Vec<Option<RecomputeLde>> = (0..items.len()).map(|_| None).collect();
+    let mut groups: std::collections::BTreeMap<(usize, u64), (Val, Vec<usize>)> =
+        std::collections::BTreeMap::new();
+    let mut recomp_count = 0usize;
+
+    for (idx, (domain, src, retain)) in items.into_iter().enumerate() {
+        let mat = src.materialize();
+        let shift = Val::GENERATOR / domain.shift();
+        let base_h = mat.height() << 1;
+        let lde_h = base_h << log_blowup;
+        if recomputed_heights.contains(&lde_h) {
+            recomp_count += 1;
+            if recompute_host_backed {
+                let interleaved = interleave_random_rows(&mat);
+                recomp_slots[idx] = Some(RecomputeLde::new(
+                    dft.clone(),
+                    Arc::new(interleaved),
+                    shift,
+                    log_blowup,
+                ));
+            } else {
+                let dev_trace = Arc::new(v7_zk_interleave_1x_to_trace(
+                    device_id,
+                    &mat,
+                    &interleave_seed,
+                    0x5354_4731_0000_0000u64 | (idx as u64),
+                ));
+                if header_only && !retain {
+                    dft.trace_to_shifted_coeffs_in_place(&dev_trace, shift);
+                    recomp_slots[idx] = Some(RecomputeLde::from_device_shifted_coeffs(
+                        dft.clone(),
+                        dev_trace,
+                        log_blowup,
+                    ));
+                } else {
+                    recomp_slots[idx] = Some(RecomputeLde::from_device_trace(
+                        dft.clone(),
+                        dev_trace,
+                        shift,
+                        log_blowup,
+                    ));
+                }
+            }
+            continue;
+        }
+        groups
+            .entry((base_h, raw_u64(shift)))
+            .or_insert_with(|| (shift, Vec::new()))
+            .1
+            .push(idx);
+        lde_slots[idx] = Some(v7_zk_interleave_1x_to_lde(
+            device_id,
+            &mat,
+            log_blowup,
+            allow_retain && retain,
+            &interleave_seed,
+            0x5354_4731_0000_0000u64 | (idx as u64),
+        ));
+    }
+
+    let resident_max_scratch = if recomp_count == 0 { max_scratch } else { 0 };
+    let batch_temp_cap = v7_batch_temp_cap(device_id, 0).max(resident_max_scratch);
+    for ((base_h, _), (shift, indices)) in groups {
+        let refs: Vec<&CudaLde> = indices
+            .iter()
+            .map(|&idx| lde_slots[idx].as_ref().expect("resident v7-zk s1 LDE missing"))
+            .collect();
+        dft.coset_lde_in_place_batch(&refs, base_h, log_blowup, shift, batch_temp_cap);
+    }
+
+    let salt_seed = random_seed();
+    if recomp_count > 0 {
+        let retained = vec![None; lde_slots.len()];
+        mmcs.commit_cuda_streaming_with_recompute_with_seed(
+            lde_slots,
+            recomp_slots,
+            retained,
+            salt_seed,
+        )
+    } else {
+        let ldes: Vec<CudaLde> = lde_slots.into_iter().map(Option::unwrap).collect();
+        if inner.spill_dir().is_some() {
+            mmcs.commit_cuda_spillable_with_seed(ldes, salt_seed)
+        } else {
+            mmcs.commit_cuda_resident_with_seed(ldes, salt_seed)
+        }
     }
 }

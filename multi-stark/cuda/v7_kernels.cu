@@ -66,11 +66,14 @@ using namespace multi_stark_cuda::v7;
 
 constexpr unsigned int V7_THREADS = 256;
 constexpr unsigned int V7_WARPS_PER_BLOCK = V7_THREADS / 32U;
+constexpr unsigned int V7_REG32_THREADS = 128;
+constexpr unsigned int V7_REG32_WARPS = V7_REG32_THREADS / 32U;
 constexpr unsigned int V7_MAX_BLOCKS = 65535;
-// Rows with <= 16 Goldilocks elements (128 bytes) use 1 thread/row;
-// wider rows use 8-rows-per-warp coalesced tiles with 4-lane sub-warp BLAKE2b
-// compression (100% 32/32 lane utilization + zero-bank-conflict SMEM staging).
+// Rows with <= 16 Goldilocks elements (128 bytes) use 1 thread/row directly;
+// wider rows use 32-rows-per-warp coalesced SMEM-transpose -> 1-thread/row
+// register-resident BLAKE2b-512 (0 SHFL.SYNC, PRMT / __funnelshift_l rotates).
 constexpr size_t V7_SHORT_ROW_WORD_LIMIT = 16;
+constexpr size_t V7_INLINE_MAX_VIEWS = 16;
 // Bounded host-matrix upload window when hashing host-backed height groups
 // (keeps transient VRAM bounded under `DeviceMemoryReservation`).
 constexpr size_t V7_HOST_WINDOW_BYTES = size_t(32) << 20;
@@ -109,6 +112,107 @@ inline unsigned int v7_warp8_blocks_for(size_t items) {
     return static_cast<unsigned int>(required < V7_MAX_BLOCKS ? required : V7_MAX_BLOCKS);
 }
 
+inline unsigned int v7_reg32_blocks_for(size_t items) {
+    if (items == 0) {
+        return 0U;
+    }
+    const size_t items_per_block = static_cast<size_t>(V7_REG32_WARPS) * 32U;
+    const size_t required = (items + items_per_block - 1U) / items_per_block;
+    return static_cast<unsigned int>(required < V7_MAX_BLOCKS ? required : V7_MAX_BLOCKS);
+}
+
+// Per-device non-blocking secondary CUDA stream for overlapping BLAKE2b-512
+// Merkle leaf hashing with sppark NTT on `cudaStreamPerThread`.
+constexpr int V7_MAX_DEVICES = 64;
+cudaStream_t v7_hash_streams[V7_MAX_DEVICES] = {};
+volatile int v7_hash_stream_lock = 0;
+
+cudaError_t v7_get_hash_stream(int device_id, cudaStream_t* out) {
+    if (device_id < 0 || device_id >= V7_MAX_DEVICES) {
+        *out = cudaStreamPerThread;
+        return cudaSuccess;
+    }
+    while (__sync_lock_test_and_set(&v7_hash_stream_lock, 1)) {}
+    cudaError_t status = cudaSuccess;
+    if (v7_hash_streams[device_id] == nullptr) {
+        status = cudaStreamCreateWithFlags(&v7_hash_streams[device_id],
+                                           cudaStreamNonBlocking);
+    }
+    *out = (status == cudaSuccess && v7_hash_streams[device_id] != nullptr)
+               ? v7_hash_streams[device_id]
+               : cudaStreamPerThread;
+    __sync_lock_release(&v7_hash_stream_lock);
+    return status;
+}
+
+// Per-device reusable 32 MiB pinned host staging buffer for fast PCIe Gen5 D2H
+// transfers when copying upper Merkle layers into pageable buffers.
+constexpr size_t V7_PINNED_STAGE_BYTES = size_t(32) << 20;
+void* v7_pinned_stage[V7_MAX_DEVICES] = {};
+volatile int v7_pinned_stage_lock = 0;
+
+struct V7MatrixView {
+    const uint64_t* values;
+    size_t width;
+    size_t stride;
+};
+
+struct V7InlineViews {
+    V7MatrixView views[V7_INLINE_MAX_VIEWS];
+    size_t count;
+    __device__ __forceinline__ V7MatrixView get(size_t i) const { return views[i]; }
+};
+
+struct V7PtrViews {
+    const V7MatrixView* views;
+    size_t count;
+    __device__ __forceinline__ V7MatrixView get(size_t i) const { return views[i]; }
+};
+
+struct ResidentV7DeviceDigestBuf {
+    int device_id = -1;
+    uint64_t* digests = nullptr;
+    size_t row_count = 0;
+    size_t capacity_rows = 0;
+
+    ~ResidentV7DeviceDigestBuf() {
+        if (digests != nullptr) {
+            (void)v7_free(digests);
+        }
+    }
+};
+
+struct V7AsyncHashJob {
+    int device_id = -1;
+    cudaEvent_t done_event = nullptr;
+    V7MatrixView* dev_views = nullptr;
+};
+
+struct V7ShiftedEvalBlockDesc {
+    const uint64_t* values;
+    Ext5* partial0;
+    Ext5* partial1;
+    Ext5 u0;
+    Ext5 u1;
+    size_t width;
+    size_t column_begin;
+    size_t row_begin;
+    size_t row_end;
+    bool has_p1;
+};
+
+__device__ __forceinline__ Ext5 v7_ext5_pow(Ext5 base, uint64_t exp) {
+    Ext5 acc = ext5_one();
+    while (exp != 0ULL) {
+        if ((exp & 1ULL) != 0ULL) {
+            acc = ext5_mul(acc, base);
+        }
+        base = ext5_square(base);
+        exp >>= 1;
+    }
+    return acc;
+}
+
 inline bool v7_is_power_of_two(size_t v) {
     return v != 0 && (v & (v - 1)) == 0;
 }
@@ -140,11 +244,6 @@ __device__ __forceinline__ size_t v7_reverse_low_bits(size_t value, unsigned int
 // ============================================================================
 // ABI structs shared with Rust (`multi-stark/src/cuda/v7_plan.rs`)
 // ============================================================================
-
-struct V7MatrixView {
-    const uint64_t* values;
-    size_t width;
-};
 
 // Constraint-graph ABI structs matching `kernels.cu` and `src/cuda/mod.rs`.
 struct V7ConstraintNode {
@@ -234,6 +333,7 @@ struct ResidentV7MixedMerkleTree {
     //   layer L: `count = row_count >> L` digests at word offset `(2*row_count - 2*count) * 8`
     //   root (layer log2(row_count)): 1 digest at word offset `(2*row_count - 2) * 8`
     // Total allocation: `2 * row_count * 8` uint64_t words (`128 * row_count` bytes).
+    int device_id = -1;
     uint64_t* digests = nullptr;
     size_t row_count = 0;
 
@@ -401,195 +501,276 @@ __global__ void v7_derive_zk_salts_kernel(
 // BLAKE2b-512 MMCS leaf hashing & binary Merkle compression kernels
 // ============================================================================
 
-// Short-row leaf hashing: 1 thread per row (total_base_words <= 128).
+// Short-row leaf hashing: 1 thread per row (total_base_words <= 16), supporting
+// optional streaming column panels (`is_first_panel`, `is_last_panel`, `prev_bytes`).
+template <typename ViewSource>
 __global__ void v7_hash_leaf_group_thread_kernel(
-    uint64_t* __restrict__ out_digests, const V7MatrixView* __restrict__ matrices,
-    size_t matrix_count, size_t row_count, Blake2bInitState leaf_init,
-    bool is_zk, V7ZkSaltKeyState salt_key, uint64_t salt_total_height,
-    uint64_t salt_start_row) {
+    uint64_t* __restrict__ out_digests, ViewSource views, size_t row_count,
+    Blake2bInitState leaf_init, bool is_zk, V7ZkSaltKeyState salt_key,
+    uint64_t salt_total_height, uint64_t salt_start_row, bool is_first_panel,
+    bool is_last_panel, uint64_t prev_bytes) {
     const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
     for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          row < row_count; row += stride) {
         Blake2b512WordHasher hasher;
-        hasher.init(leaf_init);
-        for (size_t m = 0; m < matrix_count; ++m) {
-            const uint64_t* ptr = matrices[m].values + row * matrices[m].width;
-            const size_t width = matrices[m].width;
-            for (size_t c = 0; c < width; ++c) {
-                hasher.push_word(gl_canonicalize(ptr[c]));
-            }
-        }
-        if (is_zk) {
-            uint64_t salt[V7_ZK_LEAF_SALT_WORDS];
-            blake2b512_derive_v7_zk_salt_keyed(
-                salt_key, salt_total_height,
-                salt_start_row + static_cast<uint64_t>(row), salt);
+        if (is_first_panel) {
+            hasher.init(leaf_init);
+        } else {
+            const uint64_t* prev = out_digests + row * V7_DIGEST_WORDS;
 #pragma unroll
-            for (unsigned int s = 0; s < V7_ZK_LEAF_SALT_WORDS; ++s) {
-                // Salt words are uniform 64-bit pseudorandom bytes; do NOT canonicalize.
-                hasher.push_word(salt[s]);
+            for (unsigned int k = 0; k < V7_DIGEST_WORDS; ++k) {
+                hasher.h[k] = prev[k];
+            }
+            hasher.buf_words = 0U;
+            hasher.t_lo = prev_bytes;
+            hasher.t_hi = 0ULL;
+        }
+        for (size_t m = 0; m < views.count; ++m) {
+            const V7MatrixView mv = views.get(m);
+            const uint64_t* ptr = mv.values + row * mv.stride;
+            const size_t width = mv.width;
+            for (size_t c = 0; c < width; ++c) {
+                hasher.push_word(gl_canonicalize(__ldg(ptr + c)));
             }
         }
-        hasher.finalize(out_digests + row * V7_DIGEST_WORDS);
+        if (!is_last_panel) {
+            // Non-final panels have `panel_words > 0 && panel_words % 16 == 0`,
+            // so `buf_words == 16` and at least one subsequent word or ZK salt follows.
+            hasher.t_lo += 128ULL;
+            if (hasher.t_lo < 128ULL) ++hasher.t_hi;
+            blake2b512_compress(hasher.h, hasher.buf, hasher.t_lo, hasher.t_hi, false);
+            uint64_t* dst = out_digests + row * V7_DIGEST_WORDS;
+#pragma unroll
+            for (unsigned int k = 0; k < V7_DIGEST_WORDS; ++k) {
+                dst[k] = hasher.h[k];
+            }
+        } else {
+            if (is_zk) {
+                uint64_t salt[V7_ZK_LEAF_SALT_WORDS];
+                blake2b512_derive_v7_zk_salt_keyed(
+                    salt_key, salt_total_height,
+                    salt_start_row + static_cast<uint64_t>(row), salt);
+#pragma unroll
+                for (unsigned int s = 0; s < V7_ZK_LEAF_SALT_WORDS; ++s) {
+                    // Salt words are uniform 64-bit pseudorandom bytes; do NOT canonicalize.
+                    hasher.push_word(salt[s]);
+                }
+            }
+            hasher.finalize(out_digests + row * V7_DIGEST_WORDS);
+        }
     }
 }
 
-// Wide-row leaf hashing: 8 rows per warp (one 4-lane sub-warp per row) with
-// coalesced 128-byte global loads, zero-bank-conflict `[17]`-strided shared
-// staging (`8,704 B` per 256-thread block), 100% 32/32 lane utilization inside
-// `blake2b512_compress_warp4` (and `blake2b512_derive_v7_zk_salt_warp4`), and
-// coalesced 256-byte digest writeback.
-__global__ void v7_hash_leaf_group_warp_kernel(
-    uint64_t* __restrict__ out_digests, const V7MatrixView* __restrict__ matrices,
-    size_t matrix_count, size_t row_count, Blake2bInitState leaf_init,
-    bool is_zk, V7ZkSaltKeyState salt_key, uint64_t salt_total_height,
-    uint64_t salt_start_row) {
-    __shared__ uint64_t warp_buf[V7_WARPS_PER_BLOCK][8][17];
+// `sm_120` register-resident wide-row leaf hashing:
+//   - 32 rows per warp (1 thread/row for BLAKE2b-512 compression -> 0 SHFL.SYNC!)
+//   - Coalesced 128-byte global loads (`__ldg`) into `[17]`-strided SMEM transpose
+//     buffer (`4 * 32 * 17 * 8 = 17,408 B` / 128-thread block -> 0 bank conflicts!)
+//   - Register-resident `blake2b512_compress` using PRMT / `__funnelshift_l`
+//   - Coalesced 256-byte digest writeback + streaming column-panel support.
+template <typename ViewSource>
+__global__ __launch_bounds__(V7_REG32_THREADS, 3) void v7_hash_leaf_group_reg32_kernel(
+    uint64_t* __restrict__ out_digests, ViewSource views, size_t row_count,
+    Blake2bInitState leaf_init, bool is_zk, V7ZkSaltKeyState salt_key,
+    uint64_t salt_total_height, uint64_t salt_start_row, bool is_first_panel,
+    bool is_last_panel, uint64_t prev_bytes) {
+    __shared__ uint64_t warp_buf[V7_REG32_WARPS][32][17];
 
     const unsigned int warp_in_block = threadIdx.x >> 5;
     const unsigned int lane = threadIdx.x & 31U;
-    const unsigned int sub_id = lane >> 2;
-    const unsigned int sub = lane & 3U;
     const unsigned int half = lane >> 4;
     const unsigned int col16 = lane & 15U;
     const size_t global_warp =
-        static_cast<size_t>(blockIdx.x) * V7_WARPS_PER_BLOCK + warp_in_block;
+        static_cast<size_t>(blockIdx.x) * V7_REG32_WARPS + warp_in_block;
     const size_t total_warps =
-        static_cast<size_t>(gridDim.x) * V7_WARPS_PER_BLOCK;
+        static_cast<size_t>(gridDim.x) * V7_REG32_WARPS;
 
     uint64_t (*buf)[17] = warp_buf[warp_in_block];
-    uint64_t* my_buf = buf[sub_id];
+    uint64_t* my_buf = buf[lane];
 
-    for (size_t row_base = global_warp * 8U; row_base < row_count;
-         row_base += total_warps * 8U) {
-        const size_t my_row = row_base + sub_id;
+    for (size_t row_base = global_warp * 32U; row_base < row_count;
+         row_base += total_warps * 32U) {
+        const size_t my_row = row_base + lane;
         const bool my_valid = (my_row < row_count);
-        const bool full_warp8 = (row_base + 8U <= row_count);
+        const bool full_warp32 = (row_base + 32U <= row_count);
+        const unsigned int rows_valid =
+            full_warp32 ? 32U : static_cast<unsigned int>(row_count - row_base);
 
-        uint64_t h_lo = leaf_init.h[sub];
-        uint64_t h_hi = leaf_init.h[sub + 4U];
-        unsigned int buf_len = 0U;
+        uint64_t h[8];
         uint64_t t_lo = 0ULL;
         uint64_t t_hi = 0ULL;
+        if (is_first_panel) {
+#pragma unroll
+            for (unsigned int k = 0; k < 8U; ++k) h[k] = leaf_init.h[k];
+        } else {
+            if (full_warp32) {
+                const unsigned int r_sub = lane >> 3;
+                const unsigned int c8 = lane & 7U;
+#pragma unroll 4
+                for (unsigned int r4 = 0U; r4 < 32U; r4 += 4U) {
+                    const unsigned int r = r4 + r_sub;
+                    buf[r][c8] = __ldg(out_digests + (row_base + r) * V7_DIGEST_WORDS + c8);
+                }
+                __syncwarp();
+#pragma unroll
+                for (unsigned int k = 0; k < 8U; ++k) h[k] = my_buf[k];
+                __syncwarp();
+            } else if (my_valid) {
+                const uint64_t* prev = out_digests + my_row * V7_DIGEST_WORDS;
+#pragma unroll
+                for (unsigned int k = 0; k < 8U; ++k) h[k] = __ldg(prev + k);
+            }
+            t_lo = prev_bytes;
+        }
+        unsigned int buf_len = 0U;
 
-        for (size_t m = 0; m < matrix_count; ++m) {
-            const uint64_t* base = matrices[m].values;
-            const size_t run_len = matrices[m].width;
+        for (size_t m = 0; m < views.count; ++m) {
+            const V7MatrixView mv = views.get(m);
+            const uint64_t* base = mv.values;
+            const size_t run_len = mv.width;
+            const size_t row_stride = mv.stride;
             size_t pos = 0;
             while (pos < run_len) {
                 if (buf_len == 16U) {
+                    uint64_t msg[16];
+#pragma unroll
+                    for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
+                    __syncwarp();
                     t_lo += 128ULL;
                     if (t_lo < 128ULL) ++t_hi;
-                    blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
-                    __syncwarp();
+                    if (my_valid) {
+                        blake2b512_compress(h, msg, t_lo, t_hi, false);
+                    }
                     buf_len = 0U;
                 }
-                if (buf_len == 0U && run_len - pos >= 16U && full_warp8) {
-#pragma unroll
-                    for (unsigned int r2 = 0U; r2 < 8U; r2 += 2U) {
+                const unsigned int space = 16U - buf_len;
+                const size_t rem = run_len - pos;
+                const unsigned int take =
+                    rem < space ? static_cast<unsigned int>(rem) : space;
+                if (buf_len == 0U && take == 16U && full_warp32) {
+#pragma unroll 4
+                    for (unsigned int r2 = 0U; r2 < 32U; r2 += 2U) {
                         const unsigned int r = r2 + half;
                         const uint64_t v =
-                            __ldg(base + (row_base + r) * run_len + pos + col16);
+                            __ldg(base + (row_base + r) * row_stride + pos + col16);
                         buf[r][col16] = gl_canonicalize(v);
                     }
                     __syncwarp();
-                    buf_len = 16U;
-                    pos += 16U;
-                } else {
-                    const unsigned int space = 16U - buf_len;
-                    const size_t rem = run_len - pos;
-                    const unsigned int take =
-                        rem < space ? static_cast<unsigned int>(rem) : space;
-                    if (full_warp8 && take >= 8U) {
-                        if (col16 < take) {
-#pragma unroll
-                            for (unsigned int r2 = 0U; r2 < 8U; r2 += 2U) {
-                                const unsigned int r = r2 + half;
-                                const uint64_t v =
-                                    __ldg(base + (row_base + r) * run_len + pos + col16);
-                                buf[r][buf_len + col16] = gl_canonicalize(v);
-                            }
+                } else if (take >= 4U) {
+                    if (col16 < take) {
+                        for (unsigned int r = half; r < rows_valid; r += 2U) {
+                            const uint64_t v =
+                                __ldg(base + (row_base + r) * row_stride + pos + col16);
+                            buf[r][buf_len + col16] = gl_canonicalize(v);
                         }
-                    } else if (my_valid) {
-                        const uint64_t* src = base + my_row * run_len + pos;
-                        for (unsigned int k = sub; k < take; k += 4U) {
+                    }
+                    __syncwarp();
+                } else {
+                    if (my_valid) {
+                        const uint64_t* src = base + my_row * row_stride + pos;
+                        for (unsigned int k = 0U; k < take; ++k) {
                             my_buf[buf_len + k] = gl_canonicalize(__ldg(src + k));
                         }
                     }
                     __syncwarp();
-                    buf_len += take;
-                    pos += take;
                 }
+                buf_len += take;
+                pos += take;
             }
         }
 
-        if (is_zk) {
-            uint64_t s_lo = 0ULL;
-            uint64_t s_hi = 0ULL;
-            blake2b512_derive_v7_zk_salt_warp4(
-                s_lo, s_hi, salt_key, salt_total_height,
-                salt_start_row + static_cast<uint64_t>(my_valid ? my_row : row_base),
-                lane);
-            if (buf_len == 16U) {
-                t_lo += 128ULL;
-                if (t_lo < 128ULL) ++t_hi;
-                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
-                __syncwarp();
-                buf_len = 0U;
+        if (!is_last_panel) {
+            // Non-final panel guarantees `buf_len == 16U` and more input follows.
+            uint64_t msg[16];
+#pragma unroll
+            for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
+            __syncwarp();
+            t_lo += 128ULL;
+            if (t_lo < 128ULL) ++t_hi;
+            if (my_valid) {
+                blake2b512_compress(h, msg, t_lo, t_hi, false);
             }
-            if (buf_len <= 8U) {
-                // Raw pseudorandom salt words: do NOT canonicalize.
-                my_buf[buf_len + sub] = s_lo;
-                my_buf[buf_len + sub + 4U] = s_hi;
-                __syncwarp();
-                buf_len += 8U;
-            } else {
-                const unsigned int first = 16U - buf_len;
-                if (sub < first) {
-                    my_buf[buf_len + sub] = s_lo;
+        } else {
+            if (is_zk) {
+                uint64_t salt[V7_ZK_LEAF_SALT_WORDS];
+                if (my_valid) {
+                    blake2b512_derive_v7_zk_salt_keyed(
+                        salt_key, salt_total_height,
+                        salt_start_row + static_cast<uint64_t>(my_row), salt);
                 }
-                if (sub + 4U < first) {
-                    my_buf[buf_len + sub + 4U] = s_hi;
+                if (buf_len == 16U) {
+                    uint64_t msg[16];
+#pragma unroll
+                    for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
+                    __syncwarp();
+                    t_lo += 128ULL;
+                    if (t_lo < 128ULL) ++t_hi;
+                    if (my_valid) {
+                        blake2b512_compress(h, msg, t_lo, t_hi, false);
+                    }
+                    buf_len = 0U;
                 }
-                __syncwarp();
-                t_lo += 128ULL;
-                if (t_lo < 128ULL) ++t_hi;
-                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
-                __syncwarp();
-                if (sub >= first) {
-                    my_buf[sub - first] = s_lo;
+                if (buf_len <= 8U) {
+                    if (my_valid) {
+#pragma unroll
+                        for (unsigned int s = 0; s < 8U; ++s) {
+                            my_buf[buf_len + s] = salt[s];
+                        }
+                    }
+                    buf_len += 8U;
+                } else {
+                    const unsigned int first = 16U - buf_len;
+                    if (my_valid) {
+                        for (unsigned int s = 0; s < first; ++s) {
+                            my_buf[buf_len + s] = salt[s];
+                        }
+                    }
+                    uint64_t msg[16];
+#pragma unroll
+                    for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
+                    __syncwarp();
+                    t_lo += 128ULL;
+                    if (t_lo < 128ULL) ++t_hi;
+                    if (my_valid) {
+                        blake2b512_compress(h, msg, t_lo, t_hi, false);
+                        for (unsigned int s = first; s < 8U; ++s) {
+                            my_buf[s - first] = salt[s];
+                        }
+                    }
+                    buf_len = 8U - first;
                 }
-                if (sub + 4U >= first) {
-                    my_buf[sub + 4U - first] = s_hi;
-                }
-                __syncwarp();
-                buf_len = 8U - first;
+            }
+
+            uint64_t msg[16];
+#pragma unroll
+            for (unsigned int k = 0; k < 16U; ++k) {
+                msg[k] = (k < buf_len) ? my_buf[k] : 0ULL;
+            }
+            __syncwarp();
+            const uint64_t tail_bytes = static_cast<uint64_t>(buf_len) * 8ULL;
+            t_lo += tail_bytes;
+            if (t_lo < tail_bytes) ++t_hi;
+            if (my_valid) {
+                blake2b512_compress(h, msg, t_lo, t_hi, true);
             }
         }
 
-        for (unsigned int k = buf_len + sub; k < 16U; k += 4U) {
-            my_buf[k] = 0ULL;
-        }
-        __syncwarp();
-        const uint64_t tail_bytes = static_cast<uint64_t>(buf_len) * 8ULL;
-        t_lo += tail_bytes;
-        if (t_lo < tail_bytes) ++t_hi;
-        blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, true, lane);
-        __syncwarp();
-        my_buf[sub] = h_lo;
-        my_buf[sub + 4U] = h_hi;
-        __syncwarp();
-        if (full_warp8) {
-            const unsigned int wr0 = lane >> 3;
-            const unsigned int wc = lane & 7U;
-            out_digests[(row_base + wr0) * V7_DIGEST_WORDS + wc] = buf[wr0][wc];
-            out_digests[(row_base + wr0 + 4U) * V7_DIGEST_WORDS + wc] = buf[wr0 + 4U][wc];
+        if (full_warp32) {
+#pragma unroll
+            for (unsigned int k = 0; k < 8U; ++k) my_buf[k] = h[k];
+            __syncwarp();
+            const unsigned int r_sub = lane >> 3;
+            const unsigned int c8 = lane & 7U;
+#pragma unroll 4
+            for (unsigned int r4 = 0U; r4 < 32U; r4 += 4U) {
+                const unsigned int r = r4 + r_sub;
+                out_digests[(row_base + r) * V7_DIGEST_WORDS + c8] = buf[r][c8];
+            }
+            __syncwarp();
         } else if (my_valid) {
             uint64_t* dst = out_digests + my_row * V7_DIGEST_WORDS;
-            dst[sub] = h_lo;
-            dst[sub + 4U] = h_hi;
+#pragma unroll
+            for (unsigned int k = 0; k < 8U; ++k) dst[k] = h[k];
         }
-        __syncwarp();
     }
 }
 
@@ -606,10 +787,10 @@ __global__ void v7_hash_leaf_subset_thread_kernel(
         Blake2b512WordHasher hasher;
         hasher.init(leaf_init);
         for (size_t m = 0; m < matrix_count; ++m) {
-            const uint64_t* ptr = matrices[m].values + row * matrices[m].width;
+            const uint64_t* ptr = matrices[m].values + row * matrices[m].stride;
             const size_t width = matrices[m].width;
             for (size_t c = 0; c < width; ++c) {
-                hasher.push_word(gl_canonicalize(ptr[c]));
+                hasher.push_word(gl_canonicalize(__ldg(ptr + c)));
             }
         }
         if (is_zk) {
@@ -625,36 +806,46 @@ __global__ void v7_hash_leaf_subset_thread_kernel(
     }
 }
 
-// Wide-row subset leaf hashing: 8 requested rows per warp (4-lane sub-warp
-// BLAKE2b-512 compression per row), eliminating D2H bulk row downloads and CPU
-// rehashing during `V7TruncatedMerkleTree::{verify_spot_check,open_multi_proof}`.
-__global__ void v7_hash_leaf_subset_warp_kernel(
+// Wide-row subset leaf hashing: 32 requested rows per warp with coalesced
+// 128-byte per-row loads into SMEM transpose + 1-thread/row register-resident
+// BLAKE2b-512 (0 SHFL.SYNC).
+__global__ __launch_bounds__(V7_REG32_THREADS, 3) void v7_hash_leaf_subset_reg32_kernel(
     uint64_t* __restrict__ out_digests, const V7MatrixView* __restrict__ matrices,
     size_t matrix_count, const uint64_t* __restrict__ row_indices,
     size_t num_rows, Blake2bInitState leaf_init, bool is_zk,
     V7ZkSaltKeyState salt_key, uint64_t salt_total_height) {
-    __shared__ uint64_t warp_buf[V7_WARPS_PER_BLOCK][8][17];
+    __shared__ uint64_t warp_buf[V7_REG32_WARPS][32][17];
+    __shared__ uint64_t warp_rows[V7_REG32_WARPS][32];
 
     const unsigned int warp_in_block = threadIdx.x >> 5;
     const unsigned int lane = threadIdx.x & 31U;
-    const unsigned int sub_id = lane >> 2;
-    const unsigned int sub = lane & 3U;
+    const unsigned int half = lane >> 4;
+    const unsigned int col16 = lane & 15U;
     const size_t global_warp =
-        static_cast<size_t>(blockIdx.x) * V7_WARPS_PER_BLOCK + warp_in_block;
+        static_cast<size_t>(blockIdx.x) * V7_REG32_WARPS + warp_in_block;
     const size_t total_warps =
-        static_cast<size_t>(gridDim.x) * V7_WARPS_PER_BLOCK;
+        static_cast<size_t>(gridDim.x) * V7_REG32_WARPS;
 
-    uint64_t* my_buf = warp_buf[warp_in_block][sub_id];
+    uint64_t (*buf)[17] = warp_buf[warp_in_block];
+    uint64_t* my_buf = buf[lane];
+    uint64_t* rows_smem = warp_rows[warp_in_block];
 
-    for (size_t idx_base = global_warp * 8U; idx_base < num_rows;
-         idx_base += total_warps * 8U) {
-        const size_t my_idx = idx_base + sub_id;
+    for (size_t idx_base = global_warp * 32U; idx_base < num_rows;
+         idx_base += total_warps * 32U) {
+        const size_t my_idx = idx_base + lane;
         const bool my_valid = (my_idx < num_rows);
+        const unsigned int rows_valid =
+            (idx_base + 32U <= num_rows)
+                ? 32U
+                : static_cast<unsigned int>(num_rows - idx_base);
         const size_t my_row =
             my_valid ? static_cast<size_t>(row_indices[my_idx]) : 0;
+        rows_smem[lane] = static_cast<uint64_t>(my_row);
+        __syncwarp();
 
-        uint64_t h_lo = leaf_init.h[sub];
-        uint64_t h_hi = leaf_init.h[sub + 4U];
+        uint64_t h[8];
+#pragma unroll
+        for (unsigned int k = 0; k < 8U; ++k) h[k] = leaf_init.h[k];
         unsigned int buf_len = 0U;
         uint64_t t_lo = 0ULL;
         uint64_t t_hi = 0ULL;
@@ -662,137 +853,161 @@ __global__ void v7_hash_leaf_subset_warp_kernel(
         for (size_t m = 0; m < matrix_count; ++m) {
             const uint64_t* base = matrices[m].values;
             const size_t run_len = matrices[m].width;
+            const size_t row_stride = matrices[m].stride;
             size_t pos = 0;
             while (pos < run_len) {
                 if (buf_len == 16U) {
+                    uint64_t msg[16];
+#pragma unroll
+                    for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
+                    __syncwarp();
                     t_lo += 128ULL;
                     if (t_lo < 128ULL) ++t_hi;
-                    blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
-                    __syncwarp();
+                    if (my_valid) {
+                        blake2b512_compress(h, msg, t_lo, t_hi, false);
+                    }
                     buf_len = 0U;
                 }
                 const unsigned int space = 16U - buf_len;
                 const size_t rem = run_len - pos;
                 const unsigned int take =
                     rem < space ? static_cast<unsigned int>(rem) : space;
-                if (my_valid) {
-                    const uint64_t* src = base + my_row * run_len + pos;
-                    for (unsigned int k = sub; k < take; k += 4U) {
-                        my_buf[buf_len + k] = gl_canonicalize(__ldg(src + k));
+                if (take >= 4U) {
+                    if (col16 < take) {
+                        for (unsigned int r = half; r < rows_valid; r += 2U) {
+                            const size_t rr = static_cast<size_t>(rows_smem[r]);
+                            const uint64_t v =
+                                __ldg(base + rr * row_stride + pos + col16);
+                            buf[r][buf_len + col16] = gl_canonicalize(v);
+                        }
                     }
+                    __syncwarp();
+                } else {
+                    if (my_valid) {
+                        const uint64_t* src = base + my_row * row_stride + pos;
+                        for (unsigned int k = 0U; k < take; ++k) {
+                            my_buf[buf_len + k] = gl_canonicalize(__ldg(src + k));
+                        }
+                    }
+                    __syncwarp();
                 }
-                __syncwarp();
                 buf_len += take;
                 pos += take;
             }
         }
 
         if (is_zk) {
-            uint64_t s_lo = 0ULL;
-            uint64_t s_hi = 0ULL;
-            blake2b512_derive_v7_zk_salt_warp4(
-                s_lo, s_hi, salt_key, salt_total_height,
-                static_cast<uint64_t>(my_row), lane);
+            uint64_t salt[V7_ZK_LEAF_SALT_WORDS];
+            if (my_valid) {
+                blake2b512_derive_v7_zk_salt_keyed(
+                    salt_key, salt_total_height, static_cast<uint64_t>(my_row), salt);
+            }
             if (buf_len == 16U) {
+                uint64_t msg[16];
+#pragma unroll
+                for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
+                __syncwarp();
                 t_lo += 128ULL;
                 if (t_lo < 128ULL) ++t_hi;
-                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
-                __syncwarp();
+                if (my_valid) {
+                    blake2b512_compress(h, msg, t_lo, t_hi, false);
+                }
                 buf_len = 0U;
             }
             if (buf_len <= 8U) {
-                my_buf[buf_len + sub] = s_lo;
-                my_buf[buf_len + sub + 4U] = s_hi;
-                __syncwarp();
+                if (my_valid) {
+#pragma unroll
+                    for (unsigned int s = 0; s < 8U; ++s) {
+                        my_buf[buf_len + s] = salt[s];
+                    }
+                }
                 buf_len += 8U;
             } else {
                 const unsigned int first = 16U - buf_len;
-                if (sub < first) {
-                    my_buf[buf_len + sub] = s_lo;
+                if (my_valid) {
+                    for (unsigned int s = 0; s < first; ++s) {
+                        my_buf[buf_len + s] = salt[s];
+                    }
                 }
-                if (sub + 4U < first) {
-                    my_buf[buf_len + sub + 4U] = s_hi;
-                }
+                uint64_t msg[16];
+#pragma unroll
+                for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
                 __syncwarp();
                 t_lo += 128ULL;
                 if (t_lo < 128ULL) ++t_hi;
-                blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, false, lane);
-                __syncwarp();
-                if (sub >= first) {
-                    my_buf[sub - first] = s_lo;
+                if (my_valid) {
+                    blake2b512_compress(h, msg, t_lo, t_hi, false);
+                    for (unsigned int s = first; s < 8U; ++s) {
+                        my_buf[s - first] = salt[s];
+                    }
                 }
-                if (sub + 4U >= first) {
-                    my_buf[sub + 4U - first] = s_hi;
-                }
-                __syncwarp();
                 buf_len = 8U - first;
             }
         }
 
-        for (unsigned int k = buf_len + sub; k < 16U; k += 4U) {
-            my_buf[k] = 0ULL;
+        uint64_t msg[16];
+#pragma unroll
+        for (unsigned int k = 0; k < 16U; ++k) {
+            msg[k] = (k < buf_len) ? my_buf[k] : 0ULL;
         }
         __syncwarp();
         const uint64_t tail_bytes = static_cast<uint64_t>(buf_len) * 8ULL;
         t_lo += tail_bytes;
         if (t_lo < tail_bytes) ++t_hi;
-        blake2b512_compress_warp4(h_lo, h_hi, my_buf, t_lo, t_hi, true, lane);
-        __syncwarp();
         if (my_valid) {
+            blake2b512_compress(h, msg, t_lo, t_hi, true);
             uint64_t* dst = out_digests + my_idx * V7_DIGEST_WORDS;
-            dst[sub] = h_lo;
-            dst[sub + 4U] = h_hi;
+#pragma unroll
+            for (unsigned int k = 0; k < 8U; ++k) dst[k] = h[k];
         }
         __syncwarp();
     }
 }
 
 // Single-block 128-byte 2-to-1 BLAKE2b-512 Merkle internal node compression:
-// 8 nodes per warp with coalesced 256-byte global loads/stores, zero-bank-conflict
-// `[17]`-strided SMEM staging, and 100% 32/32 lane utilization via `warp4`.
+// 32 nodes per warp (1 thread/node register-resident, 0 SHFL.SYNC!) with
+// coalesced global loads/stores through `[17]`-strided SMEM transpose.
 // When `adjacent == true`, compresses `(left[2*i], left[2*i + 1])`;
 // when `adjacent == false`, compresses `(left[i], right[i])` (height injection).
-__global__ void v7_compress_digest_pairs_kernel(
+__global__ __launch_bounds__(V7_REG32_THREADS, 4) void v7_compress_digest_pairs_reg32_kernel(
     uint64_t* __restrict__ output, const uint64_t* __restrict__ left,
     const uint64_t* __restrict__ right, size_t pair_count, bool adjacent,
     Blake2bInitState compress_init) {
-    __shared__ uint64_t warp_buf[V7_WARPS_PER_BLOCK][8][17];
+    __shared__ uint64_t warp_buf[V7_REG32_WARPS][32][17];
 
     const unsigned int warp_in_block = threadIdx.x >> 5;
     const unsigned int lane = threadIdx.x & 31U;
-    const unsigned int sub_id = lane >> 2;
-    const unsigned int sub = lane & 3U;
     const size_t global_warp =
-        static_cast<size_t>(blockIdx.x) * V7_WARPS_PER_BLOCK + warp_in_block;
+        static_cast<size_t>(blockIdx.x) * V7_REG32_WARPS + warp_in_block;
     const size_t total_warps =
-        static_cast<size_t>(gridDim.x) * V7_WARPS_PER_BLOCK;
+        static_cast<size_t>(gridDim.x) * V7_REG32_WARPS;
 
     uint64_t (*buf)[17] = warp_buf[warp_in_block];
-    uint64_t* my_buf = buf[sub_id];
+    uint64_t* my_buf = buf[lane];
 
-    for (size_t pair_base = global_warp * 8U; pair_base < pair_count;
-         pair_base += total_warps * 8U) {
-        const size_t my_pair = pair_base + sub_id;
-        const bool full_warp8 = (pair_base + 8U <= pair_count);
+    for (size_t pair_base = global_warp * 32U; pair_base < pair_count;
+         pair_base += total_warps * 32U) {
+        const size_t my_pair = pair_base + lane;
+        const bool full_warp32 = (pair_base + 32U <= pair_count);
 
-        if (full_warp8) {
+        if (full_warp32) {
             if (adjacent) {
                 const uint64_t* src = left + pair_base * 16U;
-#pragma unroll
-                for (unsigned int k = 0U; k < 4U; ++k) {
+#pragma unroll 4
+                for (unsigned int k = 0U; k < 16U; ++k) {
                     const unsigned int idx = k * 32U + lane;
                     buf[idx >> 4][idx & 15U] = __ldg(src + idx);
                 }
             } else {
                 const uint64_t* lsrc = left + pair_base * 8U;
                 const uint64_t* rsrc = right + pair_base * 8U;
-#pragma unroll
-                for (unsigned int k = 0U; k < 2U; ++k) {
+#pragma unroll 4
+                for (unsigned int k = 0U; k < 8U; ++k) {
                     const unsigned int idx = k * 32U + lane;
                     buf[idx >> 3][idx & 7U] = __ldg(lsrc + idx);
                 }
-#pragma unroll
-                for (unsigned int k = 0U; k < 2U; ++k) {
+#pragma unroll 4
+                for (unsigned int k = 0U; k < 8U; ++k) {
                     const unsigned int idx = k * 32U + lane;
                     buf[idx >> 3][8U + (idx & 7U)] = __ldg(rsrc + idx);
                 }
@@ -802,32 +1017,181 @@ __global__ void v7_compress_digest_pairs_kernel(
                                            : (left + my_pair * V7_DIGEST_WORDS);
             const uint64_t* rhs = adjacent ? (left + (2U * my_pair + 1U) * V7_DIGEST_WORDS)
                                            : (right + my_pair * V7_DIGEST_WORDS);
-            my_buf[sub] = __ldg(lhs + sub);
-            my_buf[sub + 4U] = __ldg(lhs + sub + 4U);
-            my_buf[8U + sub] = __ldg(rhs + sub);
-            my_buf[8U + sub + 4U] = __ldg(rhs + sub + 4U);
+#pragma unroll
+            for (unsigned int k = 0U; k < 8U; ++k) {
+                my_buf[k] = __ldg(lhs + k);
+                my_buf[8U + k] = __ldg(rhs + k);
+            }
         }
         __syncwarp();
 
-        uint64_t h_lo = compress_init.h[sub];
-        uint64_t h_hi = compress_init.h[sub + 4U];
-        blake2b512_compress_warp4(h_lo, h_hi, my_buf, 128ULL, 0ULL, true, lane);
+        uint64_t msg[16];
+#pragma unroll
+        for (unsigned int k = 0U; k < 16U; ++k) msg[k] = my_buf[k];
         __syncwarp();
 
-        my_buf[sub] = h_lo;
-        my_buf[sub + 4U] = h_hi;
-        __syncwarp();
-        if (full_warp8) {
-            const unsigned int wr0 = lane >> 3;
-            const unsigned int wc = lane & 7U;
-            output[(pair_base + wr0) * V7_DIGEST_WORDS + wc] = buf[wr0][wc];
-            output[(pair_base + wr0 + 4U) * V7_DIGEST_WORDS + wc] = buf[wr0 + 4U][wc];
+        uint64_t h[8];
+#pragma unroll
+        for (unsigned int k = 0U; k < 8U; ++k) h[k] = compress_init.h[k];
+        if (my_pair < pair_count) {
+            blake2b512_compress(h, msg, 128ULL, 0ULL, true);
+        }
+
+        if (full_warp32) {
+#pragma unroll
+            for (unsigned int k = 0U; k < 8U; ++k) my_buf[k] = h[k];
+            __syncwarp();
+            const unsigned int r_sub = lane >> 3;
+            const unsigned int c8 = lane & 7U;
+#pragma unroll 4
+            for (unsigned int r4 = 0U; r4 < 32U; r4 += 4U) {
+                const unsigned int r = r4 + r_sub;
+                output[(pair_base + r) * V7_DIGEST_WORDS + c8] = buf[r][c8];
+            }
+            __syncwarp();
         } else if (my_pair < pair_count) {
             uint64_t* dst = output + my_pair * V7_DIGEST_WORDS;
-            dst[sub] = h_lo;
-            dst[sub + 4U] = h_hi;
+#pragma unroll
+            for (unsigned int k = 0U; k < 8U; ++k) dst[k] = h[k];
         }
-        __syncwarp();
+    }
+}
+
+// Fused multi-level (4/8/16-to-1) internal Merkle tree builder (`Steps ∈ {2,3,4}`).
+// Reads 512 input digests per block into `[17]`-strided SMEM (`34,816 B`, 0 bank
+// conflicts!), computes up to 4 levels in-SMEM (eliminating 3 HBM read passes and
+// 3 kernel barriers!), and coalesced-writes every output level for Merkle opening.
+// Precondition: `base_count >= 512` and power of two; `out1..out{Steps}` hold
+// `base_count>>1`, `base_count>>2`, `base_count>>3`, `base_count>>4` digests.
+template <unsigned int Steps>
+__global__ __launch_bounds__(256, 2) void v7_compress_tree_fused_kernel(
+    const uint64_t* __restrict__ in_level, uint64_t* __restrict__ out1,
+    uint64_t* __restrict__ out2, uint64_t* __restrict__ out3,
+    uint64_t* __restrict__ out4, size_t num_groups,
+    Blake2bInitState compress_init) {
+    __shared__ uint64_t s_pairs[256][17];
+    const unsigned int tid = threadIdx.x;
+
+    for (size_t grp = static_cast<size_t>(blockIdx.x); grp < num_groups;
+         grp += static_cast<size_t>(gridDim.x)) {
+        // Load 512 input digests (4,096 u64s) coalesced into s_pairs[0..255][0..15].
+        const uint64_t* src = in_level + (grp * 512U) * V7_DIGEST_WORDS;
+#pragma unroll 4
+        for (unsigned int k = 0U; k < 16U; ++k) {
+            const unsigned int idx = k * 256U + tid;
+            s_pairs[idx >> 4][idx & 15U] = __ldg(src + idx);
+        }
+        __syncthreads();
+
+        // Step 1: 256 threads compress 512 -> 256 digests.
+        {
+            uint64_t msg[16];
+#pragma unroll
+            for (unsigned int k = 0U; k < 16U; ++k) msg[k] = s_pairs[tid][k];
+            uint64_t h[8];
+#pragma unroll
+            for (unsigned int k = 0U; k < 8U; ++k) h[k] = compress_init.h[k];
+            blake2b512_compress(h, msg, 128ULL, 0ULL, true);
+            __syncthreads();
+            const unsigned int pair_idx = tid >> 1;
+            const unsigned int half_off = (tid & 1U) * 8U;
+#pragma unroll
+            for (unsigned int k = 0U; k < 8U; ++k) {
+                s_pairs[pair_idx][half_off + k] = h[k];
+            }
+            __syncthreads();
+            uint64_t* dst1 = out1 + (grp * 256U) * V7_DIGEST_WORDS;
+#pragma unroll
+            for (unsigned int k = 0U; k < 8U; ++k) {
+                const unsigned int idx = k * 256U + tid;
+                dst1[idx] = s_pairs[idx >> 4][idx & 15U];
+            }
+        }
+
+        // Step 2: 128 threads (4 full warps, 0 divergence) compress 256 -> 128 digests.
+        if constexpr (Steps >= 2U) {
+            uint64_t h[8];
+            if (tid < 128U) {
+                uint64_t msg[16];
+#pragma unroll
+                for (unsigned int k = 0U; k < 16U; ++k) msg[k] = s_pairs[tid][k];
+#pragma unroll
+                for (unsigned int k = 0U; k < 8U; ++k) h[k] = compress_init.h[k];
+                blake2b512_compress(h, msg, 128ULL, 0ULL, true);
+            }
+            __syncthreads();
+            if (tid < 128U) {
+                const unsigned int pair_idx = tid >> 1;
+                const unsigned int half_off = (tid & 1U) * 8U;
+#pragma unroll
+                for (unsigned int k = 0U; k < 8U; ++k) {
+                    s_pairs[pair_idx][half_off + k] = h[k];
+                }
+            }
+            __syncthreads();
+            uint64_t* dst2 = out2 + (grp * 128U) * V7_DIGEST_WORDS;
+#pragma unroll
+            for (unsigned int k = 0U; k < 4U; ++k) {
+                const unsigned int idx = k * 256U + tid;
+                dst2[idx] = s_pairs[idx >> 4][idx & 15U];
+            }
+        }
+
+        // Step 3: 64 threads (2 full warps, 0 divergence) compress 128 -> 64 digests.
+        if constexpr (Steps >= 3U) {
+            uint64_t h[8];
+            if (tid < 64U) {
+                uint64_t msg[16];
+#pragma unroll
+                for (unsigned int k = 0U; k < 16U; ++k) msg[k] = s_pairs[tid][k];
+#pragma unroll
+                for (unsigned int k = 0U; k < 8U; ++k) h[k] = compress_init.h[k];
+                blake2b512_compress(h, msg, 128ULL, 0ULL, true);
+            }
+            __syncthreads();
+            if (tid < 64U) {
+                const unsigned int pair_idx = tid >> 1;
+                const unsigned int half_off = (tid & 1U) * 8U;
+#pragma unroll
+                for (unsigned int k = 0U; k < 8U; ++k) {
+                    s_pairs[pair_idx][half_off + k] = h[k];
+                }
+            }
+            __syncthreads();
+            uint64_t* dst3 = out3 + (grp * 64U) * V7_DIGEST_WORDS;
+#pragma unroll
+            for (unsigned int k = 0U; k < 2U; ++k) {
+                const unsigned int idx = k * 256U + tid;
+                dst3[idx] = s_pairs[idx >> 4][idx & 15U];
+            }
+        }
+
+        // Step 4: 32 threads (1 full warp, 0 divergence) compress 64 -> 32 digests.
+        if constexpr (Steps >= 4U) {
+            uint64_t h[8];
+            if (tid < 32U) {
+                uint64_t msg[16];
+#pragma unroll
+                for (unsigned int k = 0U; k < 16U; ++k) msg[k] = s_pairs[tid][k];
+#pragma unroll
+                for (unsigned int k = 0U; k < 8U; ++k) h[k] = compress_init.h[k];
+                blake2b512_compress(h, msg, 128ULL, 0ULL, true);
+            }
+            __syncthreads();
+            if (tid < 32U) {
+                const unsigned int pair_idx = tid >> 1;
+                const unsigned int half_off = (tid & 1U) * 8U;
+#pragma unroll
+                for (unsigned int k = 0U; k < 8U; ++k) {
+                    s_pairs[pair_idx][half_off + k] = h[k];
+                }
+            }
+            __syncthreads();
+            uint64_t* dst4 = out4 + (grp * 32U) * V7_DIGEST_WORDS;
+            dst4[tid] = s_pairs[tid >> 4][tid & 15U];
+        }
+
+        __syncthreads();
     }
 }
 
@@ -861,25 +1225,113 @@ __global__ void v7_gather_merkle_siblings_batch_kernel(
     output[word] = digests[offset + sibling * V7_DIGEST_WORDS + within];
 }
 
-// Launches leaf hashing over a single window `[0, row_count)` of device matrices.
+// Launches leaf hashing over a single window `[0, row_count)` of device matrices
+// on `stream` (supporting both by-value inline views and device pointer views,
+// plus streaming column panels).
+template <typename ViewSource>
+cudaError_t v7_launch_leaf_group_ex(
+    uint64_t* out_digests, ViewSource views, size_t total_base_words,
+    size_t row_count, Blake2bInitState leaf_init, bool is_zk,
+    V7ZkSaltKeyState salt_key, uint64_t salt_total_height,
+    uint64_t salt_start_row, bool is_first_panel, bool is_last_panel,
+    uint64_t prev_bytes, cudaStream_t stream) {
+    if (row_count == 0) return cudaSuccess;
+    if (total_base_words <= V7_SHORT_ROW_WORD_LIMIT) {
+        v7_hash_leaf_group_thread_kernel<ViewSource><<<v7_blocks_for(row_count),
+                                                       V7_THREADS, 0, stream>>>(
+            out_digests, views, row_count, leaf_init, is_zk, salt_key,
+            salt_total_height, salt_start_row, is_first_panel, is_last_panel,
+            prev_bytes);
+    } else {
+        v7_hash_leaf_group_reg32_kernel<ViewSource><<<v7_reg32_blocks_for(row_count),
+                                                      V7_REG32_THREADS, 0, stream>>>(
+            out_digests, views, row_count, leaf_init, is_zk, salt_key,
+            salt_total_height, salt_start_row, is_first_panel, is_last_panel,
+            prev_bytes);
+    }
+    return cudaGetLastError();
+}
+
+// Backward-compatible wrapper for device-pointer views on `cudaStreamPerThread`.
 cudaError_t v7_launch_leaf_group(
     uint64_t* out_digests, const V7MatrixView* dev_views, size_t matrix_count,
     size_t total_base_words, size_t row_count, Blake2bInitState leaf_init,
     bool is_zk, V7ZkSaltKeyState salt_key, uint64_t salt_total_height,
     uint64_t salt_start_row) {
-    if (row_count == 0) return cudaSuccess;
-    if (total_base_words <= V7_SHORT_ROW_WORD_LIMIT) {
-        v7_hash_leaf_group_thread_kernel<<<v7_blocks_for(row_count), V7_THREADS,
-                                           0, cudaStreamPerThread>>>(
-            out_digests, dev_views, matrix_count, row_count, leaf_init, is_zk,
-            salt_key, salt_total_height, salt_start_row);
-    } else {
-        v7_hash_leaf_group_warp_kernel<<<v7_warp8_blocks_for(row_count), V7_THREADS,
-                                         0, cudaStreamPerThread>>>(
-            out_digests, dev_views, matrix_count, row_count, leaf_init, is_zk,
-            salt_key, salt_total_height, salt_start_row);
+    const V7PtrViews views{dev_views, matrix_count};
+    return v7_launch_leaf_group_ex(
+        out_digests, views, total_base_words, row_count, leaf_init, is_zk,
+        salt_key, salt_total_height, salt_start_row, true, true, 0ULL,
+        cudaStreamPerThread);
+}
+
+// Builds all internal layers of a packed binary Merkle tree (`tree_digests`),
+// automatically fusing up to 4 levels per launch (`v7_compress_tree_fused_kernel`)
+// whenever `count >= 512` and no intermediate height injection interrupts the fusion.
+template <typename HasInjectFn, typename InjectFn>
+cudaError_t v7_build_merkle_tree_levels(
+    uint64_t* tree_digests, size_t max_height, Blake2bInitState compress_init,
+    HasInjectFn has_inject, InjectFn do_inject, size_t* final_word_offset_out) {
+    cudaError_t status = cudaSuccess;
+    size_t count = max_height;
+    size_t word_offset = 0;
+    while (status == cudaSuccess && count > 1) {
+        if (count >= 512U && !has_inject(count >> 1)) {
+            unsigned int steps = 2U;
+            if (steps < 3U && !has_inject(count >> 2)) {
+                steps = 3U;
+                if (!has_inject(count >> 3)) {
+                    steps = 4U;
+                }
+            }
+            const uint64_t* in_ptr = tree_digests + word_offset;
+            const size_t off1 = word_offset + count * V7_DIGEST_WORDS;
+            const size_t off2 = off1 + (count >> 1) * V7_DIGEST_WORDS;
+            const size_t off3 = off2 + (count >> 2) * V7_DIGEST_WORDS;
+            const size_t off4 = off3 + (count >> 3) * V7_DIGEST_WORDS;
+            uint64_t* out1 = tree_digests + off1;
+            uint64_t* out2 = tree_digests + off2;
+            uint64_t* out3 = (steps >= 3U) ? (tree_digests + off3) : nullptr;
+            uint64_t* out4 = (steps >= 4U) ? (tree_digests + off4) : nullptr;
+            const size_t num_groups = count >> 9;
+            const unsigned int grid = static_cast<unsigned int>(
+                num_groups < V7_MAX_BLOCKS ? num_groups : V7_MAX_BLOCKS);
+            if (steps == 4U) {
+                v7_compress_tree_fused_kernel<4U><<<grid, 256, 0, cudaStreamPerThread>>>(
+                    in_ptr, out1, out2, out3, out4, num_groups, compress_init);
+                word_offset = off4;
+                count >>= 4;
+            } else if (steps == 3U) {
+                v7_compress_tree_fused_kernel<3U><<<grid, 256, 0, cudaStreamPerThread>>>(
+                    in_ptr, out1, out2, out3, nullptr, num_groups, compress_init);
+                word_offset = off3;
+                count >>= 3;
+            } else {
+                v7_compress_tree_fused_kernel<2U><<<grid, 256, 0, cudaStreamPerThread>>>(
+                    in_ptr, out1, out2, nullptr, nullptr, num_groups, compress_init);
+                word_offset = off2;
+                count >>= 2;
+            }
+            status = cudaGetLastError();
+        } else {
+            const uint64_t* current = tree_digests + word_offset;
+            word_offset += count * V7_DIGEST_WORDS;
+            count >>= 1;
+            uint64_t* next = tree_digests + word_offset;
+            v7_compress_digest_pairs_reg32_kernel<<<v7_reg32_blocks_for(count),
+                                                    V7_REG32_THREADS, 0,
+                                                    cudaStreamPerThread>>>(
+                next, current, current, count, true, compress_init);
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess && has_inject(count)) {
+            status = do_inject(tree_digests + word_offset, count);
+        }
     }
-    return cudaGetLastError();
+    if (final_word_offset_out != nullptr) {
+        *final_word_offset_out = word_offset;
+    }
+    return status;
 }
 
 // Hashes all matrices belonging to `height` (resident `CudaLde` handles and/or
@@ -928,11 +1380,14 @@ cudaError_t v7_hash_partitioned_height_group(
         }
     }
 
+    const bool use_inline = (group_count <= V7_INLINE_MAX_VIEWS);
     V7MatrixView* dev_views = nullptr;
     uint64_t* host_staging_dev = nullptr;
-    cudaError_t status =
-        v7_malloc(reinterpret_cast<void**>(&dev_views),
-                  group_count * sizeof(V7MatrixView));
+    cudaError_t status = cudaSuccess;
+    if (!use_inline) {
+        status = v7_malloc(reinterpret_cast<void**>(&dev_views),
+                           group_count * sizeof(V7MatrixView));
+    }
 
     size_t window_rows = height;
     if (status == cudaSuccess && host_row_words > 0) {
@@ -960,27 +1415,39 @@ cudaError_t v7_hash_partitioned_height_group(
                     status = cudaErrorInvalidValue;
                     break;
                 }
-                host_views[k] = {dev_ptr + row_start * w, w};
+                host_views[k] = {dev_ptr + row_start * w, w, w};
             } else {
                 const uint64_t* src = host_values[idx] + row_start * w;
                 uint64_t* dst = host_staging_dev + stage_offset;
                 status = cudaMemcpyAsync(dst, src, rows * w * sizeof(uint64_t),
                                          cudaMemcpyHostToDevice, cudaStreamPerThread);
-                host_views[k] = {dst, w};
+                host_views[k] = {dst, w, w};
                 stage_offset += rows * w;
             }
         }
         if (status == cudaSuccess) {
-            status = cudaMemcpyAsync(dev_views, host_views,
-                                     group_count * sizeof(V7MatrixView),
-                                     cudaMemcpyHostToDevice, cudaStreamPerThread);
-        }
-        if (status == cudaSuccess) {
-            status = v7_launch_leaf_group(
-                out_digests + row_start * V7_DIGEST_WORDS, dev_views,
-                group_count, total_base_words, rows, leaf_init, is_zk, salt_key,
-                salt_total_height,
-                static_cast<uint64_t>(salt_row_offset_override + row_start));
+            if (use_inline) {
+                V7InlineViews iv{};
+                iv.count = group_count;
+                for (size_t k = 0; k < group_count; ++k) iv.views[k] = host_views[k];
+                status = v7_launch_leaf_group_ex(
+                    out_digests + row_start * V7_DIGEST_WORDS, iv,
+                    total_base_words, rows, leaf_init, is_zk, salt_key,
+                    salt_total_height,
+                    static_cast<uint64_t>(salt_row_offset_override + row_start),
+                    true, true, 0ULL, cudaStreamPerThread);
+            } else {
+                status = cudaMemcpyAsync(dev_views, host_views,
+                                         group_count * sizeof(V7MatrixView),
+                                         cudaMemcpyHostToDevice, cudaStreamPerThread);
+                if (status == cudaSuccess) {
+                    status = v7_launch_leaf_group(
+                        out_digests + row_start * V7_DIGEST_WORDS, dev_views,
+                        group_count, total_base_words, rows, leaf_init, is_zk,
+                        salt_key, salt_total_height,
+                        static_cast<uint64_t>(salt_row_offset_override + row_start));
+                }
+            }
         }
         // If streaming multiple windows, synchronize before reusing `host_staging_dev`
         // and `dev_views` on the next window iteration.
@@ -1253,6 +1720,117 @@ __global__ void v7_finish_lde_interpolation_blocks_kernel(
     }
     if (threadIdx.x == 0) {
         *d.output = ext5_mul(sums[0], d.scale);
+    }
+}
+
+// Direct OOD polynomial evaluation of a device-resident 1x shifted-coefficient
+// matrix `c[r, col]` at `u0 = z0 / shift` (and optionally `u1 = z1 / shift`):
+//   P_col(z) = sum_{r=0}^{n-1} c[r, col] * u^r
+// Eliminates full 1x Coset NTTs and inverse denominators during OOD opening!
+__global__ void v7_eval_shifted_coeffs_blocks_kernel(
+    const V7ShiftedEvalBlockDesc* __restrict__ blocks) {
+    const V7ShiftedEvalBlockDesc d = blocks[blockIdx.x];
+    __shared__ Ext5 sums0[V7_INTERP_LANES][V7_INTERP_COLUMNS];
+    __shared__ Ext5 sums1[V7_INTERP_LANES][V7_INTERP_COLUMNS];
+    __shared__ Ext5 weights0[V7_INTERP_ROWS];
+    __shared__ Ext5 weights1[V7_INTERP_ROWS];
+
+    const size_t tile_rows = d.row_end - d.row_begin;
+    const size_t linear =
+        static_cast<size_t>(threadIdx.y) * V7_INTERP_COLUMNS + threadIdx.x;
+    // 8 threads (linear = 0..7) each compute a 32-row stride of u^(row_begin + off)
+    // in parallel so `weights0` (and `weights1`) fill in <= 32 Ext5 muls.
+    if (linear < 8U) {
+        const size_t seg_start = linear * 32U;
+        if (seg_start < tile_rows) {
+            const size_t seg_end =
+                seg_start + 32U < tile_rows ? seg_start + 32U : tile_rows;
+            Ext5 p0 = v7_ext5_pow(d.u0, static_cast<uint64_t>(d.row_begin + seg_start));
+            for (size_t off = seg_start; off < seg_end; ++off) {
+                weights0[off] = p0;
+                p0 = ext5_mul(p0, d.u0);
+            }
+            if (d.has_p1) {
+                Ext5 p1 = v7_ext5_pow(d.u1, static_cast<uint64_t>(d.row_begin + seg_start));
+                for (size_t off = seg_start; off < seg_end; ++off) {
+                    weights1[off] = p1;
+                    p1 = ext5_mul(p1, d.u1);
+                }
+            }
+        }
+    }
+    __syncthreads();
+
+    const size_t col = d.column_begin + threadIdx.x;
+    Ext5 s0 = ext5_zero();
+    Ext5 s1 = ext5_zero();
+    if (col < d.width) {
+        GlAcc192 a0 = gl_acc192_zero(), a1 = gl_acc192_zero(),
+                 a2 = gl_acc192_zero(), a3 = gl_acc192_zero(),
+                 a4 = gl_acc192_zero();
+        if (d.has_p1) {
+            GlAcc192 b0 = gl_acc192_zero(), b1 = gl_acc192_zero(),
+                     b2 = gl_acc192_zero(), b3 = gl_acc192_zero(),
+                     b4 = gl_acc192_zero();
+            for (size_t row = d.row_begin + threadIdx.y; row < d.row_end;
+                 row += V7_INTERP_LANES) {
+                const uint64_t v = gl_canonicalize(__ldg(d.values + row * d.width + col));
+                const size_t wi = row - d.row_begin;
+                const Ext5 w0 = weights0[wi];
+                const Ext5 w1 = weights1[wi];
+                gl_acc192_madd(a0, w0.c0, v);
+                gl_acc192_madd(a1, w0.c1, v);
+                gl_acc192_madd(a2, w0.c2, v);
+                gl_acc192_madd(a3, w0.c3, v);
+                gl_acc192_madd(a4, w0.c4, v);
+                gl_acc192_madd(b0, w1.c0, v);
+                gl_acc192_madd(b1, w1.c1, v);
+                gl_acc192_madd(b2, w1.c2, v);
+                gl_acc192_madd(b3, w1.c3, v);
+                gl_acc192_madd(b4, w1.c4, v);
+            }
+            s1 = {gl_acc192_reduce(b0), gl_acc192_reduce(b1),
+                  gl_acc192_reduce(b2), gl_acc192_reduce(b3),
+                  gl_acc192_reduce(b4)};
+        } else {
+            for (size_t row = d.row_begin + threadIdx.y; row < d.row_end;
+                 row += V7_INTERP_LANES) {
+                const uint64_t v = gl_canonicalize(__ldg(d.values + row * d.width + col));
+                const Ext5 w0 = weights0[row - d.row_begin];
+                gl_acc192_madd(a0, w0.c0, v);
+                gl_acc192_madd(a1, w0.c1, v);
+                gl_acc192_madd(a2, w0.c2, v);
+                gl_acc192_madd(a3, w0.c3, v);
+                gl_acc192_madd(a4, w0.c4, v);
+            }
+        }
+        s0 = {gl_acc192_reduce(a0), gl_acc192_reduce(a1),
+              gl_acc192_reduce(a2), gl_acc192_reduce(a3),
+              gl_acc192_reduce(a4)};
+    }
+    sums0[threadIdx.y][threadIdx.x] = s0;
+    sums1[threadIdx.y][threadIdx.x] = s1;
+    __syncthreads();
+
+    for (unsigned int stride = V7_INTERP_LANES / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.y < stride) {
+            sums0[threadIdx.y][threadIdx.x] =
+                ext5_add(sums0[threadIdx.y][threadIdx.x],
+                         sums0[threadIdx.y + stride][threadIdx.x]);
+            if (d.has_p1) {
+                sums1[threadIdx.y][threadIdx.x] =
+                    ext5_add(sums1[threadIdx.y][threadIdx.x],
+                             sums1[threadIdx.y + stride][threadIdx.x]);
+            }
+        }
+        __syncthreads();
+    }
+    if (threadIdx.y == 0 && col < d.width) {
+        const size_t at = (d.row_begin / V7_INTERP_ROWS) * d.width + col;
+        d.partial0[at] = sums0[0][threadIdx.x];
+        if (d.has_p1) {
+            d.partial1[at] = sums1[0][threadIdx.x];
+        }
     }
 }
 
@@ -2133,8 +2711,8 @@ __global__ void v7_lookup_messages_graph_kernel(
     size_t lookup_count, const uint32_t* __restrict__ lookup_args,
     const uint64_t* __restrict__ prep_trace, size_t prep_width,
     bool prep_is_chunk, const uint64_t* __restrict__ main_trace,
-    size_t main_width, bool main_is_chunk, Ext5 beta, Ext5 gamma,
-    size_t height, size_t row_start, size_t row_count,
+    size_t main_width, bool main_is_chunk, bool main_zk_interleaved,
+    Ext5 beta, Ext5 gamma, size_t height, size_t row_start, size_t row_count,
     uint64_t* __restrict__ global_scratch) {
     extern __shared__ uint64_t shared_values[];
     const size_t lane = threadIdx.x;
@@ -2149,8 +2727,10 @@ __global__ void v7_lookup_messages_graph_kernel(
         const size_t next = (row + 1) & (height - 1);
         const size_t prep_cur_r = prep_is_chunk ? local_row : row;
         const size_t prep_next_r = prep_is_chunk ? local_row + 1 : next;
-        const size_t main_cur_r = main_is_chunk ? local_row : row;
-        const size_t main_next_r = main_is_chunk ? local_row + 1 : next;
+        const size_t main_cur_r =
+            main_is_chunk ? local_row : (main_zk_interleaved ? (row << 1) : row);
+        const size_t main_next_r =
+            main_is_chunk ? local_row + 1 : (main_zk_interleaved ? (next << 1) : next);
         const uint64_t* prep_cur =
             prep_trace ? prep_trace + prep_cur_r * prep_width : nullptr;
         const uint64_t* prep_next =
@@ -2408,6 +2988,47 @@ struct V7GrindPrefix {
     uint64_t next_round_id;
 };
 
+// Register-only PoW grinding kernel for 8-byte-aligned `tail_len <= 120`
+// (`TailWordIdx = tail_len >> 3 ∈ 0..15`): compile-time indexing keeps all
+// 16 message words `b0[16]` strictly in registers (ZERO local-memory spills!)
+// and uses `blake2b512_compress_squeeze80_w0` with compile-time zero elision.
+template <unsigned int TailWordIdx>
+__global__ __launch_bounds__(V7_THREADS, 2) void v7_blake2b_grind_aligned_kernel(
+    V7GrindPrefix prefix, uint64_t base, uint64_t count, uint64_t mask,
+    unsigned long long* __restrict__ d_min_witness) {
+    const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t stride =
+        static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
+    const uint64_t t_lo = prefix.t_lo + static_cast<uint64_t>(TailWordIdx * 8U + 8U);
+    const uint64_t t_hi = prefix.t_hi + (t_lo < prefix.t_lo ? 1ULL : 0ULL);
+
+    uint32_t iter = 0U;
+    for (uint64_t off = tid; off < count; off += stride, ++iter) {
+        const uint64_t w = base + off;
+        if ((iter & 7U) == 0U && iter > 0U &&
+            w >= *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
+            break;
+        }
+        uint64_t h[8];
+#pragma unroll
+        for (unsigned int i = 0; i < 8; ++i) h[i] = prefix.mid_h[i];
+
+        uint64_t b0[16];
+#pragma unroll
+        for (unsigned int i = 0; i < 16; ++i) {
+            b0[i] = (i == TailWordIdx) ? w : prefix.tail_words[i];
+        }
+        blake2b512_compress(h, b0, t_lo, t_hi, true);
+
+        const uint64_t sq_w0 = blake2b512_compress_squeeze80_w0(
+            prefix.squeeze_init, prefix.next_round_id, h);
+        if ((sq_w0 & mask) == 0ULL) {
+            atomicMin(d_min_witness, static_cast<unsigned long long>(w));
+            break;
+        }
+    }
+}
+
 __global__ void v7_blake2b_grind_kernel(
     V7GrindPrefix prefix, uint64_t base, uint64_t count, uint64_t mask,
     unsigned long long* __restrict__ d_min_witness) {
@@ -2418,7 +3039,7 @@ __global__ void v7_blake2b_grind_kernel(
     uint32_t iter = 0U;
     for (uint64_t off = tid; off < count; off += stride, ++iter) {
         const uint64_t w = base + off;
-        if ((iter & 15U) == 0U && iter > 0U &&
+        if ((iter & 7U) == 0U && iter > 0U &&
             w >= *reinterpret_cast<const volatile unsigned long long*>(d_min_witness)) {
             break;
         }
@@ -2469,19 +3090,9 @@ __global__ void v7_blake2b_grind_kernel(
             blake2b512_compress(h, b1, t_lo, t_hi, true);
         }
 
-        // Counter-mode squeeze block 0: `next_round_id_le || new_state[64] || 0_u64_le` (80 bytes).
-        uint64_t sq_m[16];
-        sq_m[0] = prefix.next_round_id;
-#pragma unroll
-        for (unsigned int i = 0; i < 8; ++i) sq_m[i + 1] = h[i];
-#pragma unroll
-        for (unsigned int i = 9; i < 16; ++i) sq_m[i] = 0ULL;
-        uint64_t sq_h[8];
-#pragma unroll
-        for (unsigned int i = 0; i < 8; ++i) sq_h[i] = prefix.squeeze_init.h[i];
-        blake2b512_compress(sq_h, sq_m, 80ULL, 0ULL, true);
-
-        if ((sq_h[0] & mask) == 0ULL) {
+        const uint64_t sq_w0 = blake2b512_compress_squeeze80_w0(
+            prefix.squeeze_init, prefix.next_round_id, h);
+        if ((sq_w0 & mask) == 0ULL) {
             atomicMin(d_min_witness, static_cast<unsigned long long>(w));
             break;
         }
@@ -2738,7 +3349,7 @@ extern "C" int multi_stark_cuda_v7_hash_leaf_rows_subset(
             delete[] host_views;
             return static_cast<int>(cudaErrorInvalidValue);
         }
-        host_views[i] = {dev_ptr, lde_w};
+        host_views[i] = {dev_ptr, lde_w, lde_w};
         total_base_words += lde_w;
     }
 
@@ -2784,9 +3395,9 @@ extern "C" int multi_stark_cuda_v7_hash_leaf_rows_subset(
                 dev_digests, dev_views, lde_count, dev_indices, num_rows,
                 leaf_init, is_zk, salt_key, static_cast<uint64_t>(height));
         } else {
-            v7_hash_leaf_subset_warp_kernel<<<v7_warp8_blocks_for(num_rows),
-                                              V7_THREADS, 0,
-                                              cudaStreamPerThread>>>(
+            v7_hash_leaf_subset_reg32_kernel<<<v7_reg32_blocks_for(num_rows),
+                                               V7_REG32_THREADS, 0,
+                                               cudaStreamPerThread>>>(
                 dev_digests, dev_views, lde_count, dev_indices, num_rows,
                 leaf_init, is_zk, salt_key, static_cast<uint64_t>(height));
         }
@@ -2804,26 +3415,286 @@ extern "C" int multi_stark_cuda_v7_hash_leaf_rows_subset(
     return static_cast<int>(status);
 }
 
-extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
+extern "C" int multi_stark_cuda_v7_pinned_alloc(size_t bytes, void** out_ptr) {
+    if (!out_ptr || bytes == 0) return static_cast<int>(cudaErrorInvalidValue);
+    *out_ptr = nullptr;
+    const cudaError_t status = cudaHostAlloc(out_ptr, bytes, cudaHostAllocDefault);
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_v7_pinned_free(void* ptr) {
+    if (!ptr) return static_cast<int>(cudaSuccess);
+    return static_cast<int>(cudaFreeHost(ptr));
+}
+
+extern "C" int multi_stark_cuda_v7_digest_buf_create(
+    int device_id, void** handle, size_t row_count, size_t capacity_rows) {
+    if (device_id < 0 || !handle || !v7_is_power_of_two(row_count) ||
+        capacity_rows < row_count ||
+        !v7_product_fits(capacity_rows, V7_DIGEST_BYTES)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *handle = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* buf = new (std::nothrow) ResidentV7DeviceDigestBuf;
+    if (!buf) return static_cast<int>(cudaErrorMemoryAllocation);
+    buf->device_id = device_id;
+    buf->row_count = row_count;
+    buf->capacity_rows = capacity_rows;
+    status = v7_malloc(reinterpret_cast<void**>(&buf->digests),
+                       capacity_rows * V7_DIGEST_BYTES);
+    if (status != cudaSuccess) {
+        delete buf;
+        return static_cast<int>(status);
+    }
+    *handle = buf;
+    return static_cast<int>(cudaSuccess);
+}
+
+extern "C" int multi_stark_cuda_v7_digest_buf_destroy(int device_id,
+                                                      void* handle) {
+    if (!handle) return static_cast<int>(cudaSuccess);
+    auto* buf = static_cast<ResidentV7DeviceDigestBuf*>(handle);
+    if (device_id < 0 || device_id != buf->device_id) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    delete buf;
+    return static_cast<int>(cudaGetLastError());
+}
+
+extern "C" int multi_stark_cuda_v7_hash_device_panel(
+    int device_id, void* digest_buf_handle, size_t row_offset, size_t row_count,
+    const void* const* lde_handles, const size_t* col_offsets,
+    const size_t* col_widths, size_t matrix_count, uint32_t leaf_domain_id,
+    const uint8_t* salt_seed, size_t salt_total_height, size_t salt_start_row,
+    bool is_first_panel, bool is_last_panel, uint64_t prev_bytes,
+    bool async_stream, void** out_async_job) {
+    if (device_id < 0 || !digest_buf_handle || row_count == 0 ||
+        !v7_valid_domain(leaf_domain_id) ||
+        (matrix_count > 0 && !lde_handles) ||
+        (async_stream && !out_async_job) ||
+        (salt_total_height != 0 &&
+         (salt_total_height < row_count ||
+          salt_start_row > salt_total_height - row_count))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (out_async_job) *out_async_job = nullptr;
+    auto* buf = static_cast<ResidentV7DeviceDigestBuf*>(digest_buf_handle);
+    if (buf->device_id != device_id || buf->digests == nullptr ||
+        row_offset > buf->row_count || row_count > buf->row_count - row_offset) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const bool is_zk = (salt_seed != nullptr);
+    if (!is_first_panel && (prev_bytes & 127ULL) != 0ULL) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    V7MatrixView* host_views =
+        matrix_count > 0 ? new (std::nothrow) V7MatrixView[matrix_count] : nullptr;
+    if (matrix_count > 0 && !host_views) {
+        return static_cast<int>(cudaErrorMemoryAllocation);
+    }
+    size_t total_base_words = 0;
+    for (size_t i = 0; i < matrix_count; ++i) {
+        const uint64_t* dev_ptr = nullptr;
+        size_t lde_h = 0, lde_w = 0;
+        if (!lde_handles[i] ||
+            multi_stark_cuda_lde_inspect(lde_handles[i], &dev_ptr, &lde_h, &lde_w) != 0 ||
+            !dev_ptr || lde_h != row_count || lde_w == 0) {
+            delete[] host_views;
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        const size_t c_off = col_offsets ? col_offsets[i] : 0;
+        const size_t c_w = col_widths ? col_widths[i] : lde_w;
+        if (c_w == 0 || c_off > lde_w || c_w > lde_w - c_off) {
+            delete[] host_views;
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        host_views[i] = {dev_ptr + c_off, c_w, lde_w};
+        total_base_words += c_w;
+    }
+    if (!is_last_panel && (total_base_words == 0 || (total_base_words & 15U) != 0U)) {
+        delete[] host_views;
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (!is_first_panel && is_last_panel && total_base_words == 0 && !is_zk) {
+        delete[] host_views;
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) {
+        delete[] host_views;
+        return static_cast<int>(status);
+    }
+
+    cudaStream_t stream = cudaStreamPerThread;
+    if (async_stream) {
+        status = v7_get_hash_stream(device_id, &stream);
+        if (status == cudaSuccess && stream != cudaStreamPerThread) {
+            cudaEvent_t ready_ev = nullptr;
+            status = cudaEventCreateWithFlags(&ready_ev, cudaEventDisableTiming);
+            if (status == cudaSuccess) {
+                status = cudaEventRecord(ready_ev, cudaStreamPerThread);
+            }
+            if (status == cudaSuccess) {
+                status = cudaStreamWaitEvent(stream, ready_ev, 0);
+            }
+            if (ready_ev != nullptr) {
+                const cudaError_t destroyed = cudaEventDestroy(ready_ev);
+                if (status == cudaSuccess) status = destroyed;
+            }
+        }
+    }
+
+    const bool use_inline = (matrix_count <= V7_INLINE_MAX_VIEWS);
+    V7MatrixView* dev_views = nullptr;
+    if (status == cudaSuccess && !use_inline) {
+        // Allocate on `cudaStreamPerThread`, then wait if running on `stream`.
+        status = v7_malloc(reinterpret_cast<void**>(&dev_views),
+                           matrix_count * sizeof(V7MatrixView));
+        if (status == cudaSuccess) {
+            status = cudaMemcpyAsync(dev_views, host_views,
+                                     matrix_count * sizeof(V7MatrixView),
+                                     cudaMemcpyHostToDevice, cudaStreamPerThread);
+        }
+        if (status == cudaSuccess && stream != cudaStreamPerThread) {
+            cudaEvent_t views_ev = nullptr;
+            status = cudaEventCreateWithFlags(&views_ev, cudaEventDisableTiming);
+            if (status == cudaSuccess) status = cudaEventRecord(views_ev, cudaStreamPerThread);
+            if (status == cudaSuccess) status = cudaStreamWaitEvent(stream, views_ev, 0);
+            if (views_ev != nullptr) {
+                const cudaError_t destroyed = cudaEventDestroy(views_ev);
+                if (status == cudaSuccess) status = destroyed;
+            }
+        }
+    }
+
+    const Blake2bInitState leaf_init = blake2b512_make_domain_state(leaf_domain_id);
+    const V7ZkSaltKeyState salt_key =
+        is_zk ? blake2b512_prepare_v7_zk_salt_key(salt_seed) : V7ZkSaltKeyState{};
+    const uint64_t eff_salt_h = static_cast<uint64_t>(
+        salt_total_height != 0 ? salt_total_height : buf->row_count);
+    uint64_t* dst = buf->digests + row_offset * V7_DIGEST_WORDS;
+
+    if (status == cudaSuccess) {
+        if (use_inline) {
+            V7InlineViews iv{};
+            iv.count = matrix_count;
+            for (size_t i = 0; i < matrix_count; ++i) iv.views[i] = host_views[i];
+            status = v7_launch_leaf_group_ex(
+                dst, iv, total_base_words, row_count, leaf_init, is_zk, salt_key,
+                eff_salt_h, static_cast<uint64_t>(salt_start_row),
+                is_first_panel, is_last_panel, prev_bytes, stream);
+        } else {
+            const V7PtrViews pv{dev_views, matrix_count};
+            status = v7_launch_leaf_group_ex(
+                dst, pv, total_base_words, row_count, leaf_init, is_zk, salt_key,
+                eff_salt_h, static_cast<uint64_t>(salt_start_row),
+                is_first_panel, is_last_panel, prev_bytes, stream);
+        }
+    }
+
+    delete[] host_views;
+
+    if (async_stream) {
+        if (status == cudaSuccess) {
+            auto* job = new (std::nothrow) V7AsyncHashJob;
+            if (!job) {
+                status = cudaErrorMemoryAllocation;
+            } else {
+                job->device_id = device_id;
+                job->dev_views = dev_views;
+                status = cudaEventCreateWithFlags(&job->done_event,
+                                                  cudaEventDisableTiming);
+                if (status == cudaSuccess) {
+                    status = cudaEventRecord(job->done_event, stream);
+                }
+                if (status == cudaSuccess) {
+                    dev_views = nullptr;
+                    *out_async_job = job;
+                } else {
+                    if (job->done_event) (void)cudaEventDestroy(job->done_event);
+                    delete job;
+                }
+            }
+        }
+        if (dev_views != nullptr) {
+            (void)cudaStreamSynchronize(stream);
+            (void)v7_free(dev_views);
+        }
+    } else {
+        if (dev_views != nullptr) {
+            const cudaError_t freed = v7_free(dev_views);
+            if (status == cudaSuccess) status = freed;
+        }
+    }
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_v7_hash_async_wait(int device_id,
+                                                   void* job_handle,
+                                                   bool sync_host) {
+    if (!job_handle) return static_cast<int>(cudaSuccess);
+    auto* job = static_cast<V7AsyncHashJob*>(job_handle);
+    if (device_id < 0 || device_id != job->device_id) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status == cudaSuccess && job->done_event != nullptr) {
+        if (sync_host) {
+            status = cudaEventSynchronize(job->done_event);
+        } else {
+            status = cudaStreamWaitEvent(cudaStreamPerThread, job->done_event, 0);
+        }
+    }
+    if (job->dev_views != nullptr) {
+        // Ordered after `cudaStreamWaitEvent` / `cudaEventSynchronize` above.
+        const cudaError_t freed = v7_free(job->dev_views);
+        if (status == cudaSuccess) status = freed;
+        job->dev_views = nullptr;
+    }
+    if (job->done_event != nullptr) {
+        const cudaError_t destroyed = cudaEventDestroy(job->done_event);
+        if (status == cudaSuccess) status = destroyed;
+        job->done_event = nullptr;
+    }
+    delete job;
+    return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid_v2(
     int device_id, void** handle, uint64_t* root,
     const void* const* lde_handles, const uint64_t* const* host_values,
     const size_t* widths, const size_t* heights, size_t matrix_count,
     const uint64_t* const* host_digest_groups,
     const size_t* host_digest_heights, size_t host_digest_group_count,
+    void* const* dev_digest_bufs, const size_t* dev_digest_heights,
+    size_t dev_digest_count, uint8_t* dev_digest_consumed,
     uint32_t leaf_domain_id, uint32_t compress_domain_id,
     const uint8_t* salt_seed) {
-    if (!handle || !root || matrix_count == 0 || !lde_handles || !host_values ||
-        !widths || !heights || !v7_valid_domain(leaf_domain_id) ||
+    if (device_id < 0 || !handle || !root || matrix_count == 0 || !lde_handles ||
+        !host_values || !widths || !heights || !v7_valid_domain(leaf_domain_id) ||
         !v7_valid_domain(compress_domain_id) ||
         (host_digest_group_count != 0 &&
-         (!host_digest_groups || !host_digest_heights))) {
+         (!host_digest_groups || !host_digest_heights)) ||
+        (dev_digest_count != 0 && (!dev_digest_bufs || !dev_digest_heights))) {
         return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (dev_digest_consumed != nullptr) {
+        for (size_t d = 0; d < dev_digest_count; ++d) dev_digest_consumed[d] = 0U;
     }
     size_t max_height = 0;
     for (size_t i = 0; i < matrix_count; ++i) {
         bool prehashed = false;
         for (size_t g = 0; g < host_digest_group_count; ++g) {
             if (host_digest_heights[g] == heights[i]) prehashed = true;
+        }
+        for (size_t d = 0; d < dev_digest_count; ++d) {
+            if (dev_digest_heights[d] == heights[i]) prehashed = true;
         }
         if ((lde_handles[i] != nullptr && host_values[i] != nullptr) ||
             (lde_handles[i] == nullptr && host_values[i] == nullptr && !prehashed) ||
@@ -2856,6 +3727,31 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
         }
         if (!found) return static_cast<int>(cudaErrorInvalidValue);
     }
+    for (size_t d = 0; d < dev_digest_count; ++d) {
+        if (!dev_digest_bufs[d] || !v7_is_power_of_two(dev_digest_heights[d])) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        auto* db = static_cast<ResidentV7DeviceDigestBuf*>(dev_digest_bufs[d]);
+        if (db->device_id != device_id || db->digests == nullptr ||
+            db->row_count != dev_digest_heights[d]) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        for (size_t prev = 0; prev < d; ++prev) {
+            if (dev_digest_heights[prev] == dev_digest_heights[d]) {
+                return static_cast<int>(cudaErrorInvalidValue);
+            }
+        }
+        for (size_t g = 0; g < host_digest_group_count; ++g) {
+            if (host_digest_heights[g] == dev_digest_heights[d]) {
+                return static_cast<int>(cudaErrorInvalidValue);
+            }
+        }
+        bool found = false;
+        for (size_t i = 0; i < matrix_count; ++i) {
+            if (heights[i] == dev_digest_heights[d]) found = true;
+        }
+        if (!found) return static_cast<int>(cudaErrorInvalidValue);
+    }
     if (!v7_product_fits(max_height, 2 * V7_DIGEST_BYTES)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
@@ -2866,24 +3762,62 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
 
     auto* tree = new (std::nothrow) ResidentV7MixedMerkleTree;
     if (tree == nullptr) return static_cast<int>(cudaErrorMemoryAllocation);
+    tree->device_id = device_id;
     tree->row_count = max_height;
-    status = v7_malloc(reinterpret_cast<void**>(&tree->digests),
-                       2 * max_height * V7_DIGEST_BYTES);
 
-    size_t max_injected_height = 0;
+    // Zero-copy take ownership of the `max_height` device digest buffer when
+    // pre-allocated with full `2 * max_height` Merkle tree capacity!
+    bool max_height_transferred = false;
+    size_t max_height_dev_idx = SIZE_MAX;
+    for (size_t d = 0; d < dev_digest_count; ++d) {
+        if (dev_digest_heights[d] == max_height) {
+            max_height_dev_idx = d;
+            auto* db = static_cast<ResidentV7DeviceDigestBuf*>(dev_digest_bufs[d]);
+            if (db->capacity_rows >= 2U * max_height) {
+                tree->digests = db->digests;
+                db->digests = nullptr;
+                max_height_transferred = true;
+                if (dev_digest_consumed != nullptr) dev_digest_consumed[d] = 1U;
+            }
+            break;
+        }
+    }
+    if (!max_height_transferred) {
+        status = v7_malloc(reinterpret_cast<void**>(&tree->digests),
+                           2 * max_height * V7_DIGEST_BYTES);
+    }
+
+    // Only allocate `injected_digests` for injected heights that do NOT already
+    // have a precomputed device digest buffer.
+    size_t max_non_dev_injected_height = 0;
     for (size_t i = 0; i < matrix_count; ++i) {
-        if (heights[i] < max_height && heights[i] > max_injected_height) {
-            max_injected_height = heights[i];
+        if (heights[i] >= max_height) continue;
+        bool has_dev = false;
+        for (size_t d = 0; d < dev_digest_count; ++d) {
+            if (dev_digest_heights[d] == heights[i]) has_dev = true;
+        }
+        if (!has_dev && heights[i] > max_non_dev_injected_height) {
+            max_non_dev_injected_height = heights[i];
         }
     }
     uint64_t* injected_digests = nullptr;
-    if (status == cudaSuccess && max_injected_height > 0) {
+    if (status == cudaSuccess && max_non_dev_injected_height > 0) {
         status = v7_malloc(reinterpret_cast<void**>(&injected_digests),
-                           max_injected_height * V7_DIGEST_BYTES);
+                           max_non_dev_injected_height * V7_DIGEST_BYTES);
     }
 
     const Blake2bInitState compress_init =
         blake2b512_make_domain_state(compress_domain_id);
+
+    auto find_dev_digests = [&](size_t h) -> const uint64_t* {
+        for (size_t d = 0; d < dev_digest_count; ++d) {
+            if (dev_digest_heights[d] == h) {
+                auto* db = static_cast<ResidentV7DeviceDigestBuf*>(dev_digest_bufs[d]);
+                return db->digests;
+            }
+        }
+        return nullptr;
+    };
 
     auto fill_height_group = [&](uint64_t* dst, size_t h) -> cudaError_t {
         for (size_t g = 0; g < host_digest_group_count; ++g) {
@@ -2898,40 +3832,52 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
             leaf_domain_id, salt_seed, 0, 0);
     };
 
-    if (status == cudaSuccess) {
-        status = fill_height_group(tree->digests, max_height);
+    if (status == cudaSuccess && !max_height_transferred) {
+        if (max_height_dev_idx != SIZE_MAX) {
+            auto* db = static_cast<ResidentV7DeviceDigestBuf*>(
+                dev_digest_bufs[max_height_dev_idx]);
+            status = cudaMemcpyAsync(tree->digests, db->digests,
+                                     max_height * V7_DIGEST_BYTES,
+                                     cudaMemcpyDeviceToDevice,
+                                     cudaStreamPerThread);
+        } else {
+            status = fill_height_group(tree->digests, max_height);
+        }
     }
 
-    size_t count = max_height;
-    size_t word_offset = 0;
-    while (status == cudaSuccess && count > 1) {
-        const uint64_t* current = tree->digests + word_offset;
-        word_offset += count * V7_DIGEST_WORDS;
-        count >>= 1;
-        uint64_t* next = tree->digests + word_offset;
-
-        v7_compress_digest_pairs_kernel<<<v7_warp8_blocks_for(count), V7_THREADS, 0,
-                                          cudaStreamPerThread>>>(
-            next, current, current, count, true, compress_init);
-        status = cudaGetLastError();
-
-        bool inject = false;
+    auto has_inject = [&](size_t level_count) -> bool {
         for (size_t i = 0; i < matrix_count; ++i) {
-            if (heights[i] == count) inject = true;
+            if (heights[i] == level_count) return true;
         }
-        if (status == cudaSuccess && inject) {
-            status = fill_height_group(injected_digests, count);
+        return false;
+    };
+
+    auto do_inject = [&](uint64_t* level_ptr, size_t level_count) -> cudaError_t {
+        const uint64_t* rhs_ptr = find_dev_digests(level_count);
+        cudaError_t s = cudaSuccess;
+        if (rhs_ptr == nullptr) {
+            s = fill_height_group(injected_digests, level_count);
+            rhs_ptr = injected_digests;
         }
-        if (status == cudaSuccess && inject) {
-            v7_compress_digest_pairs_kernel<<<v7_warp8_blocks_for(count), V7_THREADS,
-                                              0, cudaStreamPerThread>>>(
-                next, next, injected_digests, count, false, compress_init);
-            status = cudaGetLastError();
+        if (s == cudaSuccess) {
+            v7_compress_digest_pairs_reg32_kernel<<<v7_reg32_blocks_for(level_count),
+                                                    V7_REG32_THREADS, 0,
+                                                    cudaStreamPerThread>>>(
+                level_ptr, level_ptr, rhs_ptr, level_count, false, compress_init);
+            s = cudaGetLastError();
         }
+        return s;
+    };
+
+    size_t final_word_offset = 0;
+    if (status == cudaSuccess) {
+        status = v7_build_merkle_tree_levels(
+            tree->digests, max_height, compress_init, has_inject, do_inject,
+            &final_word_offset);
     }
 
     if (status == cudaSuccess) {
-        status = cudaMemcpyAsync(root, tree->digests + word_offset,
+        status = cudaMemcpyAsync(root, tree->digests + final_word_offset,
                                  V7_DIGEST_BYTES, cudaMemcpyDeviceToHost,
                                  cudaStreamPerThread);
     }
@@ -2940,11 +3886,36 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
     if (status == cudaSuccess) status = freed_inj;
     if (status == cudaSuccess) status = synced;
     if (status != cudaSuccess) {
+        if (max_height_transferred && max_height_dev_idx != SIZE_MAX) {
+            // Return buffer ownership to caller on failure so no double-free or leak occurs.
+            auto* db = static_cast<ResidentV7DeviceDigestBuf*>(
+                dev_digest_bufs[max_height_dev_idx]);
+            db->digests = tree->digests;
+            tree->digests = nullptr;
+            if (dev_digest_consumed != nullptr) {
+                dev_digest_consumed[max_height_dev_idx] = 0U;
+            }
+        }
         delete tree;
         return static_cast<int>(status);
     }
     *handle = tree;
     return static_cast<int>(cudaSuccess);
+}
+
+extern "C" int multi_stark_cuda_v7_mixed_merkle_create_hybrid(
+    int device_id, void** handle, uint64_t* root,
+    const void* const* lde_handles, const uint64_t* const* host_values,
+    const size_t* widths, const size_t* heights, size_t matrix_count,
+    const uint64_t* const* host_digest_groups,
+    const size_t* host_digest_heights, size_t host_digest_group_count,
+    uint32_t leaf_domain_id, uint32_t compress_domain_id,
+    const uint8_t* salt_seed) {
+    return multi_stark_cuda_v7_mixed_merkle_create_hybrid_v2(
+        device_id, handle, root, lde_handles, host_values, widths, heights,
+        matrix_count, host_digest_groups, host_digest_heights,
+        host_digest_group_count, nullptr, nullptr, 0, nullptr, leaf_domain_id,
+        compress_domain_id, salt_seed);
 }
 
 extern "C" int multi_stark_cuda_v7_mixed_merkle_create_from_ldes(
@@ -3015,50 +3986,40 @@ extern "C" int multi_stark_cuda_v7_fri_merkle_create(
 
     auto* tree = new (std::nothrow) ResidentV7MixedMerkleTree;
     if (!tree) return static_cast<int>(cudaErrorMemoryAllocation);
+    tree->device_id = device_id;
     tree->row_count = row_count;
     status = v7_malloc(reinterpret_cast<void**>(&tree->digests),
                        2 * row_count * V7_DIGEST_BYTES);
 
-    V7MatrixView* dev_view = nullptr;
     if (status == cudaSuccess) {
-        status = v7_malloc(reinterpret_cast<void**>(&dev_view), sizeof(V7MatrixView));
-    }
-    if (status == cudaSuccess) {
-        const V7MatrixView host_view = {dev_ptr, row_words};
-        status = cudaMemcpyAsync(dev_view, &host_view, sizeof(V7MatrixView),
-                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
-    }
-    if (status == cudaSuccess) {
+        V7InlineViews iv{};
+        iv.count = 1;
+        iv.views[0] = {dev_ptr, row_words, row_words};
         const Blake2bInitState leaf_init = blake2b512_make_domain_state(leaf_domain_id);
         const bool is_zk = (salt_seed != nullptr);
         const V7ZkSaltKeyState salt_key =
             is_zk ? blake2b512_prepare_v7_zk_salt_key(salt_seed) : V7ZkSaltKeyState{};
-        status = v7_launch_leaf_group(
-            tree->digests, dev_view, 1, row_words, row_count, leaf_init, is_zk,
-            salt_key, static_cast<uint64_t>(row_count), 0ULL);
+        status = v7_launch_leaf_group_ex(
+            tree->digests, iv, row_words, row_count, leaf_init, is_zk, salt_key,
+            static_cast<uint64_t>(row_count), 0ULL, true, true, 0ULL,
+            cudaStreamPerThread);
     }
     const Blake2bInitState compress_init =
         blake2b512_make_domain_state(compress_domain_id);
-    size_t count = row_count;
-    size_t word_offset = 0;
-    while (status == cudaSuccess && count > 1) {
-        const uint64_t* current = tree->digests + word_offset;
-        word_offset += count * V7_DIGEST_WORDS;
-        count >>= 1;
-        uint64_t* next = tree->digests + word_offset;
-        v7_compress_digest_pairs_kernel<<<v7_warp8_blocks_for(count), V7_THREADS, 0,
-                                          cudaStreamPerThread>>>(
-            next, current, current, count, true, compress_init);
-        status = cudaGetLastError();
+    size_t final_word_offset = 0;
+    if (status == cudaSuccess) {
+        auto no_inject = [](size_t) -> bool { return false; };
+        auto noop_inject = [](uint64_t*, size_t) -> cudaError_t { return cudaSuccess; };
+        status = v7_build_merkle_tree_levels(
+            tree->digests, row_count, compress_init, no_inject, noop_inject,
+            &final_word_offset);
     }
     if (status == cudaSuccess) {
-        status = cudaMemcpyAsync(root, tree->digests + word_offset,
+        status = cudaMemcpyAsync(root, tree->digests + final_word_offset,
                                  V7_DIGEST_BYTES, cudaMemcpyDeviceToHost,
                                  cudaStreamPerThread);
     }
-    const cudaError_t freed_view = v7_free(dev_view);
     const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
-    if (status == cudaSuccess) status = freed_view;
     if (status == cudaSuccess) status = synced;
     if (status != cudaSuccess) {
         delete tree;
@@ -3070,9 +4031,11 @@ extern "C" int multi_stark_cuda_v7_fri_merkle_create(
 
 extern "C" int multi_stark_cuda_v7_mixed_merkle_open(
     int device_id, const void* handle, size_t index, uint64_t* siblings) {
-    if (!handle) return static_cast<int>(cudaErrorInvalidValue);
+    if (device_id < 0 || !handle) return static_cast<int>(cudaErrorInvalidValue);
     const auto* tree = static_cast<const ResidentV7MixedMerkleTree*>(handle);
-    if (index >= tree->row_count) return static_cast<int>(cudaErrorInvalidValue);
+    if (device_id != tree->device_id || index >= tree->row_count) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
     const size_t levels = v7_strict_log2(tree->row_count);
     if (levels == 0) return static_cast<int>(cudaSuccess);
     if (!siblings) return static_cast<int>(cudaErrorInvalidValue);
@@ -3102,10 +4065,13 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_open(
 extern "C" int multi_stark_cuda_v7_mixed_merkle_open_batch(
     int device_id, const void* handle, const uint64_t* indices,
     size_t query_count, uint64_t* siblings) {
-    if (!handle || (query_count > 0 && !indices)) {
+    if (device_id < 0 || !handle || (query_count > 0 && !indices)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     const auto* tree = static_cast<const ResidentV7MixedMerkleTree*>(handle);
+    if (device_id != tree->device_id) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
     const size_t levels = v7_strict_log2(tree->row_count);
     if (levels == 0 || query_count == 0) return static_cast<int>(cudaSuccess);
     if (!siblings) return static_cast<int>(cudaErrorInvalidValue);
@@ -3153,20 +4119,76 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_open_batch(
 extern "C" int multi_stark_cuda_v7_mixed_merkle_copy_upper(
     int device_id, const void* handle, size_t drop_levels,
     uint64_t* host_digests) {
-    if (!handle || !host_digests) return static_cast<int>(cudaErrorInvalidValue);
+    if (device_id < 0 || !handle || !host_digests) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
     const auto* tree = static_cast<const ResidentV7MixedMerkleTree*>(handle);
+    if (device_id != tree->device_id) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
     const size_t levels = v7_strict_log2(tree->row_count);
     if (drop_levels > levels) return static_cast<int>(cudaErrorInvalidValue);
     const size_t start_count = tree->row_count >> drop_levels;
     const size_t start_word_offset =
         (2 * tree->row_count - 2 * start_count) * V7_DIGEST_WORDS;
     const size_t copy_digests = 2 * start_count - 1;
+    const size_t total_bytes = copy_digests * V7_DIGEST_BYTES;
     cudaError_t status = cudaSetDevice(device_id);
-    if (status == cudaSuccess) {
-        status = cudaMemcpyAsync(host_digests, tree->digests + start_word_offset,
-                                 copy_digests * V7_DIGEST_BYTES,
-                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    bool already_pinned = false;
+    cudaPointerAttributes attr{};
+    if (cudaPointerGetAttributes(&attr, host_digests) == cudaSuccess) {
+        already_pinned = (attr.type == cudaMemoryTypeHost);
+    } else {
+        (void)cudaGetLastError();
     }
+
+    const uint8_t* src_bytes =
+        reinterpret_cast<const uint8_t*>(tree->digests + start_word_offset);
+    uint8_t* dst_bytes = reinterpret_cast<uint8_t*>(host_digests);
+
+    if (already_pinned || total_bytes < (size_t(4) << 20) ||
+        device_id >= V7_MAX_DEVICES) {
+        status = cudaMemcpyAsync(dst_bytes, src_bytes, total_bytes,
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+        if (status == cudaSuccess) {
+            status = cudaStreamSynchronize(cudaStreamPerThread);
+        }
+        return static_cast<int>(status);
+    }
+
+    // Stage through a reusable 32 MiB pinned host slab for full PCIe Gen5 D2H BW.
+    while (__sync_lock_test_and_set(&v7_pinned_stage_lock, 1)) {}
+    if (v7_pinned_stage[device_id] == nullptr) {
+        if (cudaHostAlloc(&v7_pinned_stage[device_id], V7_PINNED_STAGE_BYTES,
+                          cudaHostAllocDefault) != cudaSuccess) {
+            (void)cudaGetLastError();
+            v7_pinned_stage[device_id] = nullptr;
+        }
+    }
+    void* stage = v7_pinned_stage[device_id];
+    if (stage != nullptr) {
+        for (size_t off = 0; status == cudaSuccess && off < total_bytes;
+             off += V7_PINNED_STAGE_BYTES) {
+            const size_t chunk =
+                std::min(V7_PINNED_STAGE_BYTES, total_bytes - off);
+            status = cudaMemcpyAsync(stage, src_bytes + off, chunk,
+                                     cudaMemcpyDeviceToHost, cudaStreamPerThread);
+            if (status == cudaSuccess) {
+                status = cudaStreamSynchronize(cudaStreamPerThread);
+            }
+            if (status == cudaSuccess) {
+                memcpy(dst_bytes + off, stage, chunk);
+            }
+        }
+        __sync_lock_release(&v7_pinned_stage_lock);
+        return static_cast<int>(status);
+    }
+    __sync_lock_release(&v7_pinned_stage_lock);
+
+    status = cudaMemcpyAsync(dst_bytes, src_bytes, total_bytes,
+                             cudaMemcpyDeviceToHost, cudaStreamPerThread);
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
     }
@@ -3176,9 +4198,13 @@ extern "C" int multi_stark_cuda_v7_mixed_merkle_copy_upper(
 extern "C" int multi_stark_cuda_v7_mixed_merkle_destroy(int device_id,
                                                         void* handle) {
     if (!handle) return static_cast<int>(cudaSuccess);
+    auto* tree = static_cast<ResidentV7MixedMerkleTree*>(handle);
+    if (device_id < 0 || device_id != tree->device_id) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
     const cudaError_t status = cudaSetDevice(device_id);
     if (status != cudaSuccess) return static_cast<int>(status);
-    delete static_cast<ResidentV7MixedMerkleTree*>(handle);
+    delete tree;
     return static_cast<int>(cudaGetLastError());
 }
 
@@ -3551,6 +4577,358 @@ extern "C" int multi_stark_cuda_v7_fri_interpolate_batch(
     return static_cast<int>(status);
 }
 
+// Same as `multi_stark_cuda_v7_fri_interpolate_batch`, reading directly from
+// device-resident 1x trace buffers (`multi_stark_cuda_lde_inspect_trace`) for
+// zero-NTT direct OOD barycentric evaluation of `RecomputeLde` matrices!
+extern "C" int multi_stark_cuda_v7_fri_interpolate_device_traces_batch(
+    int device_id, void* handle, uint64_t* output, size_t output_count,
+    const V7InterpolationTask* tasks, size_t task_count) {
+    if (device_id < 0 || !handle || !output || output_count == 0 || !tasks ||
+        task_count == 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
+    if (w->output_capacity < output_count) {
+        if (w->output) {
+            status = v7_free(w->output);
+            w->output = nullptr;
+            w->output_capacity = 0;
+        }
+        if (status == cudaSuccess) {
+            status = v7_malloc(reinterpret_cast<void**>(&w->output),
+                               output_count * sizeof(Ext5));
+            if (status == cudaSuccess) w->output_capacity = output_count;
+        }
+    }
+
+    size_t partial_count = 0;
+    size_t block_count = 0;
+    size_t finish_count = 0;
+    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
+        const auto& t = tasks[i];
+        const uint64_t* trace_ptr = nullptr;
+        size_t trace_h = 0, trace_w = 0;
+        if (!t.lde ||
+            multi_stark_cuda_lde_inspect_trace(t.lde, &trace_ptr, &trace_h, &trace_w) != 0 ||
+            !trace_ptr || t.height == 0 || t.height > trace_h ||
+            t.height > w->coset_count || t.inv_offset > w->inv_count ||
+            t.height > w->inv_count - t.inv_offset ||
+            t.output_offset > output_count ||
+            trace_w > output_count - t.output_offset) {
+            status = cudaErrorInvalidValue;
+            break;
+        }
+        const bool pair =
+            (i + 1 < task_count) &&
+            tasks[i + 1].lde == t.lde &&
+            tasks[i + 1].height == t.height &&
+            tasks[i + 1].inv_offset <= w->inv_count &&
+            t.height <= w->inv_count - tasks[i + 1].inv_offset &&
+            tasks[i + 1].output_offset <= output_count &&
+            trace_w <= output_count - tasks[i + 1].output_offset;
+        const size_t partial_rows =
+            (t.height + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+        const size_t col_tiles =
+            (trace_w + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
+        partial_count += partial_rows * trace_w * (pair ? 2 : 1);
+        block_count += partial_rows * col_tiles;
+        finish_count += trace_w * (pair ? 2 : 1);
+        i += pair ? 2 : 1;
+    }
+
+    if (status == cudaSuccess) {
+        status = v7_ensure_partials(w, partial_count);
+    }
+
+    V7InterpolationBlockDesc* host_blocks =
+        status == cudaSuccess
+            ? new (std::nothrow) V7InterpolationBlockDesc[block_count]
+            : nullptr;
+    V7InterpolationFinishDesc* host_finishes =
+        status == cudaSuccess
+            ? new (std::nothrow) V7InterpolationFinishDesc[finish_count]
+            : nullptr;
+    if (status == cudaSuccess && (!host_blocks || !host_finishes)) {
+        status = cudaErrorMemoryAllocation;
+    }
+
+    size_t partial_at = 0;
+    size_t block_at = 0;
+    size_t finish_at = 0;
+    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
+        const auto& t = tasks[i];
+        const uint64_t* trace_ptr = nullptr;
+        size_t trace_h = 0, trace_w = 0;
+        (void)multi_stark_cuda_lde_inspect_trace(t.lde, &trace_ptr, &trace_h, &trace_w);
+        const bool pair =
+            (i + 1 < task_count) &&
+            tasks[i + 1].lde == t.lde &&
+            tasks[i + 1].height == t.height &&
+            tasks[i + 1].inv_offset <= w->inv_count &&
+            t.height <= w->inv_count - tasks[i + 1].inv_offset &&
+            tasks[i + 1].output_offset <= output_count &&
+            trace_w <= output_count - tasks[i + 1].output_offset;
+        const size_t partial_rows =
+            (t.height + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+        const size_t one_count = partial_rows * trace_w;
+        Ext5* p0 = w->partials + partial_at;
+        Ext5* p1 = pair ? (p0 + one_count) : nullptr;
+        for (size_t row = 0; row < t.height; row += V7_INTERP_ROWS) {
+            const size_t row_end =
+                row + V7_INTERP_ROWS < t.height ? row + V7_INTERP_ROWS : t.height;
+            for (size_t col = 0; col < trace_w; col += V7_INTERP_COLUMNS) {
+                host_blocks[block_at++] = {
+                    trace_ptr,
+                    w->coset,
+                    w->inv_denoms + t.inv_offset,
+                    pair ? (w->inv_denoms + tasks[i + 1].inv_offset) : nullptr,
+                    p0,
+                    p1,
+                    trace_w,
+                    col,
+                    row,
+                    row_end,
+                };
+            }
+        }
+        const Ext5 scale0 = ext5_load(t.scale);
+        for (size_t col = 0; col < trace_w; ++col) {
+            host_finishes[finish_at++] = {
+                w->output + t.output_offset + col, p0, partial_rows, trace_w, col,
+                scale0};
+        }
+        if (pair) {
+            const auto& u = tasks[i + 1];
+            const Ext5 scale1 = ext5_load(u.scale);
+            for (size_t col = 0; col < trace_w; ++col) {
+                host_finishes[finish_at++] = {
+                    w->output + u.output_offset + col, p1, partial_rows, trace_w,
+                    col, scale1};
+            }
+        }
+        partial_at += one_count * (pair ? 2 : 1);
+        i += pair ? 2 : 1;
+    }
+
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t blocks_bytes = block_count * sizeof(V7InterpolationBlockDesc);
+    const size_t finishes_bytes =
+        finish_count * sizeof(V7InterpolationFinishDesc);
+    const size_t o_finishes = align64(blocks_bytes);
+    uint8_t* desc_slab = nullptr;
+    V7InterpolationBlockDesc* dev_blocks = nullptr;
+    V7InterpolationFinishDesc* dev_finishes = nullptr;
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&desc_slab),
+                           o_finishes + finishes_bytes);
+    }
+    if (status == cudaSuccess) {
+        dev_blocks = reinterpret_cast<V7InterpolationBlockDesc*>(desc_slab);
+        dev_finishes =
+            reinterpret_cast<V7InterpolationFinishDesc*>(desc_slab + o_finishes);
+        status = cudaMemcpyAsync(dev_blocks, host_blocks, blocks_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_finishes, host_finishes, finishes_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
+        v7_interpolate_lde_blocks_kernel<<<static_cast<unsigned int>(block_count),
+                                           block, 0, cudaStreamPerThread>>>(
+            dev_blocks);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        v7_finish_lde_interpolation_blocks_kernel<<<
+            static_cast<unsigned int>(finish_count), V7_THREADS,
+            V7_THREADS * sizeof(Ext5), cudaStreamPerThread>>>(dev_finishes);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(output, w->output, output_count * sizeof(Ext5),
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    const cudaError_t freed = v7_free(desc_slab);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    delete[] host_finishes;
+    delete[] host_blocks;
+    if (status == cudaSuccess) status = freed;
+    if (status == cudaSuccess) status = synced;
+    return static_cast<int>(status);
+}
+
+// Direct OOD evaluation of device-resident 1x shifted-coefficient matrices
+// (`P_col(z) = sum_r c[r, col] * u^r`), pairing consecutive tasks on the same
+// matrix so `(zeta, zeta*g)` read `c` only once with ZERO NTTs!
+extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
+    int device_id, uint64_t* output, size_t output_count,
+    const void* const* trace_handles, const size_t* heights,
+    const uint64_t* u_points, const size_t* output_offsets, size_t task_count) {
+    if (device_id < 0 || !output || output_count == 0 || !trace_handles ||
+        !heights || !u_points || !output_offsets || task_count == 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    size_t partial_count = 0;
+    size_t block_count = 0;
+    size_t finish_count = 0;
+    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
+        const uint64_t* trace_ptr = nullptr;
+        size_t trace_h = 0, trace_w = 0;
+        const size_t h = heights[i];
+        if (!trace_handles[i] ||
+            multi_stark_cuda_lde_inspect_trace(trace_handles[i], &trace_ptr,
+                                               &trace_h, &trace_w) != 0 ||
+            !trace_ptr || h == 0 || h > trace_h ||
+            output_offsets[i] > output_count ||
+            trace_w > output_count - output_offsets[i]) {
+            status = cudaErrorInvalidValue;
+            break;
+        }
+        const bool pair =
+            (i + 1 < task_count) &&
+            trace_handles[i + 1] == trace_handles[i] &&
+            heights[i + 1] == h &&
+            output_offsets[i + 1] <= output_count &&
+            trace_w <= output_count - output_offsets[i + 1];
+        const size_t partial_rows = (h + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+        const size_t col_tiles =
+            (trace_w + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
+        partial_count += partial_rows * trace_w * (pair ? 2 : 1);
+        block_count += partial_rows * col_tiles;
+        finish_count += trace_w * (pair ? 2 : 1);
+        i += pair ? 2 : 1;
+    }
+
+    Ext5* dev_out = nullptr;
+    Ext5* dev_partials = nullptr;
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&dev_out),
+                           output_count * sizeof(Ext5));
+    }
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&dev_partials),
+                           partial_count * sizeof(Ext5));
+    }
+
+    V7ShiftedEvalBlockDesc* host_blocks =
+        status == cudaSuccess
+            ? new (std::nothrow) V7ShiftedEvalBlockDesc[block_count]
+            : nullptr;
+    V7InterpolationFinishDesc* host_finishes =
+        status == cudaSuccess
+            ? new (std::nothrow) V7InterpolationFinishDesc[finish_count]
+            : nullptr;
+    if (status == cudaSuccess && (!host_blocks || !host_finishes)) {
+        status = cudaErrorMemoryAllocation;
+    }
+
+    size_t partial_at = 0;
+    size_t block_at = 0;
+    size_t finish_at = 0;
+    for (size_t i = 0; status == cudaSuccess && i < task_count;) {
+        const uint64_t* trace_ptr = nullptr;
+        size_t trace_h = 0, trace_w = 0;
+        (void)multi_stark_cuda_lde_inspect_trace(trace_handles[i], &trace_ptr,
+                                                 &trace_h, &trace_w);
+        const size_t h = heights[i];
+        const bool pair =
+            (i + 1 < task_count) &&
+            trace_handles[i + 1] == trace_handles[i] &&
+            heights[i + 1] == h &&
+            output_offsets[i + 1] <= output_count &&
+            trace_w <= output_count - output_offsets[i + 1];
+        const size_t partial_rows = (h + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+        const size_t one_count = partial_rows * trace_w;
+        Ext5* p0 = dev_partials + partial_at;
+        Ext5* p1 = pair ? (p0 + one_count) : nullptr;
+        const Ext5 u0 = ext5_load(u_points + 5 * i);
+        const Ext5 u1 = pair ? ext5_load(u_points + 5 * (i + 1)) : ext5_zero();
+        for (size_t row = 0; row < h; row += V7_INTERP_ROWS) {
+            const size_t row_end =
+                row + V7_INTERP_ROWS < h ? row + V7_INTERP_ROWS : h;
+            for (size_t col = 0; col < trace_w; col += V7_INTERP_COLUMNS) {
+                host_blocks[block_at++] = {
+                    trace_ptr, p0, p1, u0, u1, trace_w, col, row, row_end, pair,
+                };
+            }
+        }
+        const Ext5 one = ext5_one();
+        for (size_t col = 0; col < trace_w; ++col) {
+            host_finishes[finish_at++] = {
+                dev_out + output_offsets[i] + col, p0, partial_rows, trace_w,
+                col, one};
+        }
+        if (pair) {
+            for (size_t col = 0; col < trace_w; ++col) {
+                host_finishes[finish_at++] = {
+                    dev_out + output_offsets[i + 1] + col, p1, partial_rows,
+                    trace_w, col, one};
+            }
+        }
+        partial_at += one_count * (pair ? 2 : 1);
+        i += pair ? 2 : 1;
+    }
+
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t blocks_bytes = block_count * sizeof(V7ShiftedEvalBlockDesc);
+    const size_t finishes_bytes =
+        finish_count * sizeof(V7InterpolationFinishDesc);
+    const size_t o_finishes = align64(blocks_bytes);
+    uint8_t* desc_slab = nullptr;
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&desc_slab),
+                           o_finishes + finishes_bytes);
+    }
+    V7ShiftedEvalBlockDesc* dev_blocks =
+        desc_slab ? reinterpret_cast<V7ShiftedEvalBlockDesc*>(desc_slab) : nullptr;
+    V7InterpolationFinishDesc* dev_finishes =
+        desc_slab ? reinterpret_cast<V7InterpolationFinishDesc*>(desc_slab + o_finishes)
+                  : nullptr;
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_blocks, host_blocks, blocks_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_finishes, host_finishes, finishes_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
+        v7_eval_shifted_coeffs_blocks_kernel<<<static_cast<unsigned int>(block_count),
+                                               block, 0, cudaStreamPerThread>>>(
+            dev_blocks);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        v7_finish_lde_interpolation_blocks_kernel<<<
+            static_cast<unsigned int>(finish_count), V7_THREADS,
+            V7_THREADS * sizeof(Ext5), cudaStreamPerThread>>>(dev_finishes);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(output, dev_out, output_count * sizeof(Ext5),
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    const cudaError_t f1 = v7_free(desc_slab);
+    const cudaError_t f2 = v7_free(dev_partials);
+    const cudaError_t f3 = v7_free(dev_out);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    delete[] host_finishes;
+    delete[] host_blocks;
+    if (status == cudaSuccess) status = f1;
+    if (status == cudaSuccess) status = f2;
+    if (status == cudaSuccess) status = f3;
+    if (status == cudaSuccess) status = synced;
+    return static_cast<int>(status);
+}
+
 extern "C" int multi_stark_cuda_v7_fri_reduce_batch(
     int device_id, void* handle, const V7ReductionTask* tasks,
     size_t task_count, const uint64_t* col_weights, size_t weight_count) {
@@ -3905,6 +5283,231 @@ extern "C" int multi_stark_cuda_v7_fri_chunk_interp_add_device(
     }
     if (status == cudaSuccess && row_start + row_count < w->coset_count) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    return static_cast<int>(status);
+}
+
+// Batched 1-point interpolation over multiple packed circuits sitting in
+// disjoint regions of `w->chunk_buf` (for batched GPU `pin` per `(height, shift)`):
+// launches ONE `v7_interpolate_lde_blocks_kernel` + ONE finish + ONE D2H + ONE sync!
+extern "C" int multi_stark_cuda_v7_fri_interp_chunk_slices_1pt(
+    int device_id, void* handle, uint64_t* host_out, size_t total_width,
+    const size_t* elem_offsets, const size_t* widths,
+    const size_t* output_offsets, size_t slice_count, size_t height,
+    size_t inv_offset, const uint64_t* scale) {
+    if (device_id < 0 || !handle || !host_out || total_width == 0 ||
+        !elem_offsets || !widths || !output_offsets || slice_count == 0 ||
+        height == 0 || !scale) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
+    if (!w->chunk_buf || height > w->coset_count || inv_offset > w->inv_count ||
+        height > w->inv_count - inv_offset) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (w->output_capacity < total_width) {
+        if (w->output) {
+            status = v7_free(w->output);
+            w->output = nullptr;
+            w->output_capacity = 0;
+        }
+        if (status == cudaSuccess) {
+            status = v7_malloc(reinterpret_cast<void**>(&w->output),
+                               total_width * sizeof(Ext5));
+            if (status == cudaSuccess) w->output_capacity = total_width;
+        }
+    }
+
+    const size_t partial_rows = (height + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+    size_t partial_count = 0;
+    size_t block_count = 0;
+    size_t finish_count = 0;
+    for (size_t s = 0; status == cudaSuccess && s < slice_count; ++s) {
+        const size_t sw = widths[s];
+        if (sw == 0 || !v7_product_fits(height, sw) ||
+            elem_offsets[s] > w->chunk_capacity ||
+            height * sw > w->chunk_capacity - elem_offsets[s] ||
+            output_offsets[s] > total_width ||
+            sw > total_width - output_offsets[s]) {
+            status = cudaErrorInvalidValue;
+            break;
+        }
+        const size_t col_tiles = (sw + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
+        partial_count += partial_rows * sw;
+        block_count += partial_rows * col_tiles;
+        finish_count += sw;
+    }
+    if (status == cudaSuccess) {
+        status = v7_ensure_partials(w, partial_count);
+    }
+
+    V7InterpolationBlockDesc* host_blocks =
+        status == cudaSuccess
+            ? new (std::nothrow) V7InterpolationBlockDesc[block_count]
+            : nullptr;
+    V7InterpolationFinishDesc* host_finishes =
+        status == cudaSuccess
+            ? new (std::nothrow) V7InterpolationFinishDesc[finish_count]
+            : nullptr;
+    if (status == cudaSuccess && (!host_blocks || !host_finishes)) {
+        status = cudaErrorMemoryAllocation;
+    }
+
+    const Ext5 scale_val = ext5_load(scale);
+    size_t partial_at = 0;
+    size_t block_at = 0;
+    size_t finish_at = 0;
+    for (size_t s = 0; status == cudaSuccess && s < slice_count; ++s) {
+        const size_t sw = widths[s];
+        const uint64_t* slice_ptr = w->chunk_buf + elem_offsets[s];
+        Ext5* p0 = w->partials + partial_at;
+        for (size_t row = 0; row < height; row += V7_INTERP_ROWS) {
+            const size_t row_end =
+                row + V7_INTERP_ROWS < height ? row + V7_INTERP_ROWS : height;
+            for (size_t col = 0; col < sw; col += V7_INTERP_COLUMNS) {
+                host_blocks[block_at++] = {
+                    slice_ptr, w->coset, w->inv_denoms + inv_offset, nullptr,
+                    p0, nullptr, sw, col, row, row_end,
+                };
+            }
+        }
+        for (size_t col = 0; col < sw; ++col) {
+            host_finishes[finish_at++] = {
+                w->output + output_offsets[s] + col, p0, partial_rows, sw, col,
+                scale_val};
+        }
+        partial_at += partial_rows * sw;
+    }
+
+    auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
+    const size_t blocks_bytes = block_count * sizeof(V7InterpolationBlockDesc);
+    const size_t finishes_bytes =
+        finish_count * sizeof(V7InterpolationFinishDesc);
+    const size_t o_finishes = align64(blocks_bytes);
+    uint8_t* desc_slab = nullptr;
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&desc_slab),
+                           o_finishes + finishes_bytes);
+    }
+    V7InterpolationBlockDesc* dev_blocks =
+        desc_slab ? reinterpret_cast<V7InterpolationBlockDesc*>(desc_slab) : nullptr;
+    V7InterpolationFinishDesc* dev_finishes =
+        desc_slab ? reinterpret_cast<V7InterpolationFinishDesc*>(desc_slab + o_finishes)
+                  : nullptr;
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_blocks, host_blocks, blocks_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(dev_finishes, host_finishes, finishes_bytes,
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
+        v7_interpolate_lde_blocks_kernel<<<static_cast<unsigned int>(block_count),
+                                           block, 0, cudaStreamPerThread>>>(
+            dev_blocks);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        v7_finish_lde_interpolation_blocks_kernel<<<
+            static_cast<unsigned int>(finish_count), V7_THREADS,
+            V7_THREADS * sizeof(Ext5), cudaStreamPerThread>>>(dev_finishes);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(host_out, w->output,
+                                 total_width * sizeof(Ext5),
+                                 cudaMemcpyDeviceToHost, cudaStreamPerThread);
+    }
+    const cudaError_t freed = v7_free(desc_slab);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    delete[] host_finishes;
+    delete[] host_blocks;
+    if (status == cudaSuccess) status = freed;
+    if (status == cudaSuccess) status = synced;
+    return static_cast<int>(status);
+}
+
+// 1-point device chunk accumulation into `w->output + output_offset` without
+// forced host sync (allows batching multiple giant circuits in one workspace).
+extern "C" int multi_stark_cuda_v7_fri_chunk_interp_add_device_at(
+    int device_id, void* handle, size_t width, size_t row_start,
+    size_t row_count, size_t inv_offset, size_t output_offset, bool sync_after) {
+    if (device_id < 0 || !handle || width == 0 || row_count == 0 ||
+        !v7_product_fits(row_count, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
+    const size_t elements = row_count * width;
+    if (row_start + row_count > w->coset_count ||
+        output_offset > w->output_capacity ||
+        width > w->output_capacity - output_offset ||
+        !w->chunk_buf || elements > w->chunk_capacity ||
+        inv_offset > w->inv_count ||
+        row_start + row_count > w->inv_count - inv_offset) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t row_tiles = (row_count + V7_INTERP_ROWS_1PT - 1) / V7_INTERP_ROWS_1PT;
+    const size_t col_tiles = (width + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
+    status = v7_ensure_partials(w, row_tiles * width);
+    if (status == cudaSuccess) {
+        const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
+        const dim3 grid(static_cast<unsigned int>(row_tiles),
+                        static_cast<unsigned int>(col_tiles));
+        v7_interpolate_chunk_tile_1pt_kernel<<<grid, block, 0, cudaStreamPerThread>>>(
+            w->chunk_buf, w->coset, w->inv_denoms + inv_offset, w->partials,
+            width, row_start, row_count);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        v7_accumulate_chunk_interp_partials_kernel<<<
+            static_cast<unsigned int>(width), V7_THREADS,
+            V7_THREADS * sizeof(Ext5), cudaStreamPerThread>>>(
+            w->output + output_offset, w->partials, row_tiles, width);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess && sync_after) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    return static_cast<int>(status);
+}
+
+// 1-point host chunk accumulation into `w->output + output_offset`.
+extern "C" int multi_stark_cuda_v7_fri_chunk_interp_add_at(
+    int device_id, void* handle, const uint64_t* host_chunk, size_t width,
+    size_t row_start, size_t row_count, size_t inv_offset,
+    size_t output_offset) {
+    if (device_id < 0 || !handle || !host_chunk || width == 0 ||
+        row_count == 0 || !v7_product_fits(row_count, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    auto* w = static_cast<ResidentV7FriWorkspace*>(handle);
+    const size_t elements = row_count * width;
+    if (row_start + row_count > w->coset_count ||
+        output_offset > w->output_capacity ||
+        width > w->output_capacity - output_offset ||
+        inv_offset > w->inv_count ||
+        row_start + row_count > w->inv_count - inv_offset) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    status = v7_ensure_chunk_buf(w, elements);
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(w->chunk_buf, host_chunk,
+                                 elements * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(
+            multi_stark_cuda_v7_fri_chunk_interp_add_device_at(
+                device_id, handle, width, row_start, row_count, inv_offset,
+                output_offset, true));
     }
     return static_cast<int>(status);
 }
@@ -4317,6 +5920,62 @@ extern "C" int multi_stark_cuda_v7_zk_interleave_1x_to_lde(
     return static_cast<int>(status);
 }
 
+// Interleaves 1x `host_1x` (`height x width`) into a trace-only `ResidentLde`
+// (`(2*height) x width`) for `v7-zk` `RecomputeLde` (`ld = 22..23` in <45 GiB VRAM!).
+extern "C" int multi_stark_cuda_v7_zk_interleave_1x_to_trace(
+    int device_id, void** output_handle, const uint64_t* host_1x,
+    size_t height, size_t width, const uint8_t* seed, uint64_t tag) {
+    if (device_id < 0 || !output_handle || !host_1x || !seed ||
+        !v7_is_power_of_two(height) || width == 0 || height > (SIZE_MAX >> 1)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t base_h = height << 1;
+    if (!v7_product_fits(base_h, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *output_handle = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    uint64_t* interleaved = nullptr;
+    uint64_t* src_dev = nullptr;
+    status = v7_malloc(reinterpret_cast<void**>(&interleaved),
+                       base_h * width * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&src_dev),
+                           height * width * sizeof(uint64_t));
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(src_dev, host_1x,
+                                 height * width * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const V7ZkCsprngKeyState key_state =
+            blake2b512_prepare_v7_zk_csprng_key(seed);
+        const size_t blocks = ((height * width) + 7U) >> 3;
+        v7_zk_interleave_1x_kernel<<<v7_blocks_for(blocks), V7_THREADS, 0,
+                                     cudaStreamPerThread>>>(
+            interleaved, src_dev, height, width, key_state, tag);
+        status = cudaGetLastError();
+    }
+    const cudaError_t freed_src = v7_free(src_dev);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = freed_src;
+    if (status == cudaSuccess) status = synced;
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_trace_from_device_1x(
+            device_id, output_handle, interleaved, base_h, width);
+        if (wrap_rc == 0) {
+            interleaved = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(interleaved);
+    return static_cast<int>(status);
+}
+
 extern "C" int multi_stark_cuda_v7_zk_randomizer_lde_prep(
     int device_id, void** output_handle, size_t coeff_height, size_t width,
     size_t log_blowup, const uint8_t* seed, uint64_t tag) {
@@ -4368,10 +6027,119 @@ extern "C" int multi_stark_cuda_v7_zk_randomizer_lde_prep(
     return static_cast<int>(status);
 }
 
-// Resident Fp^5 LogUp graph scan -> LDE buffer ready for `coset_lde_in_place_batch`.
-// When `is_zk` is true, interleaves random odd rows (and shifts row 0 by `+total`
-// if `apply_first_row_delta_shift`) directly on GPU!
-extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
+// Trace-only 1x randomizer polynomial `R(X)` (`coeff_height x width`) for
+// `v7-zk` `RecomputeLde` Quotient commitments (`8x` less VRAM!).
+extern "C" int multi_stark_cuda_v7_zk_randomizer_trace_prep(
+    int device_id, void** output_handle, size_t coeff_height, size_t width,
+    const uint8_t* seed, uint64_t tag) {
+    if (device_id < 0 || !output_handle || !seed || !v7_is_power_of_two(coeff_height) ||
+        width == 0 || !v7_product_fits(coeff_height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *output_handle = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    uint64_t* values = nullptr;
+    const size_t coeff_elems = coeff_height * width;
+    status = v7_malloc(reinterpret_cast<void**>(&values),
+                       coeff_elems * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        const V7ZkCsprngKeyState key_state =
+            blake2b512_prepare_v7_zk_csprng_key(seed);
+        const size_t blocks = (coeff_elems + 7U) >> 3;
+        v7_zk_fill_csprng_kernel<<<v7_blocks_for(blocks), V7_THREADS, 0,
+                                   cudaStreamPerThread>>>(
+            values, coeff_elems, key_state, tag);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_trace_from_device_1x(
+            device_id, output_handle, values, coeff_height, width);
+        if (wrap_rc == 0) {
+            values = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(values);
+    return static_cast<int>(status);
+}
+
+// Extracts 1x telescoping blinded `v7-zk` shifted quotient slices (`2*n x 5*2*qdeg`)
+// directly from a forward-transformed quotient handle into a trace-only
+// `ResidentLde` for `RecomputeLde` Quotient commitments (`8x` less VRAM!).
+extern "C" int multi_stark_cuda_v7_quotient_shifted_coeffs_zk_from_transformed(
+    int device_id, void** output_handle, const void* transformed_handle,
+    const uint64_t* slice_weights, size_t quotient_degree, size_t trace_height,
+    uint64_t gen_n, const uint8_t* seed, uint64_t circuit_tag) {
+    if (device_id < 0 || !output_handle || !transformed_handle ||
+        !slice_weights || !seed || !v7_is_power_of_two(quotient_degree) ||
+        !v7_is_power_of_two(trace_height) || trace_height > (SIZE_MAX >> 1)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t num_slices = 2U * quotient_degree;
+    const size_t coeff_height = 2U * trace_height;
+    const size_t width = 5U * num_slices;
+    const uint64_t* trans_ptr = nullptr;
+    size_t trans_h = 0, trans_w = 0;
+    if (multi_stark_cuda_lde_inspect(transformed_handle, &trans_ptr, &trans_h,
+                                     &trans_w) != 0 ||
+        !trans_ptr || trans_w != 5U || trans_h != trace_height * num_slices ||
+        !v7_product_fits(coeff_height, width)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *output_handle = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    uint64_t* values = nullptr;
+    uint64_t* d_weights = nullptr;
+    status = v7_malloc(reinterpret_cast<void**>(&values),
+                       coeff_height * width * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&d_weights),
+                           num_slices * sizeof(uint64_t));
+    }
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(d_weights, slice_weights,
+                                 num_slices * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, cudaStreamPerThread);
+    }
+    if (status == cudaSuccess) {
+        const V7ZkCsprngKeyState csprng_key =
+            blake2b512_prepare_v7_zk_csprng_key(seed);
+        v7_gather_shifted_quotient_slices_zk_kernel<<<
+            v7_blocks_for(trace_height), V7_THREADS, 0, cudaStreamPerThread>>>(
+            values, trans_ptr, d_weights, trans_h, trace_height, num_slices,
+            gl_canonicalize(gen_n), csprng_key, circuit_tag);
+        status = cudaGetLastError();
+    }
+    const cudaError_t freed_w = v7_free(d_weights);
+    const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = freed_w;
+    if (status == cudaSuccess) status = synced;
+    if (status == cudaSuccess) {
+        const int wrap_rc = multi_stark_cuda_trace_from_device_1x(
+            device_id, output_handle, values, coeff_height, width);
+        if (wrap_rc == 0) {
+            values = nullptr;
+        } else {
+            status = static_cast<cudaError_t>(wrap_rc);
+        }
+    }
+    (void)v7_free(values);
+    return static_cast<int>(status);
+}
+
+// Resident Fp^5 LogUp graph scan -> LDE (or trace-only `ResidentLde` when
+// `return_trace_only && added_bits == 0` for Stage-2 `RecomputeLde`).
+// Supports `main_zk_interleaved == true` when `main_handle`'s device trace is
+// already 2x-interleaved (`2 * height` rows with real trace in even rows `2*r`).
+extern "C" int multi_stark_cuda_v7_lookup_graph_scan_v2(
     int device_id, void** output_handle, uint64_t* total_out,
     const void* nodes, size_t node_count, size_t slot_count,
     const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
@@ -4379,10 +6147,11 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
     const uint64_t* preprocessed_host, size_t preprocessed_width,
     const void* main_handle, size_t height, size_t group_size,
     const uint64_t* beta, const uint64_t* gamma, size_t added_bits, bool is_zk,
-    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag) {
-    if (!output_handle || !total_out || !v7_is_power_of_two(height) ||
+    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag,
+    bool main_zk_interleaved, bool return_trace_only) {
+    if (device_id < 0 || !output_handle || !total_out || !v7_is_power_of_two(height) ||
         group_size == 0 || !beta || !gamma || added_bits >= sizeof(size_t) * 8 ||
-        (is_zk && !zk_seed)) {
+        (is_zk && !zk_seed) || (return_trace_only && added_bits != 0)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     const size_t base_h = is_zk ? (height << 1) : height;
@@ -4424,8 +6193,12 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
             status = cudaStreamSynchronize(cudaStreamPerThread);
         }
         if (status == cudaSuccess) {
-            const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
-                device_id, output_handle, values, extended_height, width);
+            const int wrap_rc =
+                return_trace_only
+                    ? multi_stark_cuda_trace_from_device_1x(
+                          device_id, output_handle, values, extended_height, width)
+                    : multi_stark_cuda_lde_wrap_device_buffer(
+                          device_id, output_handle, values, extended_height, width);
             if (wrap_rc == 0) {
                 values = nullptr;
             } else {
@@ -4443,9 +6216,10 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
 
     const uint64_t* main_trace = nullptr;
     size_t main_trace_h = 0, main_w = 0;
+    const size_t expected_main_h = main_zk_interleaved ? (height << 1) : height;
     if (multi_stark_cuda_lde_inspect_trace(main_handle, &main_trace,
                                            &main_trace_h, &main_w) != 0 ||
-        !main_trace || main_trace_h != height) {
+        !main_trace || main_trace_h != expected_main_h) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
 
@@ -4656,8 +6430,9 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
                        cudaStreamPerThread>>>(
                         d_adj, d_norms, d_mult, d_nodes, node_count, slot_count,
                         d_lookups, lookup_count, d_args, prep_ptr, prep_w,
-                        prep_tiled, main_trace, main_w, false, beta_ext,
-                        gamma_ext, height, row_start, rows, d_scratch);
+                        prep_tiled, main_trace, main_w, false,
+                        main_zk_interleaved, beta_ext, gamma_ext, height,
+                        row_start, rows, d_scratch);
             } else {
                 v7_lookup_messages_graph_kernel<false>
                     <<<static_cast<unsigned int>(blocks),
@@ -4665,8 +6440,9 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
                        tile * bytes_per_thread, cudaStreamPerThread>>>(
                         d_adj, d_norms, d_mult, d_nodes, node_count, slot_count,
                         d_lookups, lookup_count, d_args, prep_ptr, prep_w,
-                        prep_tiled, main_trace, main_w, false, beta_ext,
-                        gamma_ext, height, row_start, rows, nullptr);
+                        prep_tiled, main_trace, main_w, false,
+                        main_zk_interleaved, beta_ext, gamma_ext, height,
+                        row_start, rows, nullptr);
             }
             status = cudaGetLastError();
         }
@@ -4714,8 +6490,12 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
     if (status == cudaSuccess) status = synced;
 
     if (status == cudaSuccess) {
-        const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
-            device_id, output_handle, values, extended_height, width);
+        const int wrap_rc =
+            return_trace_only
+                ? multi_stark_cuda_trace_from_device_1x(
+                      device_id, output_handle, values, extended_height, width)
+                : multi_stark_cuda_lde_wrap_device_buffer(
+                      device_id, output_handle, values, extended_height, width);
         if (wrap_rc == 0) {
             values = nullptr;
         } else {
@@ -4726,26 +6506,44 @@ extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
     return static_cast<int>(status);
 }
 
+extern "C" int multi_stark_cuda_v7_lookup_graph_scan(
+    int device_id, void** output_handle, uint64_t* total_out,
+    const void* nodes, size_t node_count, size_t slot_count,
+    const void* lookups, size_t lookup_count, const uint32_t* lookup_args,
+    size_t lookup_arg_count, const void* preprocessed_handle,
+    const uint64_t* preprocessed_host, size_t preprocessed_width,
+    const void* main_handle, size_t height, size_t group_size,
+    const uint64_t* beta, const uint64_t* gamma, size_t added_bits, bool is_zk,
+    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag) {
+    return multi_stark_cuda_v7_lookup_graph_scan_v2(
+        device_id, output_handle, total_out, nodes, node_count, slot_count,
+        lookups, lookup_count, lookup_args, lookup_arg_count,
+        preprocessed_handle, preprocessed_host, preprocessed_width, main_handle,
+        height, group_size, beta, gamma, added_bits, is_zk,
+        apply_first_row_delta_shift, zk_seed, zk_tag, false, false);
+}
+
 // Resident Fp^5 LogUp direct scan from host-materialized `LookupValues` (fallback
 // when stage-1 device trace was not retained or lookup graph encoding declined).
-extern "C" int multi_stark_cuda_v7_lookup_direct_scan(
+extern "C" int multi_stark_cuda_v7_lookup_direct_scan_v2(
     int device_id, void** output_handle, uint64_t* total_out,
     const uint64_t* multiplicities, const uint64_t* args,
     const size_t* arg_offsets, size_t height, size_t num_lookups,
     size_t args_width, size_t group_size, const uint64_t* beta,
     const uint64_t* gamma, size_t added_bits, bool is_zk,
-    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag) {
-    if (!output_handle || !total_out || !v7_is_power_of_two(height) ||
+    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag,
+    bool return_trace_only) {
+    if (device_id < 0 || !output_handle || !total_out || !v7_is_power_of_two(height) ||
         group_size == 0 || !beta || !gamma || added_bits >= sizeof(size_t) * 8 ||
-        (is_zk && !zk_seed)) {
+        (is_zk && !zk_seed) || (return_trace_only && added_bits != 0)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     if (num_lookups == 0) {
-        return multi_stark_cuda_v7_lookup_graph_scan(
+        return multi_stark_cuda_v7_lookup_graph_scan_v2(
             device_id, output_handle, total_out, nullptr, 0, 0, nullptr, 0,
             nullptr, 0, nullptr, nullptr, 0, nullptr, height, group_size, beta,
             gamma, added_bits, is_zk, apply_first_row_delta_shift, zk_seed,
-            zk_tag);
+            zk_tag, false, return_trace_only);
     }
     if (!multiplicities || !arg_offsets || (args_width > 0 && !args)) {
         return static_cast<int>(cudaErrorInvalidValue);
@@ -4880,8 +6678,12 @@ extern "C" int multi_stark_cuda_v7_lookup_direct_scan(
     if (status == cudaSuccess) status = synced;
 
     if (status == cudaSuccess) {
-        const int wrap_rc = multi_stark_cuda_lde_wrap_device_buffer(
-            device_id, output_handle, values, extended_height, width);
+        const int wrap_rc =
+            return_trace_only
+                ? multi_stark_cuda_trace_from_device_1x(
+                      device_id, output_handle, values, extended_height, width)
+                : multi_stark_cuda_lde_wrap_device_buffer(
+                      device_id, output_handle, values, extended_height, width);
         if (wrap_rc == 0) {
             values = nullptr;
         } else {
@@ -4890,6 +6692,19 @@ extern "C" int multi_stark_cuda_v7_lookup_direct_scan(
     }
     (void)v7_free(values);
     return static_cast<int>(status);
+}
+
+extern "C" int multi_stark_cuda_v7_lookup_direct_scan(
+    int device_id, void** output_handle, uint64_t* total_out,
+    const uint64_t* multiplicities, const uint64_t* args,
+    const size_t* arg_offsets, size_t height, size_t num_lookups,
+    size_t args_width, size_t group_size, const uint64_t* beta,
+    const uint64_t* gamma, size_t added_bits, bool is_zk,
+    bool apply_first_row_delta_shift, const uint8_t* zk_seed, uint64_t zk_tag) {
+    return multi_stark_cuda_v7_lookup_direct_scan_v2(
+        device_id, output_handle, total_out, multiplicities, args, arg_offsets,
+        height, num_lookups, args_width, group_size, beta, gamma, added_bits,
+        is_zk, apply_first_row_delta_shift, zk_seed, zk_tag, false);
 }
 
 // Evaluates Fp^5 quotient directly into the staged region of the final output
@@ -5186,8 +7001,29 @@ extern "C" int multi_stark_cuda_v7_blake2b_grind(
         const uint64_t blocks_needed = (count + V7_THREADS - 1ULL) / V7_THREADS;
         const unsigned int grid = static_cast<unsigned int>(
             blocks_needed > V7_MAX_BLOCKS ? V7_MAX_BLOCKS : blocks_needed);
-        v7_blake2b_grind_kernel<<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(
-            prefix, base, count, mask, d_min);
+        if (absorb_tail_len <= 120U && (absorb_tail_len & 7U) == 0U) {
+            switch (absorb_tail_len >> 3) {
+                case 0U: v7_blake2b_grind_aligned_kernel<0U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 1U: v7_blake2b_grind_aligned_kernel<1U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 2U: v7_blake2b_grind_aligned_kernel<2U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 3U: v7_blake2b_grind_aligned_kernel<3U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 4U: v7_blake2b_grind_aligned_kernel<4U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 5U: v7_blake2b_grind_aligned_kernel<5U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 6U: v7_blake2b_grind_aligned_kernel<6U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 7U: v7_blake2b_grind_aligned_kernel<7U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 8U: v7_blake2b_grind_aligned_kernel<8U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 9U: v7_blake2b_grind_aligned_kernel<9U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 10U: v7_blake2b_grind_aligned_kernel<10U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 11U: v7_blake2b_grind_aligned_kernel<11U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 12U: v7_blake2b_grind_aligned_kernel<12U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 13U: v7_blake2b_grind_aligned_kernel<13U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                case 14U: v7_blake2b_grind_aligned_kernel<14U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+                default: v7_blake2b_grind_aligned_kernel<15U><<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(prefix, base, count, mask, d_min); break;
+            }
+        } else {
+            v7_blake2b_grind_kernel<<<grid, V7_THREADS, 0, cudaStreamPerThread>>>(
+                prefix, base, count, mask, d_min);
+        }
         status = cudaGetLastError();
     }
     unsigned long long host_min = UINT64_MAX;

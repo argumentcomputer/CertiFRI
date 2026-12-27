@@ -9,7 +9,7 @@ use core::cmp::Reverse;
 use core::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use itertools::Itertools;
 use p3_commit::{BatchOpening, BatchOpeningRef, ExtensionMmcs, Mmcs};
@@ -22,7 +22,14 @@ use p3_merkle_tree::{MerkleTreeError, PrunedMerklePaths};
 use p3_symmetric::MerkleCap;
 use p3_util::log2_ceil_usize;
 
-use super::v7_mmcs::{CudaV7MixedMerkleTree, multi_stark_cuda_v7_zk_leaf_salt_bytes};
+use super::recompute::{
+    RecomputeLde, RecomputeTier, hash_height_group_v7, hash_height_group_v7_device,
+};
+use super::v7_mmcs::{
+    CudaV7DeviceDigestBuffer, CudaV7MixedMerkleTree, V7HybridMerkleTree, V7TruncatedMerkleTree,
+    configured_v7_stage1_tree_cap_bytes, multi_stark_cuda_v7_zk_leaf_salt_bytes,
+    v7_hash_resident_height_rows, v7_hybrid_hash_height_rows, v7_recompute_tree_cap_and_min_drop,
+};
 use super::v7_plan::V7_DIGEST_BYTES;
 use super::{
     CudaLde, mixed_lde_open_row, mixed_lde_open_row_at_height, mixed_lde_open_rows,
@@ -127,7 +134,7 @@ pub enum CudaV7HidingMmcsData<M> {
         resident: Arc<Vec<CudaLde>>,
         materialize: Box<dyn Fn() -> Vec<M> + Send + Sync>,
         committed_matrices: OnceLock<Vec<M>>,
-        tree: CudaV7MixedMerkleTree,
+        tree: RwLock<V7HybridMerkleTree>,
         salt_seed: [u8; 32],
     },
     Hybrid {
@@ -137,9 +144,10 @@ pub enum CudaV7HidingMmcsData<M> {
         materialize_spilled: Box<dyn Fn(&SpilledMatrix) -> M + Send + Sync>,
         committed_matrices: Vec<OnceLock<Arc<M>>>,
         spilled_matrices: Vec<OnceLock<SpilledMatrix>>,
+        recompute: RecomputeTier<M>,
         dimensions: Vec<Dimensions>,
         retained_traces: Mutex<Vec<Option<M>>>,
-        tree: CudaV7MixedMerkleTree,
+        tree: RwLock<V7HybridMerkleTree>,
         salt_seed: [u8; 32],
     },
 }
@@ -160,6 +168,35 @@ impl<M> CudaV7HidingMmcsData<M> {
                 .flatten(),
             Self::Cpu(_) => None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn recompute_source(&self, index: usize) -> Option<&RecomputeLde> {
+        match self {
+            Self::Hybrid { recompute, .. } => recompute.get(index),
+            Self::Cuda { .. } | Self::Cpu(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn has_recompute(&self) -> bool {
+        match self {
+            Self::Hybrid {
+                dimensions,
+                recompute,
+                ..
+            } => (0..dimensions.len()).any(|i| recompute.get(i).is_some()),
+            Self::Cuda { .. } | Self::Cpu(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn trace_handle_for_lookup(&self, index: usize) -> Option<&CudaLde> {
+        if let Some(lde) = self.resident(index) {
+            return Some(lde);
+        }
+        self.recompute_source(index)
+            .and_then(RecomputeLde::device_trace_handle)
     }
 
     #[allow(dead_code)]
@@ -304,7 +341,7 @@ impl CudaV7HidingMmcs {
                 resident,
                 materialize,
                 committed_matrices: OnceLock::new(),
-                tree,
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
                 salt_seed,
             },
         )
@@ -344,9 +381,132 @@ impl CudaV7HidingMmcs {
                 materialize_spilled: Box::new(SpilledMatrix::read_all),
                 committed_matrices: (0..n).map(|_| OnceLock::new()).collect(),
                 spilled_matrices: (0..n).map(|_| OnceLock::new()).collect(),
+                recompute: RecomputeTier::default(),
                 dimensions,
                 retained_traces: Mutex::new(Vec::new()),
-                tree,
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
+                salt_seed,
+            },
+        )
+    }
+
+    /// Commits mixed resident [`CudaLde`]s and coset-chunked [`RecomputeLde`]s
+    /// under `v7-zk` keyed leaf salting (`salt_seed`), hashing recomputed height
+    /// groups directly on GPU with zero host digest roundtrip (`ld = 22..23` in
+    /// `< 45 GiB` VRAM!).
+    #[must_use]
+    pub(crate) fn commit_cuda_streaming_with_recompute_with_seed(
+        &self,
+        resident: Vec<Option<CudaLde>>,
+        recompute_sources: Vec<Option<RecomputeLde>>,
+        retained_traces: Vec<Option<RowMajorMatrix<Goldilocks>>>,
+        salt_seed: [u8; 32],
+    ) -> (Commitment64, CudaV7HidingMmcsData<RowMajorMatrix<Goldilocks>>) {
+        assert_device_v7_zk_leaf_salt_bytes();
+        let count = resident.len();
+        assert!(count > 0);
+        assert_eq!(recompute_sources.len(), count);
+        let dimensions: Vec<Dimensions> = (0..count)
+            .map(|i| {
+                if let Some(l) = resident[i].as_ref() {
+                    Dimensions {
+                        width: l.width(),
+                        height: l.height(),
+                    }
+                } else if let Some(r) = recompute_sources[i].as_ref() {
+                    r.dimensions()
+                } else {
+                    panic!(
+                        "v7-zk streaming matrix {i} has neither resident LDE nor recompute source"
+                    );
+                }
+            })
+            .collect();
+        let resident_active: Vec<AtomicBool> = resident
+            .iter()
+            .map(|l| AtomicBool::new(l.is_some()))
+            .collect();
+        let committed_matrices: Vec<OnceLock<Arc<RowMajorMatrix<Goldilocks>>>> =
+            (0..count).map(|_| OnceLock::new()).collect();
+        let spilled_matrices: Vec<OnceLock<SpilledMatrix>> =
+            (0..count).map(|_| OnceLock::new()).collect();
+        let recompute = RecomputeTier::new(recompute_sources, Box::new(RecomputeLde::materialize));
+
+        let max_height = dimensions.iter().map(|d| d.height).max().unwrap_or(0);
+        let mut recomputed_heights = std::collections::BTreeSet::new();
+        for (i, d) in dimensions.iter().enumerate() {
+            if recompute.get(i).is_some() {
+                recomputed_heights.insert(d.height);
+            }
+        }
+        let mut host_digest_groups: Vec<(usize, Vec<Digest64>)> = Vec::new();
+        let mut dev_digest_groups: Vec<(usize, CudaV7DeviceDigestBuffer)> = Vec::new();
+        for &h in &recomputed_heights {
+            let sources: Vec<&RecomputeLde> = (0..count)
+                .filter(|&i| dimensions[i].height == h)
+                .map(|i| {
+                    recompute.get(i).unwrap_or_else(|| {
+                        panic!(
+                            "v7-zk recompute height group {h} mixes resident and recomputed matrices"
+                        )
+                    })
+                })
+                .collect();
+            let full_tree_cap = h == max_height;
+            match hash_height_group_v7_device(
+                &sources,
+                self.leaf_domain,
+                Some(&salt_seed),
+                full_tree_cap,
+            ) {
+                Ok(buf) => dev_digest_groups.push((h, buf)),
+                Err(_) => {
+                    let digests = hash_height_group_v7(&sources, self.leaf_domain, Some(&salt_seed));
+                    host_digest_groups.push((h, digests));
+                }
+            }
+        }
+
+        let lde_refs: Vec<Option<&CudaLde>> = resident
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                (!recomputed_heights.contains(&dimensions[i].height))
+                    .then_some(l.as_ref())
+                    .flatten()
+            })
+            .collect();
+        let host_refs: Vec<Option<&RowMajorMatrix<Goldilocks>>> = vec![None; count];
+        let prehashed_dims: Vec<Option<Dimensions>> = dimensions
+            .iter()
+            .map(|&d| recomputed_heights.contains(&d.height).then_some(d))
+            .collect();
+        let tree = CudaV7MixedMerkleTree::from_hybrid_device(
+            self.device_id,
+            &lde_refs,
+            &host_refs,
+            &prehashed_dims,
+            &host_digest_groups,
+            &mut dev_digest_groups,
+            self.leaf_domain,
+            self.compress_domain,
+            Some(&salt_seed),
+        );
+        drop(dev_digest_groups);
+        let commitment = MerkleCap::new(vec![tree.root()]);
+        (
+            commitment,
+            CudaV7HidingMmcsData::Hybrid {
+                resident,
+                resident_active,
+                materialize: Box::new(CudaLde::to_row_major_matrix),
+                materialize_spilled: Box::new(SpilledMatrix::read_all),
+                committed_matrices,
+                spilled_matrices,
+                recompute,
+                dimensions,
+                retained_traces: Mutex::new(retained_traces),
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
                 salt_seed,
             },
         )
@@ -495,22 +655,124 @@ impl CudaV7HidingMmcs {
                 materialize_spilled: Box::new(SpilledMatrix::read_all),
                 committed_matrices,
                 spilled_matrices,
+                recompute: RecomputeTier::default(),
                 dimensions,
                 retained_traces: Mutex::new(Vec::new()),
-                tree,
+                tree: RwLock::new(V7HybridMerkleTree::Device(tree)),
                 salt_seed,
             },
         )
     }
 
-    /// Evicts largest hybrid resident LDEs until `device_memory_info` (honoring
-    /// [`super::DeviceMemoryReservation`]) reports `>= target_free_bytes`.
-    pub(crate) fn ensure_device_headroom_batch<M>(
+    /// Truncates full device-resident `v7-zk` salted Merkle trees (4-16 GiB each)
+    /// into compact host [`V7TruncatedMerkleTree`]s until at least
+    /// `target_free_bytes` are free on GPU, keeping every [`CudaLde`] resident!
+    pub(crate) fn truncate_device_trees_for_headroom<M>(
         &self,
         datas: &[&CudaV7HidingMmcsData<M>],
         target_free_bytes: usize,
     ) -> usize {
         let mut free_bytes = super::device_memory_info(self.device_id).0;
+        if free_bytes >= target_free_bytes {
+            return free_bytes;
+        }
+        let cap_bytes = configured_v7_stage1_tree_cap_bytes();
+        if cap_bytes == 0 {
+            return free_bytes;
+        }
+        let ephemeral_cap = cap_bytes.min(16usize << 20);
+        let mut tree_candidates: Vec<(usize, usize)> = Vec::new();
+        for (data_idx, data) in datas.iter().enumerate() {
+            let lock = match data {
+                CudaV7HidingMmcsData::Cuda { tree, .. }
+                | CudaV7HidingMmcsData::Hybrid { tree, .. } => tree,
+                CudaV7HidingMmcsData::Cpu(_) => continue,
+            };
+            if let V7HybridMerkleTree::Device(dev) =
+                &*lock.read().unwrap_or_else(|e| e.into_inner())
+            {
+                tree_candidates.push((data_idx, dev.row_count()));
+            }
+        }
+        tree_candidates.sort_unstable_by_key(|&(_, rows)| Reverse(rows));
+        let mut truncated_any = false;
+        for (data_idx, _) in tree_candidates {
+            if free_bytes >= target_free_bytes {
+                break;
+            }
+            match datas[data_idx] {
+                CudaV7HidingMmcsData::Cuda { resident, tree, .. } => {
+                    let mut guard = tree.write().unwrap_or_else(|e| e.into_inner());
+                    if let V7HybridMerkleTree::Device(dev) = &*guard {
+                        let dimensions = resident
+                            .iter()
+                            .map(|lde| Dimensions {
+                                width: lde.width(),
+                                height: lde.height(),
+                            })
+                            .collect();
+                        let truncated = V7TruncatedMerkleTree::extract_from_device(
+                            dev,
+                            dimensions,
+                            self.cap_height,
+                            ephemeral_cap,
+                            self.compress_domain,
+                        );
+                        *guard = V7HybridMerkleTree::Truncated(truncated);
+                        truncated_any = true;
+                    }
+                    drop(guard);
+                    free_bytes = super::device_memory_info(self.device_id).0;
+                }
+                CudaV7HidingMmcsData::Hybrid {
+                    dimensions,
+                    recompute,
+                    tree,
+                    ..
+                } => {
+                    let has_recomp = (0..dimensions.len()).any(|i| recompute.get(i).is_some());
+                    let mut guard = tree.write().unwrap_or_else(|e| e.into_inner());
+                    if let V7HybridMerkleTree::Device(dev) = &*guard {
+                        let (trunc_cap, min_drop) = if has_recomp {
+                            let (rcap, rdrop) = v7_recompute_tree_cap_and_min_drop(dev.row_count());
+                            (rcap.max(ephemeral_cap), rdrop)
+                        } else {
+                            (ephemeral_cap, 0)
+                        };
+                        let truncated = V7TruncatedMerkleTree::extract_from_device_min_drop(
+                            dev,
+                            dimensions.clone(),
+                            self.cap_height,
+                            trunc_cap,
+                            min_drop,
+                            self.compress_domain,
+                        );
+                        *guard = V7HybridMerkleTree::Truncated(truncated);
+                        truncated_any = true;
+                    }
+                    drop(guard);
+                    free_bytes = super::device_memory_info(self.device_id).0;
+                }
+                CudaV7HidingMmcsData::Cpu(_) => {}
+            }
+        }
+        if truncated_any {
+            super::release_device_memory();
+            free_bytes = super::device_memory_info(self.device_id).0;
+        }
+        free_bytes
+    }
+
+    /// Evicts largest hybrid resident LDEs until `device_memory_info` (honoring
+    /// [`super::DeviceMemoryReservation`]) reports `>= target_free_bytes`,
+    /// first truncating full device Merkle trees (freeing 4-16 GiB each with
+    /// zero LDE eviction!).
+    pub(crate) fn ensure_device_headroom_batch<M>(
+        &self,
+        datas: &[&CudaV7HidingMmcsData<M>],
+        target_free_bytes: usize,
+    ) -> usize {
+        let mut free_bytes = self.truncate_device_trees_for_headroom(datas, target_free_bytes);
         if free_bytes >= target_free_bytes {
             return free_bytes;
         }
@@ -619,12 +881,16 @@ impl CudaV7HidingMmcs {
                 resident_active,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 ..
             } => (0..resident.len())
                 .map(|i| {
                     let active =
                         resident[i].is_some() && resident_active[i].load(Ordering::Acquire);
-                    if active || spilled_matrices[i].get().is_some() {
+                    if active
+                        || spilled_matrices[i].get().is_some()
+                        || recompute.get(i).is_some()
+                    {
                         None
                     } else {
                         committed_matrices[i].get().map(Arc::as_ref)
@@ -680,7 +946,20 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
             } => {
                 let heights: Vec<usize> = resident.iter().map(CudaLde::height).collect();
                 let opened = mixed_lde_open_row(resident, index);
-                let siblings = tree.open_siblings(index);
+                let siblings = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_siblings(index),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_single_proof(index, self.cap_height, |height, rows| {
+                            v7_hash_resident_height_rows(
+                                resident,
+                                self.leaf_domain,
+                                Some(salt_seed),
+                                height,
+                                rows,
+                            )
+                        })
+                    }
+                };
                 let salts = open_v7_cuda_batch_salts(salt_seed, &heights, index, self.cap_height);
                 BatchOpening::new(opened, V7HidingBatchProof { salts, siblings })
             }
@@ -689,6 +968,7 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                 resident_active,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 dimensions,
                 tree,
                 salt_seed,
@@ -710,6 +990,11 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                     .map(|i| {
                         if resident[i].is_some() && resident_active[i].load(Ordering::Acquire) {
                             gpu_rows.next().unwrap()
+                        } else if let Some(source) = recompute.get(i) {
+                            let row = index
+                                >> (max_height.trailing_zeros()
+                                    - source.height().trailing_zeros());
+                            source.rows(&[row]).pop().unwrap()
                         } else if let Some(sp) = spilled_matrices[i].get() {
                             let row = index
                                 >> (max_height.trailing_zeros() - sp.height().trailing_zeros());
@@ -724,7 +1009,25 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                         }
                     })
                     .collect();
-                let siblings = tree.open_siblings(index);
+                let siblings = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_siblings(index),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_single_proof(index, self.cap_height, |height, rows| {
+                            v7_hybrid_hash_height_rows(
+                                resident,
+                                resident_active,
+                                committed_matrices,
+                                spilled_matrices,
+                                recompute,
+                                dimensions,
+                                self.leaf_domain,
+                                Some(salt_seed),
+                                height,
+                                rows,
+                            )
+                        })
+                    }
+                };
                 let salts = open_v7_cuda_batch_salts(salt_seed, &heights, index, self.cap_height);
                 BatchOpening::new(opened, V7HidingBatchProof { salts, siblings })
             }
@@ -749,6 +1052,7 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                 materialize_spilled,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 ..
             } => (0..committed_matrices.len())
                 .map(|i| {
@@ -756,6 +1060,8 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                         .get_or_init(|| {
                             if let Some(sp) = spilled_matrices[i].get() {
                                 Arc::new(materialize_spilled(sp))
+                            } else if let Some(mat) = recompute.materialize(i) {
+                                Arc::new(mat)
                             } else {
                                 assert!(resident_active[i].load(Ordering::Acquire));
                                 Arc::new(materialize(resident[i].as_ref().unwrap()))
@@ -828,7 +1134,20 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                 } else {
                     mixed_lde_open_rows(resident, indices)
                 };
-                let pruned = tree.open_pruned_siblings(indices);
+                let pruned = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_pruned_siblings(indices),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_multi_proof(indices, self.cap_height, |height, rows| {
+                            v7_hash_resident_height_rows(
+                                resident,
+                                self.leaf_domain,
+                                Some(salt_seed),
+                                height,
+                                rows,
+                            )
+                        })
+                    }
+                };
                 let salts = open_v7_cuda_multi_salts(salt_seed, &heights, indices, self.cap_height);
                 (opened, V7HidingMultiProof { salts, pruned })
             }
@@ -837,6 +1156,7 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                 resident_active,
                 committed_matrices,
                 spilled_matrices,
+                recompute,
                 dimensions,
                 tree,
                 salt_seed,
@@ -853,6 +1173,28 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                         },
                     );
                 }
+                // Compute truncated Merkle proof BEFORE reading opened recomputed
+                // rows so `source.recent_rows` is already populated with the
+                // superset of subtree leaf rows (zero duplicate barycentric pass!).
+                let pruned = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_pruned_siblings(indices),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_multi_proof(indices, self.cap_height, |height, rows| {
+                            v7_hybrid_hash_height_rows(
+                                resident,
+                                resident_active,
+                                committed_matrices,
+                                spilled_matrices,
+                                recompute,
+                                dimensions,
+                                self.leaf_domain,
+                                Some(salt_seed),
+                                height,
+                                rows,
+                            )
+                        })
+                    }
+                };
                 let heights: Vec<usize> = dimensions.iter().map(|d| d.height).collect();
                 let max_height = heights.iter().copied().max().unwrap();
                 let active_ldes: Vec<&CudaLde> = resident
@@ -865,9 +1207,20 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                 } else {
                     mixed_lde_open_rows_at_height(active_ldes, max_height, indices).into_iter()
                 };
+                let mut recomputed_queries: Vec<Option<Vec<Vec<Goldilocks>>>> =
+                    (0..dimensions.len()).map(|_| None).collect();
+                for (i, slot) in recomputed_queries.iter_mut().enumerate() {
+                    if let Some(source) = recompute.get(i) {
+                        let shift = max_height.trailing_zeros() - source.height().trailing_zeros();
+                        let local_rows: Vec<usize> =
+                            indices.iter().map(|&idx| idx >> shift).collect();
+                        *slot = Some(source.rows(&local_rows));
+                    }
+                }
                 let opened = indices
                     .iter()
-                    .map(|&index| {
+                    .enumerate()
+                    .map(|(q_pos, &index)| {
                         let mut gpu_rows = gpu_queries.next().unwrap().into_iter();
                         (0..dimensions.len())
                             .map(|i| {
@@ -875,6 +1228,8 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                                     && resident_active[i].load(Ordering::Acquire)
                                 {
                                     gpu_rows.next().unwrap()
+                                } else if let Some(rq) = recomputed_queries[i].as_ref() {
+                                    rq[q_pos].clone()
                                 } else if let Some(sp) = spilled_matrices[i].get() {
                                     let row = index
                                         >> (max_height.trailing_zeros()
@@ -893,7 +1248,6 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                             .collect()
                     })
                     .collect();
-                let pruned = tree.open_pruned_siblings(indices);
                 let salts = open_v7_cuda_multi_salts(salt_seed, &heights, indices, self.cap_height);
                 (opened, V7HidingMultiProof { salts, pruned })
             }

@@ -24,7 +24,9 @@ use p3_merkle_tree::{MerkleTreeError, PrunedMerklePaths};
 use p3_symmetric::{MerkleCap, SerializingHasher};
 use p3_util::log2_strict_usize;
 
-use super::recompute::{RecomputeLde, RecomputeTier, hash_height_group_v7};
+use super::recompute::{
+    RecomputeLde, RecomputeTier, hash_height_group_v7, hash_height_group_v7_device,
+};
 use super::v7_plan::{V7_DIGEST_BYTES, V7_DIGEST_WORDS, V7CudaDomain};
 use super::{
     CudaLde, check_cuda, mixed_lde_open_row, mixed_lde_open_row_at_height, mixed_lde_open_rows,
@@ -95,6 +97,65 @@ unsafe extern "C" {
         salt_seed: *const u8,
     ) -> i32;
 
+    pub(crate) fn multi_stark_cuda_v7_mixed_merkle_create_hybrid_v2(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        root: *mut u64,
+        lde_handles: *const *const c_void,
+        host_values: *const *const u64,
+        widths: *const usize,
+        heights: *const usize,
+        matrix_count: usize,
+        host_digest_groups: *const *const u64,
+        host_digest_heights: *const usize,
+        host_digest_group_count: usize,
+        dev_digest_bufs: *const *mut c_void,
+        dev_digest_heights: *const usize,
+        dev_digest_count: usize,
+        dev_digest_consumed: *mut u8,
+        leaf_domain_id: u32,
+        compress_domain_id: u32,
+        salt_seed: *const u8,
+    ) -> i32;
+
+    pub(crate) fn multi_stark_cuda_v7_digest_buf_create(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        row_count: usize,
+        capacity_rows: usize,
+    ) -> i32;
+
+    pub(crate) fn multi_stark_cuda_v7_digest_buf_destroy(
+        device_id: i32,
+        handle: *mut c_void,
+    ) -> i32;
+
+    pub(crate) fn multi_stark_cuda_v7_hash_device_panel(
+        device_id: i32,
+        digest_buf_handle: *mut c_void,
+        row_offset: usize,
+        row_count: usize,
+        lde_handles: *const *const c_void,
+        col_offsets: *const usize,
+        col_widths: *const usize,
+        matrix_count: usize,
+        leaf_domain_id: u32,
+        salt_seed: *const u8,
+        salt_total_height: usize,
+        salt_start_row: usize,
+        is_first_panel: bool,
+        is_last_panel: bool,
+        prev_bytes: u64,
+        async_stream: bool,
+        out_async_job: *mut *mut c_void,
+    ) -> i32;
+
+    pub(crate) fn multi_stark_cuda_v7_hash_async_wait(
+        device_id: i32,
+        job_handle: *mut c_void,
+        sync_host: bool,
+    ) -> i32;
+
     pub(crate) fn multi_stark_cuda_v7_fri_merkle_create(
         device_id: i32,
         handle: *mut *mut c_void,
@@ -133,6 +194,224 @@ unsafe extern "C" {
         device_id: i32,
         handle: *mut c_void,
     ) -> i32;
+}
+
+/// Asynchronous BLAKE2b-512 leaf-hashing job executing on the per-device
+/// secondary CUDA stream (`v7_hash_stream`) to overlap Merkle hashing with
+/// `sppark` NTT on `cudaStreamPerThread`.
+#[doc(hidden)]
+pub(crate) struct CudaV7AsyncHashJob {
+    device_id: i32,
+    handle: Option<NonNull<c_void>>,
+}
+
+unsafe impl Send for CudaV7AsyncHashJob {}
+
+impl CudaV7AsyncHashJob {
+    /// Enqueues a GPU-side `cudaStreamWaitEvent(cudaStreamPerThread, done_ev)`
+    /// (zero CPU stall!) and releases the job metadata.
+    pub(crate) fn wait_on_default_stream(mut self) {
+        if let Some(ptr) = self.handle.take() {
+            let status = unsafe {
+                multi_stark_cuda_v7_hash_async_wait(self.device_id, ptr.as_ptr(), false)
+            };
+            check_cuda(status, "v7 async hash wait on default stream");
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn sync_host(mut self) {
+        if let Some(ptr) = self.handle.take() {
+            let status = unsafe {
+                multi_stark_cuda_v7_hash_async_wait(self.device_id, ptr.as_ptr(), true)
+            };
+            check_cuda(status, "v7 async hash host sync");
+        }
+    }
+}
+
+impl Drop for CudaV7AsyncHashJob {
+    fn drop(&mut self) {
+        if let Some(ptr) = self.handle.take() {
+            unsafe {
+                let _ = multi_stark_cuda_v7_hash_async_wait(self.device_id, ptr.as_ptr(), true);
+            }
+        }
+    }
+}
+
+/// Device-resident buffer holding `row_count` 64-byte (`[u64; 8]`) BLAKE2b-512
+/// leaf digests (optionally pre-allocated with `capacity_rows = 2 * row_count`
+/// so [`CudaV7MixedMerkleTree::from_hybrid_device`] can transfer ownership
+/// directly into the Merkle tree with zero copy and zero PCIe roundtrip!).
+#[doc(hidden)]
+pub(crate) struct CudaV7DeviceDigestBuffer {
+    device_id: i32,
+    handle: NonNull<c_void>,
+    row_count: usize,
+    capacity_rows: usize,
+}
+
+unsafe impl Send for CudaV7DeviceDigestBuffer {}
+unsafe impl Sync for CudaV7DeviceDigestBuffer {}
+
+impl CudaV7DeviceDigestBuffer {
+    pub(crate) fn try_new(
+        device_id: i32,
+        row_count: usize,
+        capacity_rows: usize,
+    ) -> Result<Self, String> {
+        if device_id < 0 || !row_count.is_power_of_two() || capacity_rows < row_count {
+            return Err(format!(
+                "invalid v7 device digest buffer params: dev={device_id} rows={row_count} cap={capacity_rows}"
+            ));
+        }
+        let mut handle = core::ptr::null_mut();
+        let status = unsafe {
+            multi_stark_cuda_v7_digest_buf_create(device_id, &mut handle, row_count, capacity_rows)
+        };
+        if status != 0 || handle.is_null() {
+            return Err(format!(
+                "v7 device digest buffer alloc failed (status={status}, rows={row_count}, cap={capacity_rows})"
+            ));
+        }
+        Ok(Self {
+            device_id,
+            handle: NonNull::new(handle).expect("non-null checked above"),
+            row_count,
+            capacity_rows,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) const fn device_id(&self) -> i32 {
+        self.device_id
+    }
+
+    #[allow(dead_code)]
+    pub(crate) const fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    #[allow(dead_code)]
+    pub(crate) const fn capacity_rows(&self) -> usize {
+        self.capacity_rows
+    }
+
+    pub(crate) fn raw_mut(&mut self) -> *mut c_void {
+        self.handle.as_ptr()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn hash_device_panel(
+        &mut self,
+        row_offset: usize,
+        row_count: usize,
+        ldes: &[&CudaLde],
+        col_slices: Option<(&[usize], &[usize])>,
+        leaf_domain: Blake2bDomain,
+        salt_seed: Option<&[u8; 32]>,
+        salt_total_height: usize,
+        salt_start_row: usize,
+        is_first_panel: bool,
+        is_last_panel: bool,
+        prev_bytes: u64,
+    ) {
+        let handles: Vec<*const c_void> = ldes.iter().map(|l| l.raw_handle()).collect();
+        let (off_ptr, w_ptr) = match col_slices {
+            Some((offs, ws)) => {
+                assert_eq!(offs.len(), handles.len());
+                assert_eq!(ws.len(), handles.len());
+                (offs.as_ptr(), ws.as_ptr())
+            }
+            None => (core::ptr::null(), core::ptr::null()),
+        };
+        let salt_ptr = salt_seed.map_or(core::ptr::null(), |s| s.as_ptr());
+        let status = unsafe {
+            multi_stark_cuda_v7_hash_device_panel(
+                self.device_id,
+                self.handle.as_ptr(),
+                row_offset,
+                row_count,
+                handles.as_ptr(),
+                off_ptr,
+                w_ptr,
+                handles.len(),
+                V7CudaDomain::from_blake2b(leaf_domain).id(),
+                salt_ptr,
+                salt_total_height,
+                salt_start_row,
+                is_first_panel,
+                is_last_panel,
+                prev_bytes,
+                false,
+                core::ptr::null_mut(),
+            )
+        };
+        check_cuda(status, "v7 direct device panel BLAKE2b-512 hash");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn hash_device_panel_async(
+        &mut self,
+        row_offset: usize,
+        row_count: usize,
+        ldes: &[&CudaLde],
+        col_slices: Option<(&[usize], &[usize])>,
+        leaf_domain: Blake2bDomain,
+        salt_seed: Option<&[u8; 32]>,
+        salt_total_height: usize,
+        salt_start_row: usize,
+        is_first_panel: bool,
+        is_last_panel: bool,
+        prev_bytes: u64,
+    ) -> CudaV7AsyncHashJob {
+        let handles: Vec<*const c_void> = ldes.iter().map(|l| l.raw_handle()).collect();
+        let (off_ptr, w_ptr) = match col_slices {
+            Some((offs, ws)) => {
+                assert_eq!(offs.len(), handles.len());
+                assert_eq!(ws.len(), handles.len());
+                (offs.as_ptr(), ws.as_ptr())
+            }
+            None => (core::ptr::null(), core::ptr::null()),
+        };
+        let salt_ptr = salt_seed.map_or(core::ptr::null(), |s| s.as_ptr());
+        let mut job_ptr = core::ptr::null_mut();
+        let status = unsafe {
+            multi_stark_cuda_v7_hash_device_panel(
+                self.device_id,
+                self.handle.as_ptr(),
+                row_offset,
+                row_count,
+                handles.as_ptr(),
+                off_ptr,
+                w_ptr,
+                handles.len(),
+                V7CudaDomain::from_blake2b(leaf_domain).id(),
+                salt_ptr,
+                salt_total_height,
+                salt_start_row,
+                is_first_panel,
+                is_last_panel,
+                prev_bytes,
+                true,
+                &mut job_ptr,
+            )
+        };
+        check_cuda(status, "v7 async device panel BLAKE2b-512 hash");
+        CudaV7AsyncHashJob {
+            device_id: self.device_id,
+            handle: Some(NonNull::new(job_ptr).expect("CUDA returned null async hash job")),
+        }
+    }
+}
+
+impl Drop for CudaV7DeviceDigestBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = multi_stark_cuda_v7_digest_buf_destroy(self.device_id, self.handle.as_ptr());
+        }
+    }
 }
 
 /// Device-resident binary `BLAKE2b-512` mixed-height Merkle tree (`64 B` digests).
@@ -273,6 +552,110 @@ impl CudaV7MixedMerkleTree {
             )
         };
         check_cuda(status, "v7 hybrid BLAKE2b-512 Merkle tree creation");
+        let row_count = heights.into_iter().max().unwrap();
+        Self {
+            device_id,
+            handle: NonNull::new(handle).expect("CUDA returned a null v7 Merkle handle"),
+            root,
+            row_count,
+        }
+    }
+
+    /// Builds a transparent or `v7-zk` salted mixed-height `BLAKE2b-512` tree
+    /// accepting pre-hashed device digest buffers (`dev_digest_groups`) directly
+    /// on GPU — zero host digest roundtrip and zero-copy transfer of the
+    /// `max_height` buffer when pre-allocated with `2 * max_height` capacity!
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub(crate) fn from_hybrid_device(
+        device_id: i32,
+        ldes: &[Option<&CudaLde>],
+        host_matrices: &[Option<&RowMajorMatrix<Goldilocks>>],
+        prehashed_heights: &[Option<Dimensions>],
+        host_digest_groups: &[(usize, Vec<Digest64>)],
+        dev_digest_groups: &mut [(usize, CudaV7DeviceDigestBuffer)],
+        leaf_domain: Blake2bDomain,
+        compress_domain: Blake2bDomain,
+        salt_seed: Option<&[u8; 32]>,
+    ) -> Self {
+        assert!(device_id >= 0, "CUDA device id must be non-negative");
+        assert_eq!(ldes.len(), host_matrices.len());
+        assert_eq!(ldes.len(), prehashed_heights.len());
+        assert!(!ldes.is_empty(), "v7 hybrid Merkle tree has no matrices");
+        assert!(
+            ldes.iter().flatten().all(|lde| lde.device_id() == device_id),
+            "v7 hybrid LDEs span CUDA devices"
+        );
+        let handles: Vec<*const c_void> = ldes
+            .iter()
+            .map(|lde| lde.map_or(core::ptr::null(), CudaLde::raw_handle))
+            .collect();
+        let host_ptrs: Vec<*const u64> = host_matrices
+            .iter()
+            .map(|m| m.map_or(core::ptr::null(), |mat| mat.values.as_ptr().cast()))
+            .collect();
+        let widths: Vec<usize> = ldes
+            .iter()
+            .zip(host_matrices)
+            .zip(prehashed_heights)
+            .map(|((lde, mat), pre)| {
+                lde.map_or_else(
+                    || mat.map_or_else(|| pre.unwrap().width, Matrix::width),
+                    CudaLde::width,
+                )
+            })
+            .collect();
+        let heights: Vec<usize> = ldes
+            .iter()
+            .zip(host_matrices)
+            .zip(prehashed_heights)
+            .map(|((lde, mat), pre)| {
+                lde.map_or_else(
+                    || mat.map_or_else(|| pre.unwrap().height, Matrix::height),
+                    CudaLde::height,
+                )
+            })
+            .collect();
+        let digest_ptrs: Vec<*const u64> = host_digest_groups
+            .iter()
+            .map(|(_, d)| d.as_ptr().cast())
+            .collect();
+        let digest_heights: Vec<usize> = host_digest_groups.iter().map(|(h, _)| *h).collect();
+        let dev_ptrs: Vec<*mut c_void> = dev_digest_groups
+            .iter_mut()
+            .map(|(_, buf)| buf.raw_mut())
+            .collect();
+        let dev_heights: Vec<usize> = dev_digest_groups.iter().map(|(h, _)| *h).collect();
+        let mut dev_consumed = vec![0u8; dev_digest_groups.len()];
+        let mut handle = core::ptr::null_mut();
+        let mut root = [0u64; V7_DIGEST_WORDS];
+        let salt_ptr = salt_seed.map_or(core::ptr::null(), |s| s.as_ptr());
+        let status = unsafe {
+            multi_stark_cuda_v7_mixed_merkle_create_hybrid_v2(
+                device_id,
+                &mut handle,
+                root.as_mut_ptr(),
+                handles.as_ptr(),
+                host_ptrs.as_ptr(),
+                widths.as_ptr(),
+                heights.as_ptr(),
+                ldes.len(),
+                digest_ptrs.as_ptr(),
+                digest_heights.as_ptr(),
+                host_digest_groups.len(),
+                dev_ptrs.as_ptr(),
+                dev_heights.as_ptr(),
+                dev_digest_groups.len(),
+                dev_consumed.as_mut_ptr(),
+                V7CudaDomain::from_blake2b(leaf_domain).id(),
+                V7CudaDomain::from_blake2b(compress_domain).id(),
+                salt_ptr,
+            )
+        };
+        check_cuda(
+            status,
+            "v7 hybrid device-digest BLAKE2b-512 Merkle tree creation",
+        );
         let row_count = heights.into_iter().max().unwrap();
         Self {
             device_id,
@@ -563,6 +946,48 @@ pub(crate) fn configured_v7_stage1_tree_cap_bytes() -> usize {
     }
 }
 
+/// Computes the optimal `(max_bytes, min_drop_levels)` for truncating a
+/// Protocol `v7` / `v7-zk` Merkle tree that contains `RecomputeLde` matrices.
+///
+/// Honors `MULTI_STARK_RECOMPUTE_TREE_BYTES` when explicitly set by the caller
+/// or tests; otherwise targets `drop_levels = 2` (512 MiB @ `2^24`, 256 MiB @
+/// `2^23`) and `drop_levels = 3` (512 MiB @ `2^25`, 1 GiB @ `2^26`, 2 GiB @
+/// `2^27`) so opening queries stay well inside `rows_from_trace` while keeping
+/// host RAM bounded even across 128 retained Stage-1 shards!
+#[must_use]
+pub(crate) fn v7_recompute_tree_cap_and_min_drop(row_count: usize) -> (usize, usize) {
+    #[cfg(test)]
+    if let Some(override_bytes) =
+        super::recompute::RECOMPUTE_TREE_BYTES_OVERRIDE.with(std::cell::Cell::get)
+    {
+        return (override_bytes, 0);
+    }
+    if let Ok(raw) = std::env::var(super::recompute::RECOMPUTE_TREE_BYTES_ENV) {
+        let parsed = raw.trim().parse::<usize>().unwrap_or_else(|_| {
+            panic!(
+                "{} must be a non-negative integer, got {raw:?}",
+                super::recompute::RECOMPUTE_TREE_BYTES_ENV
+            )
+        });
+        return (parsed, 0);
+    }
+    if row_count >= (1usize << 27) {
+        (2usize << 30, 3)
+    } else if row_count >= (1usize << 26) {
+        (1usize << 30, 3)
+    } else if row_count >= (1usize << 25) {
+        (512usize << 20, 3)
+    } else if row_count >= (1usize << 24) {
+        (512usize << 20, 2)
+    } else if row_count >= (1usize << 23) {
+        (256usize << 20, 2)
+    } else if row_count >= (1usize << 20) {
+        (128usize << 20, 2)
+    } else {
+        (32usize << 20, 0)
+    }
+}
+
 /// Compact host representation of the upper layers of a binary `BLAKE2b-512`
 /// (`64 B`-digest) mixed-height Merkle tree retained between Round 1 and
 /// Round 2 of a multi-shard batch so Round 2 skips rebuilding the Stage-1
@@ -579,15 +1004,17 @@ pub struct V7TruncatedMerkleTree {
 
 impl V7TruncatedMerkleTree {
     #[must_use]
-    pub(crate) fn choose_drop_levels(
+    pub(crate) fn choose_drop_levels_min_drop(
         row_count: usize,
         cap_height: usize,
         max_bytes: usize,
+        min_drop: usize,
     ) -> usize {
         assert!(row_count.is_power_of_two(), "row_count must be power of two");
         let levels = row_count.trailing_zeros() as usize;
         let max_drop = levels.saturating_sub(cap_height);
-        for drop_levels in 0..=max_drop {
+        let start = min_drop.min(max_drop);
+        for drop_levels in start..=max_drop {
             let base = row_count >> drop_levels;
             let bytes = (2 * base - 1).saturating_mul(V7_DIGEST_BYTES);
             if bytes <= max_bytes {
@@ -605,8 +1032,21 @@ impl V7TruncatedMerkleTree {
         max_bytes: usize,
         compress_domain: Blake2bDomain,
     ) -> Self {
+        Self::extract_from_device_min_drop(tree, dimensions, cap_height, max_bytes, 0, compress_domain)
+    }
+
+    #[must_use]
+    pub(crate) fn extract_from_device_min_drop(
+        tree: &CudaV7MixedMerkleTree,
+        dimensions: Vec<Dimensions>,
+        cap_height: usize,
+        max_bytes: usize,
+        min_drop: usize,
+        compress_domain: Blake2bDomain,
+    ) -> Self {
         let row_count = tree.row_count();
-        let drop_levels = Self::choose_drop_levels(row_count, cap_height, max_bytes);
+        let drop_levels =
+            Self::choose_drop_levels_min_drop(row_count, cap_height, max_bytes, min_drop);
         let upper_digests = tree.copy_upper(drop_levels);
         Self {
             row_count,
@@ -615,6 +1055,11 @@ impl V7TruncatedMerkleTree {
             dimensions,
             compress_domain,
         }
+    }
+
+    #[inline]
+    pub(crate) fn byte_len(&self) -> usize {
+        self.upper_digests.len().saturating_mul(V7_DIGEST_BYTES)
     }
 
     #[inline]
@@ -932,7 +1377,8 @@ pub enum V7HybridMerkleTree {
 }
 
 /// Hashes `rows` of all matrices at `height` in a `CudaV7MmcsData::Hybrid`
-/// commitment using RFC 7693 `BLAKE2b-512` with `leaf_domain`.
+/// or `CudaV7HidingMmcsData::Hybrid` commitment using RFC 7693 `BLAKE2b-512`
+/// with `leaf_domain` and optional `v7-zk` 64-byte leaf `salt_seed`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
     resident: &[Option<CudaLde>],
@@ -942,6 +1388,7 @@ pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
     recompute: &RecomputeTier<M>,
     dimensions: &[Dimensions],
     leaf_domain: Blake2bDomain,
+    salt_seed: Option<&[u8; 32]>,
     height: usize,
     rows: &[usize],
 ) -> Vec<Digest64> {
@@ -973,6 +1420,7 @@ pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
                 .map(|&r| u64::try_from(r).expect("v7 leaf row index fits u64"))
                 .collect();
             let mut digests = vec![[0u64; V7_DIGEST_WORDS]; rows.len()];
+            let salt_ptr = salt_seed.map_or(core::ptr::null(), |s| s.as_ptr());
             let status = unsafe {
                 multi_stark_cuda_v7_hash_leaf_rows_subset(
                     device_id,
@@ -983,7 +1431,7 @@ pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
                     row_indices.as_ptr(),
                     row_indices.len(),
                     V7CudaDomain::from_blake2b(leaf_domain).id(),
-                    core::ptr::null(),
+                    salt_ptr,
                 )
             };
             check_cuda(status, "v7 resident leaf subset BLAKE2b-512 hashing");
@@ -1033,6 +1481,10 @@ pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
                     }
                 }
             }
+            if let Some(seed) = salt_seed {
+                let salt = crate::p3_adapter::v7_zk::derive_v7_leaf_salt(seed, height, row);
+                st.update(&salt);
+            }
             let hash = st.finalize();
             let mut out = [0u8; V7_DIGEST_BYTES];
             out.copy_from_slice(hash.as_bytes());
@@ -1046,6 +1498,7 @@ pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
 pub(crate) fn v7_hash_resident_height_rows(
     resident: &[CudaLde],
     leaf_domain: Blake2bDomain,
+    salt_seed: Option<&[u8; 32]>,
     height: usize,
     rows: &[usize],
 ) -> Vec<Digest64> {
@@ -1063,6 +1516,7 @@ pub(crate) fn v7_hash_resident_height_rows(
         .map(|&r| u64::try_from(r).expect("v7 leaf row index fits u64"))
         .collect();
     let mut digests = vec![[0u64; V7_DIGEST_WORDS]; rows.len()];
+    let salt_ptr = salt_seed.map_or(core::ptr::null(), |s| s.as_ptr());
     let status = unsafe {
         multi_stark_cuda_v7_hash_leaf_rows_subset(
             device_id,
@@ -1073,7 +1527,7 @@ pub(crate) fn v7_hash_resident_height_rows(
             row_indices.as_ptr(),
             row_indices.len(),
             V7CudaDomain::from_blake2b(leaf_domain).id(),
-            core::ptr::null(),
+            salt_ptr,
         )
     };
     check_cuda(status, "v7 resident leaf subset BLAKE2b-512 hashing");
@@ -1416,6 +1870,7 @@ impl CudaV7Mmcs {
                         &recompute,
                         &dimensions,
                         self.leaf_domain,
+                        None,
                         height,
                         rows,
                     )
@@ -1447,8 +1902,11 @@ impl CudaV7Mmcs {
             }
         }
 
-        // Hash each recomputed height group on GPU in coset row blocks sized to
-        // free VRAM, then assemble the full mixed-height Merkle tree on GPU.
+        // Hash each recomputed height group directly into a GPU digest buffer
+        // (eliminating the 1-4 GiB GPU -> pageable host -> GPU digest roundtrip!).
+        // For `max_height`, pre-allocate `2 * max_height` capacity so
+        // `from_hybrid_device` transfers ownership zero-copy into the Merkle tree!
+        let max_height = dimensions.iter().map(|d| d.height).max().unwrap_or(0);
         let mut recomputed_heights = std::collections::BTreeSet::new();
         for (i, d) in dimensions.iter().enumerate() {
             if recompute.get(i).is_some() {
@@ -1456,6 +1914,7 @@ impl CudaV7Mmcs {
             }
         }
         let mut host_digest_groups: Vec<(usize, Vec<Digest64>)> = Vec::new();
+        let mut dev_digest_groups: Vec<(usize, CudaV7DeviceDigestBuffer)> = Vec::new();
         for &h in &recomputed_heights {
             let sources: Vec<&RecomputeLde> = (0..count)
                 .filter(|&i| dimensions[i].height == h)
@@ -1465,8 +1924,14 @@ impl CudaV7Mmcs {
                     })
                 })
                 .collect();
-            let digests = hash_height_group_v7(&sources, self.leaf_domain, None);
-            host_digest_groups.push((h, digests));
+            let full_tree_cap = h == max_height;
+            match hash_height_group_v7_device(&sources, self.leaf_domain, None, full_tree_cap) {
+                Ok(buf) => dev_digest_groups.push((h, buf)),
+                Err(_) => {
+                    let digests = hash_height_group_v7(&sources, self.leaf_domain, None);
+                    host_digest_groups.push((h, digests));
+                }
+            }
         }
 
         let lde_refs: Vec<Option<&CudaLde>> = resident
@@ -1479,16 +1944,18 @@ impl CudaV7Mmcs {
             .iter()
             .map(|&d| recomputed_heights.contains(&d.height).then_some(d))
             .collect();
-        let tree = CudaV7MixedMerkleTree::from_hybrid(
+        let tree = CudaV7MixedMerkleTree::from_hybrid_device(
             self.device_id,
             &lde_refs,
             &host_refs,
             &prehashed_dims,
             &host_digest_groups,
+            &mut dev_digest_groups,
             self.leaf_domain,
             self.compress_domain,
             None,
         );
+        drop(dev_digest_groups);
         let commitment = MerkleCap::new(vec![tree.root()]);
         (
             commitment,
@@ -1507,12 +1974,14 @@ impl CudaV7Mmcs {
         )
     }
 
-    /// Extracts a compact host [`V7TruncatedMerkleTree`] (bounded by `max_bytes`)
-    /// from a committed CUDA/hybrid `v7` Stage-1 commitment.
-    pub(crate) fn extract_truncated_tree<M>(
+    /// Extracts a compact host [`V7TruncatedMerkleTree`] (bounded by `max_bytes`
+    /// and enforcing `drop_levels >= min_drop`) from a committed CUDA/hybrid
+    /// `v7` Stage-1 commitment.
+    pub(crate) fn extract_truncated_tree_min_drop<M>(
         &self,
         data: &CudaV7MmcsData<M>,
         max_bytes: usize,
+        min_drop: usize,
     ) -> Option<V7TruncatedMerkleTree> {
         if max_bytes == 0 {
             return None;
@@ -1521,13 +1990,16 @@ impl CudaV7Mmcs {
             CudaV7MmcsData::Hybrid {
                 dimensions, tree, ..
             } => match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
-                V7HybridMerkleTree::Device(dev) => Some(V7TruncatedMerkleTree::extract_from_device(
-                    dev,
-                    dimensions.clone(),
-                    self.cap_height,
-                    max_bytes,
-                    self.compress_domain,
-                )),
+                V7HybridMerkleTree::Device(dev) => Some(
+                    V7TruncatedMerkleTree::extract_from_device_min_drop(
+                        dev,
+                        dimensions.clone(),
+                        self.cap_height,
+                        max_bytes,
+                        min_drop,
+                        self.compress_domain,
+                    ),
+                ),
                 V7HybridMerkleTree::Truncated(truncated) => Some(truncated.clone()),
             },
             CudaV7MmcsData::Cuda { resident, tree, .. } => {
@@ -1540,11 +2012,12 @@ impl CudaV7Mmcs {
                                 height: lde.height(),
                             })
                             .collect();
-                        Some(V7TruncatedMerkleTree::extract_from_device(
+                        Some(V7TruncatedMerkleTree::extract_from_device_min_drop(
                             dev,
                             dimensions,
                             self.cap_height,
                             max_bytes,
+                            min_drop,
                             self.compress_domain,
                         ))
                     }
@@ -1553,6 +2026,15 @@ impl CudaV7Mmcs {
             }
             CudaV7MmcsData::Cpu(_) => None,
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn extract_truncated_tree<M>(
+        &self,
+        data: &CudaV7MmcsData<M>,
+        max_bytes: usize,
+    ) -> Option<V7TruncatedMerkleTree> {
+        self.extract_truncated_tree_min_drop(data, max_bytes, 0)
     }
 
     /// Detaches 1× device traces from a Round-1 `v7` commitment before its LDEs
@@ -1853,18 +2335,21 @@ impl CudaV7Mmcs {
                 } => {
                     let has_recomp =
                         (0..dimensions.len()).any(|i| recompute.get(i).is_some());
-                    let trunc_cap = if has_recomp {
-                        super::recompute::recompute_tree_bytes().max(ephemeral_cap)
-                    } else {
-                        ephemeral_cap
-                    };
                     let mut guard = tree.write().unwrap_or_else(|e| e.into_inner());
                     if let V7HybridMerkleTree::Device(dev) = &*guard {
-                        let truncated = V7TruncatedMerkleTree::extract_from_device(
+                        let (trunc_cap, min_drop) = if has_recomp {
+                            let (rcap, rdrop) =
+                                v7_recompute_tree_cap_and_min_drop(dev.row_count());
+                            (rcap.max(ephemeral_cap), rdrop)
+                        } else {
+                            (ephemeral_cap, 0)
+                        };
+                        let truncated = V7TruncatedMerkleTree::extract_from_device_min_drop(
                             dev,
                             dimensions.clone(),
                             self.cap_height,
                             trunc_cap,
+                            min_drop,
                             self.compress_domain,
                         );
                         *guard = V7HybridMerkleTree::Truncated(truncated);
@@ -2059,7 +2544,13 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                     V7HybridMerkleTree::Device(dev) => dev.open_siblings(index),
                     V7HybridMerkleTree::Truncated(truncated) => {
                         truncated.open_single_proof(index, self.cap_height, |height, rows| {
-                            v7_hash_resident_height_rows(resident, self.leaf_domain, height, rows)
+                            v7_hash_resident_height_rows(
+                                resident,
+                                self.leaf_domain,
+                                None,
+                                height,
+                                rows,
+                            )
                         })
                     }
                 };
@@ -2121,6 +2612,7 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                                 recompute,
                                 dimensions,
                                 self.leaf_domain,
+                                None,
                                 height,
                                 rows,
                             )
@@ -2228,7 +2720,13 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                     V7HybridMerkleTree::Device(dev) => dev.open_pruned_siblings(indices),
                     V7HybridMerkleTree::Truncated(truncated) => {
                         truncated.open_multi_proof(indices, self.cap_height, |height, rows| {
-                            v7_hash_resident_height_rows(resident, self.leaf_domain, height, rows)
+                            v7_hash_resident_height_rows(
+                                resident,
+                                self.leaf_domain,
+                                None,
+                                height,
+                                rows,
+                            )
                         })
                     }
                 };
@@ -2252,6 +2750,28 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                         },
                     );
                 }
+                // Compute truncated Merkle proof BEFORE reading opened recomputed
+                // rows so `source.recent_rows` is already populated with the
+                // superset of subtree leaf rows (zero duplicate barycentric pass!).
+                let proof = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
+                    V7HybridMerkleTree::Device(dev) => dev.open_pruned_siblings(indices),
+                    V7HybridMerkleTree::Truncated(truncated) => {
+                        truncated.open_multi_proof(indices, self.cap_height, |height, rows| {
+                            v7_hybrid_hash_height_rows(
+                                resident,
+                                resident_active,
+                                committed_matrices,
+                                spilled_matrices,
+                                recompute,
+                                dimensions,
+                                self.leaf_domain,
+                                None,
+                                height,
+                                rows,
+                            )
+                        })
+                    }
+                };
                 let max_height = dimensions.iter().map(|d| d.height).max().unwrap();
                 let active_ldes: Vec<&CudaLde> = resident
                     .iter()
@@ -2263,7 +2783,8 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                 } else {
                     mixed_lde_open_rows_at_height(active_ldes, max_height, indices).into_iter()
                 };
-                // Batch all query openings per recomputed matrix into ONE GPU pass.
+                // Batch all query openings per recomputed matrix into ONE GPU pass
+                // (100% cache hit in `recent_rows` when `tree` was truncated!).
                 let mut recomputed_queries: Vec<Option<Vec<Vec<Goldilocks>>>> =
                     (0..dimensions.len()).map(|_| None).collect();
                 for (i, slot) in recomputed_queries.iter_mut().enumerate() {
@@ -2306,24 +2827,6 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                             .collect()
                     })
                     .collect();
-                let proof = match &*tree.read().unwrap_or_else(|e| e.into_inner()) {
-                    V7HybridMerkleTree::Device(dev) => dev.open_pruned_siblings(indices),
-                    V7HybridMerkleTree::Truncated(truncated) => {
-                        truncated.open_multi_proof(indices, self.cap_height, |height, rows| {
-                            v7_hybrid_hash_height_rows(
-                                resident,
-                                resident_active,
-                                committed_matrices,
-                                spilled_matrices,
-                                recompute,
-                                dimensions,
-                                self.leaf_domain,
-                                height,
-                                rows,
-                            )
-                        })
-                    }
-                };
                 (opened, proof)
             }
         }

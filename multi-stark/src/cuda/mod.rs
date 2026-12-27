@@ -234,6 +234,31 @@ impl CudaDft {
                 .is_some()
     }
 
+    /// Reports whether `RecomputeLde` block regeneration (`1x` sppark NTTs of
+    /// height `height`) supports this shape (allows `ld = 22..24` even when
+    /// `height << added_bits` reaches `2^27..2^28`).
+    #[must_use]
+    pub(crate) fn supports_cuda_recompute_lde(
+        height: usize,
+        width: usize,
+        added_bits: usize,
+    ) -> bool {
+        if width == 0 || !height.is_power_of_two() || height < 2 {
+            return false;
+        }
+        let Ok(added_bits_u32) = u32::try_from(added_bits) else {
+            return false;
+        };
+        let Some(extended_height) = height.checked_shl(added_bits_u32) else {
+            return false;
+        };
+        (height.trailing_zeros() as usize) <= sppark::max_log_domain()
+            && extended_height
+                .checked_mul(width)
+                .and_then(|n| n.checked_mul(size_of::<Goldilocks>()))
+                .is_some()
+    }
+
     /// Computes a coset LDE whose bit-reversed storage remains on the GPU.
     #[must_use]
     /// `trace` held on the device, for regenerating LDE row blocks from it
@@ -929,6 +954,56 @@ impl CudaDft {
             lde_height,
             columns.len(),
         )
+    }
+
+    /// Computes `1x` shifted polynomial coefficients (`c[r] = IDFT(trace)[r] * shift^r`)
+    /// from a device-resident `1x` trace handle, returning a new trace-only `CudaLde`
+    /// so coset blocks `0..B` can be generated via forward NTTs alone (eliminating
+    /// redundant IDFTs across coset blocks!).
+    #[must_use]
+    pub(crate) fn trace_to_shifted_coeffs(&self, trace: &CudaLde, shift: Goldilocks) -> CudaLde {
+        let height = trace.height;
+        let width = trace.width;
+        Self::validate_dimensions(height, width);
+        let plan = self.lde_plan(height, width, 0, shift);
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `trace` holds a live device 1x trace of its dimensions; on
+        // success ownership of the new trace-only handle transfers to `CudaLde`.
+        let status = unsafe {
+            multi_stark_cuda_trace_to_shifted_coeffs(
+                self.device_id,
+                &mut handle,
+                trace.raw_handle(),
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "trace to shifted coefficients");
+        CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null shifted-coeffs handle"),
+            height,
+            width,
+        )
+    }
+
+    /// In-place variant of [`Self::trace_to_shifted_coeffs`]: converts `trace`'s
+    /// `1x` device buffer into shifted polynomial coefficients with ZERO extra
+    /// matrix allocation (ideal for Round-1 `header_only` where 1× evaluations
+    /// are not needed after Merkle commitment!).
+    pub(crate) fn trace_to_shifted_coeffs_in_place(&self, trace: &CudaLde, shift: Goldilocks) {
+        let height = trace.height;
+        let width = trace.width;
+        Self::validate_dimensions(height, width);
+        let plan = self.lde_plan(height, width, 0, shift);
+        // SAFETY: `trace` holds a live mutable device 1x trace buffer.
+        let status = unsafe {
+            multi_stark_cuda_trace_to_shifted_coeffs_in_place(
+                self.device_id,
+                trace.raw_handle().cast_mut(),
+                plan.raw(),
+            )
+        };
+        check_cuda(status, "in-place trace to shifted coefficients");
     }
 
     /// Computes a bit-reversed coset LDE and spills it directly into `pack`:
@@ -5087,6 +5162,27 @@ pub(crate) fn quotient_eval_regenerated(
     let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
     let quotient_plan = dft.forward_plan(quotient_size, ext_degree);
+    // Cache 1x IDFT (`ShiftedCoeffsHold`) across all `next_step` coset blocks
+    // when headroom permits so regenerated sources run 1 IDFT instead of 4-8!
+    let mut coeff_holds: Vec<recompute::ShiftedCoeffsHold> = Vec::new();
+    if next_step > 1 {
+        let block_reserve = quotient_regenerated_block_bytes(&[main, stage2])
+            .saturating_add(
+                quotient_size
+                    .saturating_mul(ext_degree)
+                    .saturating_mul(size_of::<Goldilocks>()),
+            )
+            .saturating_add(quotient_plan.scratch_bytes())
+            .saturating_add(minimum_free_bytes());
+        for src in [preprocessed, Some(main), Some(stage2)].into_iter().flatten() {
+            if let QuotientBlockSource::Regenerated(r) = src {
+                let (free, _) = device_memory_info(dft.device_id);
+                if let Some(hold) = r.hold_shifted_coeffs(free.saturating_sub(block_reserve)) {
+                    coeff_holds.push(hold);
+                }
+            }
+        }
+    }
     let mut state = QuotientDeviceLoaderState {
         sources: [preprocessed, Some(main), Some(stage2)],
         blocks: [None, None, None],
@@ -5309,6 +5405,32 @@ pub(crate) fn quotient_eval_regenerated_zk(
     let plan = encode_quotient_plan(graph, group_size, ext_degree);
     let constraint_count = alpha.len() / ext_degree;
     let quotient_plan = forward_transform.then(|| dft.forward_plan(quotient_size, ext_degree));
+    // Cache 1x IDFT (`ShiftedCoeffsHold`) across all ZK coset blocks when headroom permits.
+    let mut coeff_holds: Vec<recompute::ShiftedCoeffsHold> = Vec::new();
+    if quotient_size / block_rows > 1 {
+        let active_sources: Vec<QuotientBlockSource<'_>> =
+            sources.into_iter().flatten().collect();
+        let block_reserve = quotient_regenerated_block_bytes_for(&active_sources, block_rows)
+            .saturating_add(
+                quotient_size
+                    .saturating_mul(ext_degree)
+                    .saturating_mul(size_of::<Goldilocks>()),
+            )
+            .saturating_add(
+                quotient_plan
+                    .as_ref()
+                    .map_or(0, |plan| plan.scratch_bytes()),
+            )
+            .saturating_add(minimum_free_bytes());
+        for src in active_sources {
+            if let QuotientBlockSource::Regenerated(r) = src {
+                let (free, _) = device_memory_info(dft.device_id);
+                if let Some(hold) = r.hold_shifted_coeffs(free.saturating_sub(block_reserve)) {
+                    coeff_holds.push(hold);
+                }
+            }
+        }
+    }
     let mut state = QuotientDeviceLoaderZkState {
         sources,
         added_bits,
@@ -7375,6 +7497,65 @@ pub(crate) fn barycentric_device_sums(
         .collect()
 }
 
+/// Direct Vandermonde evaluation `out[q][c] = sum_r coeffs[r, c] * u_points[q]^r`
+/// on a host-resident 1× shifted-coefficient matrix (ZERO modular inversions!).
+pub(crate) fn vandermonde_sums(
+    device_id: i32,
+    coeffs: &RowMajorMatrix<Goldilocks>,
+    u_points: &[Goldilocks],
+) -> Vec<Vec<Goldilocks>> {
+    let height = coeffs.height();
+    let width = coeffs.width();
+    if u_points.is_empty() {
+        return Vec::new();
+    }
+    let raw_points: Vec<u64> = u_points.iter().map(|x| x.as_canonical_u64()).collect();
+    let mut out = vec![0u64; u_points.len() * width];
+    let status = unsafe {
+        multi_stark_cuda_vandermonde_sums(
+            device_id,
+            coeffs.values.as_ptr().cast(),
+            height,
+            width,
+            raw_points.as_ptr(),
+            raw_points.len(),
+            out.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "vandermonde LDE rows");
+    out.chunks_exact(width)
+        .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
+        .collect()
+}
+
+/// Direct Vandermonde evaluation on a device-resident 1× shifted-coefficient
+/// handle (`CudaLde` with `trace_values != null`) with zero PCIe upload.
+pub(crate) fn vandermonde_device_sums(
+    device_id: i32,
+    trace: &CudaLde,
+    u_points: &[Goldilocks],
+) -> Vec<Vec<Goldilocks>> {
+    let width = trace.width();
+    if u_points.is_empty() {
+        return Vec::new();
+    }
+    let raw_points: Vec<u64> = u_points.iter().map(|x| x.as_canonical_u64()).collect();
+    let mut out = vec![0u64; u_points.len() * width];
+    let status = unsafe {
+        multi_stark_cuda_vandermonde_device_sums(
+            device_id,
+            trace.raw_handle(),
+            raw_points.as_ptr(),
+            raw_points.len(),
+            out.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "vandermonde LDE rows from device trace");
+    out.chunks_exact(width)
+        .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
+        .collect()
+}
+
 /// One term of [`fri_combine_traces`]: a matrix's contribution
 /// `offset · (Σ_c w_c T_c − y)` to the combined column of `slot`, with
 /// `offset` and `y` extension elements in base coordinates.
@@ -7503,6 +7684,79 @@ pub(crate) fn fri_combine_device_traces(
         .map(|slot| {
             RowMajorMatrix::new(
                 slot.iter().map(|&word| Goldilocks::new(word)).collect(),
+                ext_degree,
+            )
+        })
+        .collect()
+}
+
+/// Device-resident variant of [`fri_combine_device_traces`]: returns one
+/// trace-only `CudaLde` (`height × ext_degree`) per slot on GPU with ZERO
+/// D2H/H2D roundtrip, ready for immediate `RecomputeLde::from_device_trace` or
+/// `coset_lde_from_trace` during FRI opening reduction.
+pub(crate) fn fri_combine_device_traces_resident(
+    device_id: i32,
+    ext_degree: usize,
+    ext_w: Goldilocks,
+    traces: &[(&CudaLde, Vec<CombineTerm<'_>>)],
+    weights: &[Goldilocks],
+    slot_count: usize,
+    row0_sub: Option<&[u64]>,
+) -> Vec<CudaLde> {
+    assert!(!traces.is_empty() && slot_count > 0);
+    assert_eq!(weights.len() % ext_degree, 0);
+    if let Some(sub) = row0_sub {
+        assert_eq!(sub.len(), slot_count * ext_degree);
+    }
+    let height = traces[0].0.height();
+    assert!(traces.iter().all(|(trace, _)| trace.height() == height));
+    let handles: Vec<*const c_void> = traces
+        .iter()
+        .map(|(trace, _)| trace.raw_handle())
+        .collect();
+    let term_counts: Vec<usize> = traces.iter().map(|(_, terms)| terms.len()).collect();
+    let terms = traces.iter().flat_map(|(_, terms)| terms);
+    let slots: Vec<usize> = terms.clone().map(|term| term.slot).collect();
+    let mut offsets: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
+    let mut ys: Vec<u64> = Vec::with_capacity(slots.len() * ext_degree);
+    for term in terms {
+        assert_eq!(term.offset.len(), ext_degree);
+        assert_eq!(term.y.len(), ext_degree);
+        offsets.extend(term.offset.iter().map(PrimeField64::as_canonical_u64));
+        ys.extend(term.y.iter().map(PrimeField64::as_canonical_u64));
+    }
+    let mut out_handles = vec![core::ptr::null_mut(); slot_count];
+    let row0_sub_ptr = row0_sub.map_or(core::ptr::null(), <[u64]>::as_ptr);
+    let status = unsafe {
+        multi_stark_cuda_fri_combine_device_traces_resident(
+            device_id,
+            ext_degree,
+            raw_u64(ext_w),
+            height,
+            traces.len(),
+            handles.as_ptr(),
+            weights.as_ptr().cast(),
+            weights.len() / ext_degree,
+            term_counts.as_ptr(),
+            slots.as_ptr(),
+            offsets.as_ptr(),
+            ys.as_ptr(),
+            row0_sub_ptr,
+            slot_count,
+            out_handles.as_mut_ptr(),
+        )
+    };
+    check_cuda(
+        status,
+        "combine device traces (resident) for the FRI reduction",
+    );
+    out_handles
+        .into_iter()
+        .map(|raw| {
+            CudaLde::from_raw(
+                device_id,
+                NonNull::new(raw).expect("CUDA returned a null combined trace handle"),
+                height,
                 ext_degree,
             )
         })
@@ -10244,6 +10498,24 @@ unsafe extern "C" {
         out: *mut u64,
     ) -> i32;
 
+    fn multi_stark_cuda_fri_combine_device_traces_resident(
+        device_id: i32,
+        ext_degree: usize,
+        ext_w: u64,
+        height: usize,
+        matrix_count: usize,
+        trace_handles: *const *const c_void,
+        weights: *const u64,
+        weight_count: usize,
+        term_counts: *const usize,
+        term_slots: *const usize,
+        term_offsets: *const u64,
+        term_ys: *const u64,
+        row0_sub: *const u64,
+        slot_count: usize,
+        out_handles: *mut *mut c_void,
+    ) -> i32;
+
     fn multi_stark_cuda_barycentric_sums(
         device_id: i32,
         trace: *const u64,
@@ -10262,6 +10534,37 @@ unsafe extern "C" {
         query_count: usize,
         omega: u64,
         out: *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_vandermonde_sums(
+        device_id: i32,
+        coeffs: *const u64,
+        height: usize,
+        width: usize,
+        u_points: *const u64,
+        query_count: usize,
+        out: *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_vandermonde_device_sums(
+        device_id: i32,
+        trace_handle: *const c_void,
+        u_points: *const u64,
+        query_count: usize,
+        out: *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_trace_to_shifted_coeffs(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        trace_handle: *const c_void,
+        plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_trace_to_shifted_coeffs_in_place(
+        device_id: i32,
+        trace_handle: *mut c_void,
+        plan: *const RawPlan,
     ) -> i32;
 
     fn multi_stark_cuda_trace_upload(

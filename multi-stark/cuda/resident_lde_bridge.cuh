@@ -37,4 +37,10 @@ int multi_stark_cuda_lde_wrap_device_buffer_with_trace(
     int device_id, void** handle_out, uint64_t* values, size_t height,
     size_t width, uint64_t* trace_values, size_t trace_height);
 
+// Wraps a stream-allocated 1x device buffer into a trace-only `ResidentLde`
+// handle owned by `kernels.cu` (`values == nullptr, trace_values = dev_ptr`).
+int multi_stark_cuda_trace_from_device_1x(int device_id, void** handle,
+                                          uint64_t* dev_ptr, size_t height,
+                                          size_t width);
+
 } // extern "C"

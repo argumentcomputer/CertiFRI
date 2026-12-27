@@ -5904,6 +5904,11 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     ptx.line("}");
 
     entry->ptx_source = std::move(ptx.s);
+    uint64_t ph0 = mix64(0x70747837ULL ^ entry->ptx_source.size());
+    uint64_t ph1 = mix64(0x637562696eULL ^ static_cast<uint64_t>(D));
+    hash_bytes(ph0, ph1, entry->ptx_source.data(), entry->ptx_source.size());
+    entry->ptx_hash0 = ph0;
+    entry->ptx_hash1 = ph1;
     entry->node_count = node_count;
     entry->comp_count = comp_count;
     entry->chunk_count = chunked ? active_chunk_ids.size() : size_t(1);
@@ -6312,6 +6317,48 @@ __global__ void canonicalize_goldilocks(uint64_t* values, size_t count) {
          index += static_cast<size_t>(gridDim.x) * blockDim.x) {
         values[index] = canonicalize(values[index]);
     }
+}
+
+__global__ void init_relative_shift_powers_kernel(
+    uint64_t* __restrict__ powers, size_t height, uint64_t relative_shift) {
+    constexpr size_t SEG = 32;
+    const size_t segs = (height + SEG - 1) / SEG;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t seg = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         seg < segs; seg += stride) {
+        const size_t first = seg * SEG;
+        const size_t end = first + SEG < height ? first + SEG : height;
+        uint64_t p = goldilocks_pow(relative_shift, static_cast<uint64_t>(first));
+        for (size_t r = first; r < end; ++r) {
+            powers[r] = p;
+            p = goldilocks_mul(p, relative_shift);
+        }
+    }
+}
+
+static cudaError_t build_relative_shift_powers(
+    size_t height, uint64_t relative_shift, uint64_t** powers_out) {
+    *powers_out = nullptr;
+    const uint64_t shift = canonicalize_host(relative_shift);
+    if (shift == 1ULL || height == 0) {
+        return cudaSuccess;
+    }
+    uint64_t* d_powers = nullptr;
+    cudaError_t status =
+        cudaMalloc(reinterpret_cast<void**>(&d_powers), height * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        const size_t segs = (height + 31U) >> 5;
+        init_relative_shift_powers_kernel<<<blocks_for(segs), THREADS, 0,
+                                            cudaStreamPerThread>>>(
+            d_powers, height, shift);
+        status = cudaGetLastError();
+    }
+    if (status != cudaSuccess) {
+        if (d_powers != nullptr) (void)cudaFree(d_powers);
+        return status;
+    }
+    *powers_out = d_powers;
+    return cudaSuccess;
 }
 
 __global__ void scale_rows_by_relative_shift(uint64_t* values, size_t height,
@@ -7825,13 +7872,8 @@ extern "C" int multi_stark_cuda_shifted_coeffs_to_lde_shifted(
     const size_t coeff_elements = coeff_height * width;
     const size_t lde_elements = lde_height * width;
     const size_t coeff_bytes = coeff_elements * sizeof(uint64_t);
-    const size_t tail_bytes = (lde_elements - coeff_elements) * sizeof(uint64_t);
     status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
                         lde_elements * sizeof(uint64_t));
-    if (status == cudaSuccess && tail_bytes != 0) {
-        status = cudaMemsetAsync(lde->values + coeff_elements, 0, tail_bytes,
-                                 cudaStreamPerThread);
-    }
     if (status == cudaSuccess) {
         if (coeff_bytes >= (size_t(8) << 20)) {
             status = staged_upload(lde->values, shifted_coeffs, coeff_bytes);
@@ -7840,21 +7882,22 @@ extern "C" int multi_stark_cuda_shifted_coeffs_to_lde_shifted(
                                      cudaMemcpyHostToDevice, cudaStreamPerThread);
         }
     }
+    uint64_t* d_powers = nullptr;
     if (status == cudaSuccess) {
-        const uint64_t shift = canonicalize_host(relative_shift);
-        if (shift == 1ULL) {
-            canonicalize_goldilocks<<<blocks_for(coeff_elements), THREADS, 0,
-                                      cudaStreamPerThread>>>(
-                lde->values, coeff_elements);
-        } else {
-            scale_rows_by_relative_shift<<<blocks_for(coeff_elements), THREADS, 0,
-                                           cudaStreamPerThread>>>(
-                lde->values, coeff_height, width, shift);
-        }
-        status = cudaGetLastError();
+        status = build_relative_shift_powers(coeff_height, relative_shift, &d_powers);
     }
     if (status == cudaSuccess) {
-        status = forward_in_place(device_id, lde->values, lde_height, width, lde_plan);
+        if (!plan_matches(lde_plan, lde_height, width, lde_height) || lde_plan->shift_powers) {
+            status = cudaErrorInvalidValue;
+        } else {
+            status = static_cast<cudaError_t>(multi_stark_sppark_shifted_forward(
+                device_id, lde->values, coeff_height, width, 0, lde->values,
+                lde_plan, d_powers));
+        }
+    }
+    if (d_powers != nullptr) {
+        const cudaError_t freed = cudaFree(d_powers);
+        if (status == cudaSuccess) status = freed;
     }
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
@@ -13316,10 +13359,10 @@ void retain_default_pool(int device_id) {
         size_t free_b = 0, total_b = 0;
         uint64_t threshold = UINT64_MAX;
         if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && total_b > 0) {
-            // Retain up to 75% of VRAM in the fast async pool (`~72 GiB` on
-            // 96 GiB Blackwell); release transient spike pages above that cap
-            // on stream sync so peak VRAM stays strictly under 88 GiB.
-            threshold = (static_cast<uint64_t>(total_b) / 4U) * 3U;
+            // Retain up to 90% of VRAM in the fast async pool (`~86 GiB` on
+            // 96 GiB Blackwell) so large `r1` / `r2` / `ld=22..24` shards reuse
+            // pool pages without OS VM teardown/re-map stalls.
+            threshold = (static_cast<uint64_t>(total_b) / 10U) * 9U;
         }
         cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &threshold);
     }
@@ -13660,12 +13703,34 @@ extern "C" int multi_stark_cuda_release_memory() {
 // and guarantees x^n != 1 for every point.
 namespace {
 
-constexpr unsigned int BARYCENTRIC_SEGMENT = 16;
+constexpr unsigned int BARYCENTRIC_SEGMENT = 32;
 constexpr unsigned int BARYCENTRIC_QUERY_GROUP = 8;
+
+// Optimal 73-mul addition chain for Goldilocks inversion `x^(p - 2)` where
+// `p - 2 = 2^64 - 2^32 - 1 = 0xfffffffe_ffffffff` (nearly 2x fewer muls than
+// generic square-and-multiply, with zero loop branches).
+__device__ __forceinline__ uint64_t goldilocks_inv_fast(uint64_t x) {
+    auto sq_n = [](uint64_t v, int n) {
+#pragma unroll
+        for (int i = 0; i < n; ++i) v = goldilocks_mul(v, v);
+        return v;
+    };
+    const uint64_t t2 = goldilocks_mul(goldilocks_mul(x, x), x);
+    const uint64_t t3 = goldilocks_mul(goldilocks_mul(t2, t2), x);
+    const uint64_t t6 = goldilocks_mul(sq_n(t3, 3), t3);
+    const uint64_t t12 = goldilocks_mul(sq_n(t6, 6), t6);
+    const uint64_t t24 = goldilocks_mul(sq_n(t12, 12), t12);
+    const uint64_t t30 = goldilocks_mul(sq_n(t24, 6), t6);
+    const uint64_t t31 = goldilocks_mul(goldilocks_mul(t30, t30), x);
+    const uint64_t top = goldilocks_mul(t31, t31);
+    const uint64_t t32 = goldilocks_mul(top, x);
+    return goldilocks_mul(sq_n(top, 32), t32);
+}
 
 // weights[q * rows + j] = omega^(row_start + j) / (points[q] - omega^(row_start + j)),
 // inverted in segments of BARYCENTRIC_SEGMENT denominators with one
-// exponentiation each.
+// addition-chain inversion each (reconstructing `power = x - denom` to avoid
+// a 3rd stack array).
 __global__ void barycentric_weights_kernel(const uint64_t* points, size_t query_count,
                                            size_t row_start, size_t rows, uint64_t omega,
                                            uint64_t* weights) {
@@ -13679,23 +13744,23 @@ __global__ void barycentric_weights_kernel(const uint64_t* points, size_t query_
             rows - first < BARYCENTRIC_SEGMENT ? rows - first : BARYCENTRIC_SEGMENT);
         const uint64_t x = points[query];
         uint64_t power = goldilocks_pow(omega, row_start + first);
-        uint64_t powers[BARYCENTRIC_SEGMENT];
         uint64_t denominators[BARYCENTRIC_SEGMENT];
         uint64_t prefixes[BARYCENTRIC_SEGMENT];
         uint64_t product = 1;
         for (unsigned int k = 0; k < len; ++k) {
-            powers[k] = power;
-            denominators[k] = goldilocks_sub(x, power);
+            const uint64_t denom = goldilocks_sub(x, power);
+            denominators[k] = denom;
             prefixes[k] = product;
-            product = goldilocks_mul(product, denominators[k]);
+            product = goldilocks_mul(product, denom);
             power = goldilocks_mul(power, omega);
         }
-        uint64_t inverse = goldilocks_pow(product, GOLDILOCKS_P - 2);
+        uint64_t inverse = goldilocks_inv_fast(product);
         uint64_t* out = weights + query * rows + first;
         for (unsigned int k = len; k-- > 0;) {
+            const uint64_t denom = denominators[k];
             const uint64_t single = goldilocks_mul(inverse, prefixes[k]);
-            inverse = goldilocks_mul(inverse, denominators[k]);
-            out[k] = goldilocks_mul(powers[k], single);
+            inverse = goldilocks_mul(inverse, denom);
+            out[k] = goldilocks_mul(goldilocks_sub(x, denom), single);
         }
     }
 }
@@ -13832,11 +13897,25 @@ extern "C" int multi_stark_cuda_barycentric_sums(int device_id, const uint64_t* 
                               chunk_rows * query_count * sizeof(uint64_t) > CHUNK_BYTES)) {
         chunk_rows >>= 1;
     }
+    const bool use_tiled = (width >= 16 && query_count >= 16);
+    const size_t col_tiles = (width + 31) / 32;
+    const size_t q_tiles = (query_count + 63) / 64;
     const size_t groups = (query_count + BARYCENTRIC_QUERY_GROUP - 1) / BARYCENTRIC_QUERY_GROUP;
-    size_t lanes = (size_t(1) << 17) / (width * groups);
-    if (lanes == 0) lanes = 1;
-    if (lanes > chunk_rows) lanes = chunk_rows;
     const size_t count = query_count * width;
+    size_t lanes = 1;
+    if (use_tiled) {
+        const size_t row_tiles = (chunk_rows + 31) / 32;
+        const size_t max_mem_lanes =
+            std::max<size_t>(1, (size_t(64) << 20) / (count * sizeof(uint64_t)));
+        lanes = std::max<size_t>(1, size_t(2048) / (col_tiles * q_tiles));
+        if (lanes > row_tiles) lanes = row_tiles;
+        if (lanes > max_mem_lanes) lanes = max_mem_lanes;
+        if (lanes > 65535) lanes = 65535;
+    } else {
+        lanes = (size_t(1) << 17) / (width * groups);
+        if (lanes == 0) lanes = 1;
+        if (lanes > chunk_rows) lanes = chunk_rows;
+    }
 
     cudaStream_t copy_stream = nullptr;
     cudaEvent_t copied[2] = {nullptr, nullptr};
@@ -13896,10 +13975,20 @@ extern "C" int multi_stark_cuda_barycentric_sums(int device_id, const uint64_t* 
                                                                omega, d_weights);
         if (status == cudaSuccess) status = cudaGetLastError();
         if (status == cudaSuccess) status = cudaStreamWaitEvent(stream, copied[slot], 0);
-        if (status == cudaSuccess)
-            barycentric_accumulate_kernel<<<blocks_for(lanes * width * groups), THREADS, 0,
-                                            stream>>>(d_trace[slot], chunk_rows, width, d_weights,
-                                                      query_count, lanes, d_partial);
+        if (status == cudaSuccess) {
+            if (use_tiled) {
+                dim3 grid(static_cast<unsigned int>(col_tiles),
+                          static_cast<unsigned int>(q_tiles),
+                          static_cast<unsigned int>(lanes));
+                dim3 block(32, 8);
+                barycentric_accumulate_tiled_kernel<<<grid, block, 0, stream>>>(
+                    d_trace[slot], chunk_rows, width, d_weights, query_count, lanes, d_partial);
+            } else {
+                barycentric_accumulate_kernel<<<blocks_for(lanes * width * groups), THREADS, 0,
+                                                stream>>>(d_trace[slot], chunk_rows, width, d_weights,
+                                                          query_count, lanes, d_partial);
+            }
+        }
         if (status == cudaSuccess) status = cudaGetLastError();
         if (status == cudaSuccess) status = cudaEventRecord(consumed[slot], stream);
         if (status == cudaSuccess)
@@ -13942,12 +14031,316 @@ extern "C" int multi_stark_cuda_barycentric_device_sums(
     }
     const size_t height = source->trace_height;
     const size_t width = source->width;
+    if (!product_fits(query_count, width) ||
+        !product_fits(query_count * width, sizeof(uint64_t)) ||
+        !product_fits(query_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
     cudaError_t status = cudaSetDevice(device_id);
     if (status != cudaSuccess) return static_cast<int>(status);
     constexpr size_t CHUNK_BYTES = size_t(256) << 20;
     size_t chunk_rows = height;
-    while (chunk_rows > 1 && chunk_rows * query_count * sizeof(uint64_t) > CHUNK_BYTES) {
+    while (chunk_rows > 1 && (!product_fits(chunk_rows, query_count) ||
+                              !product_fits(chunk_rows * query_count, sizeof(uint64_t)) ||
+                              chunk_rows * query_count * sizeof(uint64_t) > CHUNK_BYTES)) {
         chunk_rows >>= 1;
+    }
+    if (!product_fits(chunk_rows, query_count) ||
+        !product_fits(chunk_rows * query_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const bool use_tiled = (width >= 16 && query_count >= 16);
+    const size_t col_tiles = (width + 31) / 32;
+    const size_t q_tiles = (query_count + 63) / 64;
+    const size_t groups = (query_count + BARYCENTRIC_QUERY_GROUP - 1) / BARYCENTRIC_QUERY_GROUP;
+    const size_t count = query_count * width;
+    size_t lanes = 1;
+    if (use_tiled) {
+        const size_t row_tiles = (chunk_rows + 31) / 32;
+        const size_t max_mem_lanes =
+            std::max<size_t>(1, (size_t(64) << 20) / (count * sizeof(uint64_t)));
+        lanes = std::max<size_t>(1, size_t(2048) / (col_tiles * q_tiles));
+        if (lanes > row_tiles) lanes = row_tiles;
+        if (lanes > max_mem_lanes) lanes = max_mem_lanes;
+        if (lanes > 65535) lanes = 65535;
+    } else {
+        lanes = (size_t(1) << 17) / (width * groups);
+        if (lanes == 0) lanes = 1;
+        if (lanes > chunk_rows) lanes = chunk_rows;
+    }
+    if (!product_fits(lanes, count) || !product_fits(lanes * count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    uint64_t* d_points = nullptr;
+    uint64_t* d_weights = nullptr;
+    uint64_t* d_partial = nullptr;
+    uint64_t* d_result = nullptr;
+    const cudaStream_t stream = cudaStreamPerThread;
+    status = cudaMallocAsync(reinterpret_cast<void**>(&d_points), query_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_weights),
+                                 chunk_rows * query_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_partial),
+                                 lanes * count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_result),
+                                 count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_points, points, query_count * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, stream);
+    if (status == cudaSuccess)
+        status = cudaMemsetAsync(d_result, 0, count * sizeof(uint64_t), stream);
+
+    const size_t chunks = height / chunk_rows;
+    for (size_t chunk = 0; status == cudaSuccess && chunk < chunks; ++chunk) {
+        barycentric_weights_kernel<<<blocks_for(query_count * ((chunk_rows + BARYCENTRIC_SEGMENT - 1) /
+                                                               BARYCENTRIC_SEGMENT)),
+                                     THREADS, 0, stream>>>(d_points, query_count,
+                                                           chunk * chunk_rows, chunk_rows,
+                                                           omega, d_weights);
+        status = cudaGetLastError();
+        if (status == cudaSuccess) {
+            if (use_tiled) {
+                dim3 grid(static_cast<unsigned int>(col_tiles),
+                          static_cast<unsigned int>(q_tiles),
+                          static_cast<unsigned int>(lanes));
+                dim3 block(32, 8);
+                barycentric_accumulate_tiled_kernel<<<grid, block, 0, stream>>>(
+                    source->trace_values + chunk * chunk_rows * width,
+                    chunk_rows, width, d_weights, query_count, lanes, d_partial);
+            } else {
+                barycentric_accumulate_kernel<<<blocks_for(lanes * width * groups), THREADS, 0,
+                                                stream>>>(
+                    source->trace_values + chunk * chunk_rows * width,
+                    chunk_rows, width, d_weights, query_count, lanes, d_partial);
+            }
+        }
+        if (status == cudaSuccess) status = cudaGetLastError();
+        if (status == cudaSuccess)
+            barycentric_reduce_kernel<<<blocks_for(count), THREADS, 0, stream>>>(
+                d_partial, lanes, count, d_result);
+        if (status == cudaSuccess) status = cudaGetLastError();
+    }
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(out, d_result, count * sizeof(uint64_t), cudaMemcpyDeviceToHost,
+                                 stream);
+    if (d_points) (void)cudaFreeAsync(d_points, stream);
+    if (d_weights) (void)cudaFreeAsync(d_weights, stream);
+    if (d_partial) (void)cudaFreeAsync(d_partial, stream);
+    if (d_result) (void)cudaFreeAsync(d_result, stream);
+    const cudaError_t sync = cudaStreamSynchronize(stream);
+    if (status == cudaSuccess) status = sync;
+    return static_cast<int>(status);
+}
+
+namespace {
+
+// weights[q * rows + j] = points[q]^(row_start + j), for direct Vandermonde
+// evaluation of shifted polynomial coefficients `sum_r c[r] * u_q^r` without
+// any modular inversions or NTTs.
+__global__ void vandermonde_weights_kernel(const uint64_t* points, size_t query_count,
+                                           size_t row_start, size_t rows,
+                                           uint64_t* weights) {
+    const size_t segments = (rows + BARYCENTRIC_SEGMENT - 1) / BARYCENTRIC_SEGMENT;
+    const size_t total = segments * query_count;
+    for (size_t item = blockIdx.x * size_t(blockDim.x) + threadIdx.x; item < total;
+         item += size_t(gridDim.x) * blockDim.x) {
+        const size_t query = item / segments;
+        const size_t first = (item % segments) * BARYCENTRIC_SEGMENT;
+        const unsigned int len = static_cast<unsigned int>(
+            rows - first < BARYCENTRIC_SEGMENT ? rows - first : BARYCENTRIC_SEGMENT);
+        const uint64_t u = points[query];
+        uint64_t p = goldilocks_pow(u, row_start + first);
+        uint64_t* out = weights + query * rows + first;
+        for (unsigned int k = 0; k < len; ++k) {
+            out[k] = p;
+            p = goldilocks_mul(p, u);
+        }
+    }
+}
+
+}  // namespace
+
+// Direct Vandermonde evaluation `out[q * width + c] = sum_r coeffs[r * width + c] * u[q]^r`
+// on a host-resident 1x shifted-coefficient matrix.
+extern "C" int multi_stark_cuda_vandermonde_sums(
+    int device_id, const uint64_t* coeffs, size_t height, size_t width,
+    const uint64_t* u_points, size_t query_count, uint64_t* out) {
+    if (coeffs == nullptr || u_points == nullptr || out == nullptr || width == 0 ||
+        query_count == 0 || !is_power_of_two(height) ||
+        !product_fits(query_count, width) ||
+        !product_fits(query_count * width, sizeof(uint64_t)) ||
+        !product_fits(query_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    constexpr size_t CHUNK_BYTES = size_t(256) << 20;
+    size_t chunk_rows = height;
+    while (chunk_rows > 1 && (!product_fits(chunk_rows, width) ||
+                              !product_fits(chunk_rows * width, sizeof(uint64_t)) ||
+                              chunk_rows * width * sizeof(uint64_t) > CHUNK_BYTES ||
+                              !product_fits(chunk_rows, query_count) ||
+                              !product_fits(chunk_rows * query_count, sizeof(uint64_t)) ||
+                              chunk_rows * query_count * sizeof(uint64_t) > CHUNK_BYTES)) {
+        chunk_rows >>= 1;
+    }
+    if (!product_fits(chunk_rows, width) || !product_fits(chunk_rows * width, sizeof(uint64_t)) ||
+        !product_fits(chunk_rows, query_count) ||
+        !product_fits(chunk_rows * query_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const bool use_tiled = (width >= 16 && query_count >= 16);
+    const size_t col_tiles = (width + 31) / 32;
+    const size_t q_tiles = (query_count + 63) / 64;
+    const size_t groups = (query_count + BARYCENTRIC_QUERY_GROUP - 1) / BARYCENTRIC_QUERY_GROUP;
+    const size_t count = query_count * width;
+    size_t lanes = 1;
+    if (use_tiled) {
+        const size_t row_tiles = (chunk_rows + 31) / 32;
+        const size_t max_mem_lanes =
+            std::max<size_t>(1, (size_t(64) << 20) / (count * sizeof(uint64_t)));
+        lanes = std::max<size_t>(1, size_t(2048) / (col_tiles * q_tiles));
+        if (lanes > row_tiles) lanes = row_tiles;
+        if (lanes > max_mem_lanes) lanes = max_mem_lanes;
+        if (lanes > 65535) lanes = 65535;
+    } else {
+        lanes = (size_t(1) << 17) / (width * groups);
+        if (lanes == 0) lanes = 1;
+        if (lanes > chunk_rows) lanes = chunk_rows;
+    }
+
+    cudaStream_t copy_stream = nullptr;
+    cudaEvent_t copied[2] = {nullptr, nullptr};
+    cudaEvent_t consumed[2] = {nullptr, nullptr};
+    uint64_t* d_trace[2] = {nullptr, nullptr};
+    uint64_t* d_points = nullptr;
+    uint64_t* d_weights = nullptr;
+    uint64_t* d_partial = nullptr;
+    uint64_t* d_result = nullptr;
+    const cudaStream_t stream = cudaStreamPerThread;
+    status = cudaStreamCreateWithFlags(&copy_stream, cudaStreamNonBlocking);
+    for (int i = 0; i < 2 && status == cudaSuccess; ++i) {
+        status = cudaEventCreateWithFlags(&copied[i], cudaEventDisableTiming);
+        if (status == cudaSuccess)
+            status = cudaEventCreateWithFlags(&consumed[i], cudaEventDisableTiming);
+        if (status == cudaSuccess)
+            status = cudaMalloc(reinterpret_cast<void**>(&d_trace[i]),
+                                chunk_rows * width * sizeof(uint64_t));
+    }
+    if (status == cudaSuccess)
+        status = cudaMalloc(reinterpret_cast<void**>(&d_points), query_count * sizeof(uint64_t));
+    if (status == cudaSuccess)
+        status = cudaMalloc(reinterpret_cast<void**>(&d_weights),
+                            chunk_rows * query_count * sizeof(uint64_t));
+    if (status == cudaSuccess)
+        status = cudaMalloc(reinterpret_cast<void**>(&d_partial), lanes * count * sizeof(uint64_t));
+    if (status == cudaSuccess)
+        status = cudaMalloc(reinterpret_cast<void**>(&d_result), count * sizeof(uint64_t));
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_points, u_points, query_count * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, stream);
+    if (status == cudaSuccess)
+        status = cudaMemsetAsync(d_result, 0, count * sizeof(uint64_t), stream);
+
+    const size_t chunks = height / chunk_rows;
+    auto upload = [&](size_t chunk) -> cudaError_t {
+        const int slot = static_cast<int>(chunk & 1);
+        cudaError_t s = cudaStreamWaitEvent(copy_stream, consumed[slot], 0);
+        if (s == cudaSuccess)
+            s = cudaMemcpyAsync(d_trace[slot], coeffs + chunk * chunk_rows * width,
+                                chunk_rows * width * sizeof(uint64_t), cudaMemcpyHostToDevice,
+                                copy_stream);
+        if (s == cudaSuccess) s = cudaEventRecord(copied[slot], copy_stream);
+        return s;
+    };
+    for (int i = 0; i < 2 && status == cudaSuccess; ++i) status = cudaEventRecord(consumed[i], stream);
+    if (status == cudaSuccess) status = upload(0);
+    for (size_t chunk = 0; status == cudaSuccess && chunk < chunks; ++chunk) {
+        const int slot = static_cast<int>(chunk & 1);
+        if (chunk + 1 < chunks) status = upload(chunk + 1);
+        if (status == cudaSuccess)
+            vandermonde_weights_kernel<<<blocks_for(query_count * ((chunk_rows + BARYCENTRIC_SEGMENT - 1) /
+                                                                   BARYCENTRIC_SEGMENT)),
+                                         THREADS, 0, stream>>>(d_points, query_count,
+                                                               chunk * chunk_rows, chunk_rows,
+                                                               d_weights);
+        if (status == cudaSuccess) status = cudaGetLastError();
+        if (status == cudaSuccess) status = cudaStreamWaitEvent(stream, copied[slot], 0);
+        if (status == cudaSuccess) {
+            if (use_tiled) {
+                dim3 grid(static_cast<unsigned int>(col_tiles),
+                          static_cast<unsigned int>(q_tiles),
+                          static_cast<unsigned int>(lanes));
+                dim3 block(32, 8);
+                barycentric_accumulate_tiled_kernel<<<grid, block, 0, stream>>>(
+                    d_trace[slot], chunk_rows, width, d_weights, query_count, lanes, d_partial);
+            } else {
+                barycentric_accumulate_kernel<<<blocks_for(lanes * width * groups), THREADS, 0,
+                                                stream>>>(d_trace[slot], chunk_rows, width, d_weights,
+                                                          query_count, lanes, d_partial);
+            }
+        }
+        if (status == cudaSuccess) status = cudaGetLastError();
+        if (status == cudaSuccess) status = cudaEventRecord(consumed[slot], stream);
+        if (status == cudaSuccess)
+            barycentric_reduce_kernel<<<blocks_for(count), THREADS, 0, stream>>>(
+                d_partial, lanes, count, d_result);
+        if (status == cudaSuccess) status = cudaGetLastError();
+    }
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(out, d_result, count * sizeof(uint64_t), cudaMemcpyDeviceToHost,
+                                 stream);
+    const cudaError_t sync = cudaStreamSynchronize(stream);
+    if (status == cudaSuccess) status = sync;
+    if (copy_stream != nullptr) {
+        const cudaError_t copy_sync = cudaStreamSynchronize(copy_stream);
+        if (status == cudaSuccess) status = copy_sync;
+        cudaStreamDestroy(copy_stream);
+    }
+    for (int i = 0; i < 2; ++i) {
+        cudaFree(d_trace[i]);
+        if (copied[i] != nullptr) cudaEventDestroy(copied[i]);
+        if (consumed[i] != nullptr) cudaEventDestroy(consumed[i]);
+    }
+    cudaFree(d_points);
+    cudaFree(d_weights);
+    cudaFree(d_partial);
+    cudaFree(d_result);
+    return static_cast<int>(status);
+}
+
+// Direct Vandermonde evaluation on a device-resident 1x shifted-coefficient handle.
+extern "C" int multi_stark_cuda_vandermonde_device_sums(
+    int device_id, const void* trace_handle, const uint64_t* u_points,
+    size_t query_count, uint64_t* out) {
+    const auto* source = static_cast<const ResidentLde*>(trace_handle);
+    if (source == nullptr || source->trace_values == nullptr || u_points == nullptr ||
+        out == nullptr || source->width == 0 || query_count == 0 ||
+        !is_power_of_two(source->trace_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t height = source->trace_height;
+    const size_t width = source->width;
+    if (!product_fits(query_count, width) ||
+        !product_fits(query_count * width, sizeof(uint64_t)) ||
+        !product_fits(query_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    constexpr size_t CHUNK_BYTES = size_t(256) << 20;
+    size_t chunk_rows = height;
+    while (chunk_rows > 1 && (!product_fits(chunk_rows, query_count) ||
+                              !product_fits(chunk_rows * query_count, sizeof(uint64_t)) ||
+                              chunk_rows * query_count * sizeof(uint64_t) > CHUNK_BYTES)) {
+        chunk_rows >>= 1;
+    }
+    if (!product_fits(chunk_rows, query_count) ||
+        !product_fits(chunk_rows * query_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
     }
     const bool use_tiled = (width >= 16 && query_count >= 16);
     const size_t col_tiles = (width + 31) / 32;
@@ -13983,18 +14376,18 @@ extern "C" int multi_stark_cuda_barycentric_device_sums(
     if (status == cudaSuccess)
         status = cudaMalloc(reinterpret_cast<void**>(&d_result), count * sizeof(uint64_t));
     if (status == cudaSuccess)
-        status = cudaMemcpyAsync(d_points, points, query_count * sizeof(uint64_t),
+        status = cudaMemcpyAsync(d_points, u_points, query_count * sizeof(uint64_t),
                                  cudaMemcpyHostToDevice, stream);
     if (status == cudaSuccess)
         status = cudaMemsetAsync(d_result, 0, count * sizeof(uint64_t), stream);
 
     const size_t chunks = height / chunk_rows;
     for (size_t chunk = 0; status == cudaSuccess && chunk < chunks; ++chunk) {
-        barycentric_weights_kernel<<<blocks_for(query_count * ((chunk_rows + BARYCENTRIC_SEGMENT - 1) /
+        vandermonde_weights_kernel<<<blocks_for(query_count * ((chunk_rows + BARYCENTRIC_SEGMENT - 1) /
                                                                BARYCENTRIC_SEGMENT)),
                                      THREADS, 0, stream>>>(d_points, query_count,
                                                            chunk * chunk_rows, chunk_rows,
-                                                           omega, d_weights);
+                                                           d_weights);
         status = cudaGetLastError();
         if (status == cudaSuccess) {
             if (use_tiled) {
@@ -14328,6 +14721,157 @@ extern "C" int multi_stark_cuda_fri_combine_device_traces(
 
 namespace {
 
+template <typename Ext>
+__global__ void fri_sub_row0_kernel(Ext* slot_base, Ext sub_val) {
+    using Ops = ExtOps<Ext>;
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        slot_base[0] = Ops::sub(slot_base[0], sub_val);
+    }
+}
+
+template <typename Ext>
+int fri_combine_device_traces_resident_impl(
+    int device_id, uint64_t ext_w, size_t height, size_t matrix_count,
+    const void* const* trace_handles, const uint64_t* weights, size_t weight_count,
+    const size_t* term_counts, const size_t* term_slots, const uint64_t* term_offsets,
+    const uint64_t* term_ys, const uint64_t* row0_sub, size_t slot_count,
+    void** out_handles) {
+    constexpr size_t D = ExtOps<Ext>::D;
+    if (!is_power_of_two(height) || matrix_count == 0 || slot_count == 0 || !trace_handles ||
+        !weights || !term_counts || !term_slots || !term_offsets || !term_ys || !out_handles) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    size_t total_terms = 0;
+    for (size_t m = 0; m < matrix_count; ++m) {
+        const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
+        if (src == nullptr || src->trace_values == nullptr || src->trace_height != height ||
+            src->width == 0 || src->width > weight_count) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        total_terms += term_counts[m];
+    }
+    for (size_t t = 0; t < total_terms; ++t) {
+        if (term_slots[t] >= slot_count) return static_cast<int>(cudaErrorInvalidValue);
+    }
+    for (size_t s = 0; s < slot_count; ++s) out_handles[s] = nullptr;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    const cudaStream_t stream = cudaStreamPerThread;
+    Ext* d_weights = nullptr;
+    Ext* d_offsets = nullptr;
+    Ext* d_ys = nullptr;
+    size_t* d_slots = nullptr;
+    Ext* d_combined = nullptr;
+    status = cudaMalloc(reinterpret_cast<void**>(&d_weights), weight_count * sizeof(Ext));
+    if (status == cudaSuccess && total_terms) {
+        status = cudaMalloc(reinterpret_cast<void**>(&d_offsets), total_terms * sizeof(Ext));
+        if (status == cudaSuccess)
+            status = cudaMalloc(reinterpret_cast<void**>(&d_ys), total_terms * sizeof(Ext));
+        if (status == cudaSuccess)
+            status = cudaMalloc(reinterpret_cast<void**>(&d_slots), total_terms * sizeof(size_t));
+    }
+    if (status == cudaSuccess)
+        status = cudaMalloc(reinterpret_cast<void**>(&d_combined), slot_count * height * sizeof(Ext));
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_weights, weights, weight_count * sizeof(Ext),
+                                 cudaMemcpyHostToDevice, stream);
+    if (status == cudaSuccess && total_terms) {
+        status = cudaMemcpyAsync(d_offsets, term_offsets, total_terms * sizeof(Ext),
+                                 cudaMemcpyHostToDevice, stream);
+        if (status == cudaSuccess)
+            status = cudaMemcpyAsync(d_ys, term_ys, total_terms * sizeof(Ext),
+                                     cudaMemcpyHostToDevice, stream);
+        if (status == cudaSuccess)
+            status = cudaMemcpyAsync(d_slots, term_slots, total_terms * sizeof(size_t),
+                                     cudaMemcpyHostToDevice, stream);
+    }
+    if (status == cudaSuccess)
+        status = cudaMemsetAsync(d_combined, 0, slot_count * height * sizeof(Ext), stream);
+
+    size_t first_term = 0;
+    for (size_t m = 0; status == cudaSuccess && m < matrix_count; ++m) {
+        const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
+        if (term_counts[m]) {
+            fri_combine_trace_kernel<Ext><<<blocks_for(height), THREADS, 0, stream>>>(
+                src->trace_values, height, src->width, d_weights, d_offsets + first_term,
+                d_ys + first_term, d_slots + first_term, term_counts[m], d_combined, height, 0,
+                ext_w);
+            status = cudaGetLastError();
+            first_term += term_counts[m];
+        }
+    }
+    std::vector<ResidentLde*> created(slot_count, nullptr);
+    const size_t slot_bytes = height * sizeof(Ext);
+    for (size_t s = 0; status == cudaSuccess && s < slot_count; ++s) {
+        if (row0_sub != nullptr) {
+            Ext sub{};
+            memcpy(&sub, row0_sub + s * D, sizeof(Ext));
+            fri_sub_row0_kernel<Ext><<<1, 1, 0, stream>>>(d_combined + s * height, sub);
+            status = cudaGetLastError();
+        }
+        ResidentLde* lde = nullptr;
+        if (status == cudaSuccess) status = create_resident_lde(&lde);
+        if (status == cudaSuccess) {
+            lde->height = height;
+            lde->width = D;
+            lde->trace_height = height;
+            status = cudaMalloc(reinterpret_cast<void**>(&lde->trace_values), slot_bytes);
+            if (status == cudaSuccess) {
+                status = cudaMemcpyAsync(lde->trace_values, d_combined + s * height, slot_bytes,
+                                         cudaMemcpyDeviceToDevice, stream);
+            }
+            created[s] = lde;
+        }
+    }
+    const cudaError_t sync = cudaStreamSynchronize(stream);
+    if (status == cudaSuccess) status = sync;
+    cudaFree(d_weights);
+    cudaFree(d_offsets);
+    cudaFree(d_ys);
+    cudaFree(d_slots);
+    cudaFree(d_combined);
+    if (status != cudaSuccess) {
+        for (auto* lde : created) {
+            if (lde != nullptr) destroy_resident_lde(lde);
+        }
+        return static_cast<int>(status);
+    }
+    for (size_t s = 0; s < slot_count; ++s) {
+        out_handles[s] = created[s];
+    }
+    return static_cast<int>(cudaSuccess);
+}
+
+}  // namespace
+
+// Device-resident variant of `multi_stark_cuda_fri_combine_device_traces`:
+// returns `slot_count` trace-only `ResidentLde` handles directly on GPU (zero D2H/H2D).
+extern "C" int multi_stark_cuda_fri_combine_device_traces_resident(
+    int device_id, size_t ext_degree, uint64_t ext_w, size_t height, size_t matrix_count,
+    const void* const* trace_handles, const uint64_t* weights, size_t weight_count,
+    const size_t* term_counts, const size_t* term_slots, const uint64_t* term_offsets,
+    const uint64_t* term_ys, const uint64_t* row0_sub, size_t slot_count,
+    void** out_handles) {
+    switch (ext_degree) {
+    case 2:
+        return fri_combine_device_traces_resident_impl<Ext2>(
+            device_id, ext_w, height, matrix_count, trace_handles, weights, weight_count,
+            term_counts, term_slots, term_offsets, term_ys, row0_sub, slot_count, out_handles);
+    case 3:
+        return fri_combine_device_traces_resident_impl<Ext3>(
+            device_id, ext_w, height, matrix_count, trace_handles, weights, weight_count,
+            term_counts, term_slots, term_offsets, term_ys, row0_sub, slot_count, out_handles);
+    case 5:
+        return fri_combine_device_traces_resident_impl<Ext5>(
+            device_id, ext_w, height, matrix_count, trace_handles, weights, weight_count,
+            term_counts, term_slots, term_offsets, term_ys, row0_sub, slot_count, out_handles);
+    default:
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+}
+
+namespace {
+
 __global__ void gather_trace_columns_kernel(
     const uint64_t* __restrict__ trace, uint64_t* __restrict__ out,
     size_t rows, size_t width, size_t column_start, size_t columns) {
@@ -14493,11 +15037,78 @@ extern "C" int multi_stark_cuda_coset_lde_from_trace(
     return static_cast<int>(cudaSuccess);
 }
 
+// Converts a 1x evaluation-basis trace handle into a new 1x shifted-coefficient
+// trace handle (`row r = shift^r * IDFT(trace)[r]`) in ONE IDFT pass so
+// multi-block `RecomputeLde` runs forward-only shifted NTTs across all blocks.
+extern "C" int multi_stark_cuda_trace_to_shifted_coeffs(
+    int device_id, void** handle, const void* trace_handle,
+    const MultiStarkNttPlan* plan) {
+    const auto* source = static_cast<const ResidentLde*>(trace_handle);
+    if (handle == nullptr || source == nullptr || source->trace_values == nullptr ||
+        plan == nullptr || plan->shift_powers == nullptr ||
+        !plan_matches(plan, source->trace_height, source->width, source->trace_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *handle = nullptr;
+    const size_t height = source->trace_height;
+    const size_t width = source->width;
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    ResidentLde* out = nullptr;
+    status = create_resident_lde(&out);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    out->height = height;
+    out->width = width;
+    out->trace_height = height;
+    status = cudaMalloc(reinterpret_cast<void**>(&out->trace_values),
+                        height * width * sizeof(uint64_t));
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift(
+            device_id, source->trace_values, out->trace_values, plan, powers));
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    if (status != cudaSuccess) {
+        destroy_resident_lde(out);
+        return static_cast<int>(status);
+    }
+    *handle = out;
+    return static_cast<int>(cudaSuccess);
+}
+
+// In-place variant of `multi_stark_cuda_trace_to_shifted_coeffs` (ZERO extra VRAM
+// for `header_only` Round-1 commitments that do not retain evaluation-basis traces).
+extern "C" int multi_stark_cuda_trace_to_shifted_coeffs_in_place(
+    int device_id, void* trace_handle, const MultiStarkNttPlan* plan) {
+    auto* source = static_cast<ResidentLde*>(trace_handle);
+    if (source == nullptr || source->trace_values == nullptr || plan == nullptr ||
+        plan->shift_powers == nullptr ||
+        !plan_matches(plan, source->trace_height, source->width, source->trace_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    const uint64_t* powers = nullptr;
+    status = plan_constants(device_id, plan, &powers);
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift(
+            device_id, source->trace_values, source->trace_values, plan, powers));
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    return static_cast<int>(status);
+}
+
 // Forward-only coset-block LDE of columns `column_start .. column_start + columns`
 // of shifted polynomial coefficients held by `trace_handle` (from
-// `multi_stark_cuda_trace_upload`). Multiplies row `r` by `relative_shift^r`
-// when `relative_shift != 1`, zero-pads to `coeff_height << added_bits`, and
-// runs a bit-reversed forward NTT.
+// `multi_stark_cuda_trace_upload` or `multi_stark_cuda_trace_to_shifted_coeffs`).
+// Fuses column gather, precomputed `relative_shift^r` row scaling, zero-padding,
+// forward NTT, and scatter into a single column-panel pass.
 extern "C" int multi_stark_cuda_shifted_coeffs_from_trace(
     int device_id, void** handle, const void* trace_handle, size_t column_start,
     size_t columns, size_t added_bits, uint64_t relative_shift,
@@ -14515,7 +15126,9 @@ extern "C" int multi_stark_cuda_shifted_coeffs_from_trace(
         return static_cast<int>(cudaErrorInvalidValue);
     }
     const size_t lde_height = coeff_height << added_bits;
-    if (!product_fits(lde_height, columns)) {
+    if (!product_fits(lde_height, columns) ||
+        !plan_matches(lde_plan, lde_height, columns, lde_height) ||
+        lde_plan->shift_powers != nullptr) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     cudaError_t status = cudaSetDevice(device_id);
@@ -14525,46 +15138,20 @@ extern "C" int multi_stark_cuda_shifted_coeffs_from_trace(
     if (status != cudaSuccess) return static_cast<int>(status);
     lde->height = lde_height;
     lde->width = columns;
-    const size_t coeff_elements = coeff_height * columns;
-    const size_t lde_elements = lde_height * columns;
-    const size_t coeff_bytes = coeff_elements * sizeof(uint64_t);
-    const size_t tail_bytes = (lde_elements - coeff_elements) * sizeof(uint64_t);
     status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
-                        lde_elements * sizeof(uint64_t));
-    if (status == cudaSuccess && tail_bytes != 0) {
-        status = cudaMemsetAsync(lde->values + coeff_elements, 0, tail_bytes,
-                                 cudaStreamPerThread);
+                        lde_height * columns * sizeof(uint64_t));
+    uint64_t* d_powers = nullptr;
+    if (status == cudaSuccess) {
+        status = build_relative_shift_powers(coeff_height, relative_shift, &d_powers);
     }
     if (status == cudaSuccess) {
-        if (columns == source->width) {
-            status = cudaMemcpyAsync(lde->values, source->trace_values, coeff_bytes,
-                                     cudaMemcpyDeviceToDevice, cudaStreamPerThread);
-        } else {
-            const unsigned threads = 256;
-            const size_t blocks =
-                std::min<size_t>((coeff_elements + threads - 1) / threads, 65535 * 8);
-            gather_trace_columns_kernel<<<static_cast<unsigned>(blocks), threads, 0,
-                                          cudaStreamPerThread>>>(
-                source->trace_values, lde->values, coeff_height, source->width,
-                column_start, columns);
-            status = cudaGetLastError();
-        }
+        status = static_cast<cudaError_t>(multi_stark_sppark_shifted_forward(
+            device_id, source->trace_values, coeff_height, source->width,
+            column_start, lde->values, lde_plan, d_powers));
     }
-    if (status == cudaSuccess) {
-        const uint64_t shift = canonicalize_host(relative_shift);
-        if (shift == 1ULL) {
-            canonicalize_goldilocks<<<blocks_for(coeff_elements), THREADS, 0,
-                                      cudaStreamPerThread>>>(
-                lde->values, coeff_elements);
-        } else {
-            scale_rows_by_relative_shift<<<blocks_for(coeff_elements), THREADS, 0,
-                                           cudaStreamPerThread>>>(
-                lde->values, coeff_height, columns, shift);
-        }
-        status = cudaGetLastError();
-    }
-    if (status == cudaSuccess) {
-        status = forward_in_place(device_id, lde->values, lde_height, columns, lde_plan);
+    if (d_powers != nullptr) {
+        const cudaError_t freed = cudaFree(d_powers);
+        if (status == cudaSuccess) status = freed;
     }
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);

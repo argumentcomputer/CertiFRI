@@ -223,17 +223,66 @@ MULTI_STARK_B2B_HD uint64_t b2b_rotr64(uint64_t x, unsigned int n) {
     return (x >> n) | (x << (64U - n));
 }
 
+// Architecture-tuned 64-bit constant-amount right rotations for BLAKE2b-512
+// (`N ∈ {32, 24, 16, 63}`):
+//   - N == 32: 0-cost 32-bit register swap `(hi, lo)`
+//   - N == 24: 2x PTX `PRMT` (`__byte_perm`)
+//   - N == 16: 2x PTX `PRMT` (`__byte_perm`)
+//   - N == 63 (= rotl 1): 2x PTX `SHF.L.W` (`__funnelshift_l`)
+template <unsigned int N>
+MULTI_STARK_B2B_HD uint64_t b2b_rotr64_const(uint64_t x) {
+#ifdef __CUDA_ARCH__
+    uint32_t lo, hi;
+    asm("mov.b64 {%0, %1}, %2;" : "=r"(lo), "=r"(hi) : "l"(x));
+    uint32_t nlo, nhi;
+    if constexpr (N == 32U) {
+        nlo = hi;
+        nhi = lo;
+    } else if constexpr (N == 24U) {
+        nlo = __byte_perm(lo, hi, 0x6543U);
+        nhi = __byte_perm(lo, hi, 0x2107U);
+    } else if constexpr (N == 16U) {
+        nlo = __byte_perm(lo, hi, 0x5432U);
+        nhi = __byte_perm(lo, hi, 0x1076U);
+    } else if constexpr (N == 63U) {
+        nlo = __funnelshift_l(hi, lo, 1U);
+        nhi = __funnelshift_l(lo, hi, 1U);
+    } else {
+        return b2b_rotr64(x, N);
+    }
+    uint64_t res;
+    asm("mov.b64 %0, {%1, %2};" : "=l"(res) : "r"(nlo), "r"(nhi));
+    return res;
+#else
+    return (x >> N) | (x << (64U - N));
+#endif
+}
+
 // RFC 7693 §3.1 quarter-round G(v, a, b, c, d, x, y).
 MULTI_STARK_B2B_HD void b2b_g(uint64_t& a, uint64_t& b, uint64_t& c,
                               uint64_t& d, uint64_t x, uint64_t y) {
     a = a + b + x;
-    d = b2b_rotr64(d ^ a, 32U);
+    d = b2b_rotr64_const<32U>(d ^ a);
     c = c + d;
-    b = b2b_rotr64(b ^ c, 24U);
+    b = b2b_rotr64_const<24U>(b ^ c);
     a = a + b + y;
-    d = b2b_rotr64(d ^ a, 16U);
+    d = b2b_rotr64_const<16U>(d ^ a);
     c = c + d;
-    b = b2b_rotr64(b ^ c, 63U);
+    b = b2b_rotr64_const<63U>(b ^ c);
+}
+
+// Specialized quarter-round where `x == 0` and/or `y == 0` at compile time
+// (used by `blake2b512_compress_squeeze80_w0` for PoW grinding).
+MULTI_STARK_B2B_HD void b2b_g_zero_xy(uint64_t& a, uint64_t& b, uint64_t& c,
+                                      uint64_t& d) {
+    a = a + b;
+    d = b2b_rotr64_const<32U>(d ^ a);
+    c = c + d;
+    b = b2b_rotr64_const<24U>(b ^ c);
+    a = a + b;
+    d = b2b_rotr64_const<16U>(d ^ a);
+    c = c + d;
+    b = b2b_rotr64_const<63U>(b ^ c);
 }
 
 // RFC 7693 §2.5 parameter-block initialization for sequential BLAKE2b-512
@@ -328,6 +377,72 @@ MULTI_STARK_B2B_HD void blake2b512_compress(uint64_t h[8],
     h[5] ^= v5 ^ v13;
     h[6] ^= v6 ^ v14;
     h[7] ^= v7 ^ v15;
+}
+
+// Specialized register-only 80-byte BLAKE2b-512 compression for Protocol `v7`
+// PoW squeeze (`m[0] = next_round_id`, `m[1..8] = state[0..7]`, `m[9..15] = 0`,
+// `t_lo = 80`, `t_hi = 0`, `is_last = true`) returning ONLY `h[0]` (word 0).
+// Every message word is passed in scalar registers with compile-time zero elision!
+MULTI_STARK_B2B_HD uint64_t blake2b512_compress_squeeze80_w0(
+    const Blake2bInitState& squeeze_init, uint64_t m0,
+    const uint64_t s[8]) {
+    const uint64_t m[16] = {
+        m0, s[0], s[1], s[2], s[3], s[4], s[5], s[6],
+        s[7], 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL,
+    };
+    uint64_t v0 = squeeze_init.h[0], v1 = squeeze_init.h[1];
+    uint64_t v2 = squeeze_init.h[2], v3 = squeeze_init.h[3];
+    uint64_t v4 = squeeze_init.h[4], v5 = squeeze_init.h[5];
+    uint64_t v6 = squeeze_init.h[6], v7 = squeeze_init.h[7];
+    uint64_t v8 = BLAKE2B_IV0;
+    uint64_t v9 = BLAKE2B_IV1;
+    uint64_t v10 = BLAKE2B_IV2;
+    uint64_t v11 = BLAKE2B_IV3;
+    uint64_t v12 = BLAKE2B_IV4 ^ 80ULL;
+    uint64_t v13 = BLAKE2B_IV5;
+    uint64_t v14 = BLAKE2B_IV6 ^ 0xffffffffffffffffULL;
+    uint64_t v15 = BLAKE2B_IV7;
+
+#define MULTI_STARK_B2B_SQ_G(a, b, c, d, sx, sy) \
+    do {                                         \
+        if constexpr ((sx) >= 9 && (sy) >= 9) {  \
+            b2b_g_zero_xy((a), (b), (c), (d));   \
+        } else {                                 \
+            b2b_g((a), (b), (c), (d),            \
+                  (sx) < 9 ? m[sx] : 0ULL,       \
+                  (sy) < 9 ? m[sy] : 0ULL);      \
+        }                                        \
+    } while (0)
+
+#define MULTI_STARK_B2B_SQ_ROUND(s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15) \
+    do {                                                                                                \
+        MULTI_STARK_B2B_SQ_G(v0, v4, v8,  v12, s0,  s1);                                                \
+        MULTI_STARK_B2B_SQ_G(v1, v5, v9,  v13, s2,  s3);                                                \
+        MULTI_STARK_B2B_SQ_G(v2, v6, v10, v14, s4,  s5);                                                \
+        MULTI_STARK_B2B_SQ_G(v3, v7, v11, v15, s6,  s7);                                                \
+        MULTI_STARK_B2B_SQ_G(v0, v5, v10, v15, s8,  s9);                                                \
+        MULTI_STARK_B2B_SQ_G(v1, v6, v11, v12, s10, s11);                                               \
+        MULTI_STARK_B2B_SQ_G(v2, v7, v8,  v13, s12, s13);                                               \
+        MULTI_STARK_B2B_SQ_G(v3, v4, v9,  v14, s14, s15);                                               \
+    } while (0)
+
+    MULTI_STARK_B2B_SQ_ROUND( 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15);
+    MULTI_STARK_B2B_SQ_ROUND(14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3);
+    MULTI_STARK_B2B_SQ_ROUND(11,  8, 12,  0,  5,  2, 15, 13, 10, 14,  3,  6,  7,  1,  9,  4);
+    MULTI_STARK_B2B_SQ_ROUND( 7,  9,  3,  1, 13, 12, 11, 14,  2,  6,  5, 10,  4,  0, 15,  8);
+    MULTI_STARK_B2B_SQ_ROUND( 9,  0,  5,  7,  2,  4, 10, 15, 14,  1, 11, 12,  6,  8,  3, 13);
+    MULTI_STARK_B2B_SQ_ROUND( 2, 12,  6, 10,  0, 11,  8,  3,  4, 13,  7,  5, 15, 14,  1,  9);
+    MULTI_STARK_B2B_SQ_ROUND(12,  5,  1, 15, 14, 13,  4, 10,  0,  7,  6,  3,  9,  2,  8, 11);
+    MULTI_STARK_B2B_SQ_ROUND(13, 11,  7, 14, 12,  1,  3,  9,  5,  0, 15,  4,  8,  6,  2, 10);
+    MULTI_STARK_B2B_SQ_ROUND( 6, 15, 14,  9, 11,  3,  0,  8, 12,  2, 13,  7,  1,  4, 10,  5);
+    MULTI_STARK_B2B_SQ_ROUND(10,  2,  8,  4,  7,  6,  1,  5, 15, 11,  9, 14,  3, 12, 13,  0);
+    MULTI_STARK_B2B_SQ_ROUND( 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15);
+    MULTI_STARK_B2B_SQ_ROUND(14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3);
+
+#undef MULTI_STARK_B2B_SQ_ROUND
+#undef MULTI_STARK_B2B_SQ_G
+
+    return squeeze_init.h[0] ^ v0 ^ v8;
 }
 
 #if defined(__CUDACC__) || defined(__CUDA__)

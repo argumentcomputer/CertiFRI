@@ -61,22 +61,43 @@ pub type MainCommitResult<SC> = Result<(Com<SC>, PcsData<SC>), Vec<MainTraceEval
 /// tree (e.g. truncated upper layers in host RAM) retained across a batch
 /// barrier under [`crate::batch::Retention::Regenerate`] so round two can
 /// rebuild stage-1 LDEs without re-hashing the Merkle tree.
-pub struct RetainedStage1Tree(
-    #[cfg_attr(not(feature = "cuda"), allow(dead_code))] Box<dyn core::any::Any + Send>,
-);
+pub struct RetainedStage1Tree {
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    inner: Box<dyn core::any::Any + Send>,
+    host_bytes: usize,
+}
 
 impl RetainedStage1Tree {
     #[cfg(feature = "cuda")]
     pub(crate) fn new<T: 'static + Send>(value: T) -> Self {
-        Self(Box::new(value))
+        Self::new_with_bytes(value, 0)
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn new_with_bytes<T: 'static + Send>(value: T, host_bytes: usize) -> Self {
+        Self {
+            inner: Box::new(value),
+            host_bytes,
+        }
     }
 
     #[cfg(feature = "cuda")]
     pub(crate) fn downcast<T: 'static>(self) -> Result<T, Self> {
-        match self.0.downcast::<T>() {
+        let Self { inner, host_bytes } = self;
+        match inner.downcast::<T>() {
             Ok(boxed) => Ok(*boxed),
-            Err(raw) => Err(Self(raw)),
+            Err(raw) => Err(Self {
+                inner: raw,
+                host_bytes,
+            }),
         }
+    }
+
+    /// Host memory retained by this compact stage-1 Merkle tree, in bytes
+    /// (`0` when the backend does not report a byte footprint).
+    #[must_use]
+    pub const fn host_bytes(&self) -> usize {
+        self.host_bytes
     }
 }
 
@@ -499,6 +520,23 @@ pub trait ProofConfig {
         } else {
             Some(self.commit_main(evals))
         }
+    }
+
+    /// Header-only variant of [`Self::commit_main_streaming`] called during
+    /// Round-1 batch preamble construction when the resulting [`PcsData`] will
+    /// be dropped immediately after extracting the commitment (and optional
+    /// compact Merkle tree / 1× traces), allowing GPU backends to commit with a
+    /// higher transient VRAM budget without reserving headroom for Stage-2/Q/FRI.
+    fn commit_main_streaming_header_only(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (Domain<Self>, crate::witness::TraceSource<Val<Self>>, bool),
+        >,
+    ) -> Option<(Com<Self>, PcsData<Self>)>
+    where
+        Self: Sized,
+    {
+        self.commit_main_streaming(evaluations)
     }
 
     /// Extracts a compact representation of `data`'s stage-1 Merkle tree to

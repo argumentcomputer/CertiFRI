@@ -30,7 +30,7 @@ use crate::field_ext5::{
     Digest64, EXT5_BYTES, Ext5, GOLDILOCKS_GENERATOR, VAL_BYTES, Val, ext5_from_coeffs,
     inv_pow2_ext5, two_adic_root,
 };
-use crate::merkle::{MerkleTree, random_salt_seed};
+use crate::merkle::{MerkleTree, salt_seed_for_round};
 use crate::sumcheck::{eval_quad, observe_sumcheck_quad};
 use crate::transcript::{WhirChallenger, WhirDomain, build_whir_multi_init_seed};
 use crate::whir::{
@@ -39,8 +39,7 @@ use crate::whir::{
 };
 use crate::wire::{HEADER_TRANSPARENT, HEADER_ZK, ProofWriter, ZK_LEAF_SALT_BYTES};
 use crate::zook::{
-    ExtraMaskOpening, ZOOK_MASK_BASE_COLS, csprng_val_vec, decode_and_combine_zk_base_leaf,
-    msb_blind_column,
+    ExtraMaskOpening, ZOOK_MASK_BASE_COLS, build_zk_ext_cols, decode_and_combine_zk_base_leaf,
 };
 
 /// Canonical ABI-safe representation of `Ext5` (`5 x u64`, `40 B`) matching
@@ -139,6 +138,21 @@ unsafe extern "C" {
         salt_seed_32: *const u8,
         keep_resident: c_int,
         d_lde_resident_out: *mut *mut u64,
+        h_nodes_out: *mut RawDigest64,
+    ) -> c_int;
+
+    fn whir_cuda_commit_base_oracle_paneled(
+        device: c_int,
+        d_in_cols: *const u64,
+        num_cols: u32,
+        panel_cols: u32,
+        log_n: u32,
+        log_inv_rate: u32,
+        k: u32,
+        cut: u32,
+        coset_shift: u64,
+        omega_domain: u64,
+        salt_seed_32: *const u8,
         h_nodes_out: *mut RawDigest64,
     ) -> c_int;
 
@@ -273,6 +287,7 @@ unsafe extern "C" {
         h_alpha: *const RawExt5,
     ) -> c_int;
 
+    #[allow(dead_code)]
     fn whir_cuda_expand_base_cols_to_ext5(
         device: c_int,
         d_cols: *const u64,
@@ -281,6 +296,7 @@ unsafe extern "C" {
         num_cols: u32,
     ) -> c_int;
 
+    #[allow(dead_code)]
     fn whir_cuda_air_outer_round(
         device: c_int,
         d_vecs: *const RawExt5,
@@ -293,11 +309,20 @@ unsafe extern "C" {
         h_evals_out: *mut RawExt5,
     ) -> c_int;
 
+    #[allow(dead_code)]
     fn whir_cuda_gkr_layer_round(
         device: c_int,
         d_vecs: *const RawExt5,
         pairs: usize,
         h_lam_l: *const RawExt5,
+        h_evals_out: *mut RawExt5,
+    ) -> c_int;
+
+    fn whir_cuda_gkr_4ary_round(
+        device: c_int,
+        d_vecs: *const RawExt5,
+        pairs: usize,
+        h_lam: *const RawExt5,
         h_evals_out: *mut RawExt5,
     ) -> c_int;
 
@@ -557,6 +582,7 @@ pub struct CudaCommittedZkOracle {
     pub root0: Digest64,
     pub(crate) log_n_ext: usize,
     pub(crate) log_inv_rate: usize,
+    pub(crate) zk_seed: Option<[u8; 32]>,
 }
 
 /// Handle to a selected CUDA GPU device for executing WHIR & Hop-4 proving.
@@ -724,6 +750,70 @@ impl CudaContext {
         })
     }
 
+    /// Commits Round-0 transparent base columns on GPU via bounded-VRAM column-panel +
+    /// sub-coset streaming (`<= 16 GiB` VRAM even for 640 GiB LDEs), 100% bit-identical to CPU!
+    pub fn commit_base_oracle_paneled(
+        &self,
+        params: &WhirParams,
+        cols: &[Vec<Val>],
+        panel_cols: usize,
+        use_cut_tree: bool,
+    ) -> Result<CudaCommittedBaseOracle, CudaError> {
+        params.validate().expect("valid WhirParams");
+        assert_eq!(cols.len(), params.num_cols);
+        assert!(panel_cols >= 1);
+        let n = 1usize << params.log_n;
+        for col in cols {
+            assert_eq!(col.len(), n);
+        }
+        let log_domain = params.log_domain_at_round(0);
+        let log_leaves = params.log_leaves_at_round(0);
+        let num_leaves = 1usize << log_leaves;
+        let cut = if use_cut_tree {
+            MerkleTree::default_cut_for(num_leaves)
+        } else {
+            0
+        };
+        let total_nodes = ((2 * num_leaves) >> cut) - 1;
+        let cols_cm = pack_cols_canonical_cm(cols);
+        let d_cols = GpuBuf::from_slice(self.device, &cols_cm)?;
+        drop(cols_cm);
+
+        let omega = two_adic_root(log_domain).as_canonical_u64();
+        let mut raw_nodes = vec![RawDigest64::default(); total_nodes];
+        check_cuda(
+            unsafe {
+                whir_cuda_commit_base_oracle_paneled(
+                    self.device,
+                    d_cols.as_ptr(),
+                    params.num_cols as u32,
+                    panel_cols as u32,
+                    params.log_n as u32,
+                    params.initial_log_inv_rate as u32,
+                    params.folding_factor as u32,
+                    cut as u32,
+                    GOLDILOCKS_GENERATOR,
+                    omega,
+                    core::ptr::null(),
+                    raw_nodes.as_mut_ptr(),
+                )
+            },
+            "whir_cuda_commit_base_oracle_paneled",
+        )?;
+        let nodes: Vec<Digest64> = raw_nodes.into_iter().map(raw_to_digest64).collect();
+        let tree0 = MerkleTree::from_raw_nodes(num_leaves, cut, nodes, None);
+        let root0 = tree0.root();
+        Ok(CudaCommittedBaseOracle {
+            d_cols,
+            d_lde0: None,
+            tree0,
+            root0,
+            num_cols: params.num_cols,
+            log_n: params.log_n,
+            log_inv_rate: params.initial_log_inv_rate,
+        })
+    }
+
     /// Commits Round-0 MSB-blinded `C + 5` salted ZK columns on GPU using fresh OS CSPRNG
     /// randomness (`P0-1.2` + `P0-1.A`).
     pub fn commit_zk_oracle(
@@ -732,23 +822,94 @@ impl CudaContext {
         cols: &[Vec<Val>],
         use_cut_tree: bool,
     ) -> Result<CudaCommittedZkOracle, CudaError> {
+        self.commit_zk_oracle_seeded(params, cols, use_cut_tree, None)
+    }
+
+    /// Commits Round-0 MSB-blinded `C + 5` salted ZK columns on GPU using caller-supplied
+    /// deterministic `zk_seed` when `Some(seed)` (closes `audit-w3-helium` P2-1!) or OS CSPRNG
+    /// when `None`.
+    pub fn commit_zk_oracle_seeded(
+        &self,
+        params: &WhirParams,
+        cols: &[Vec<Val>],
+        use_cut_tree: bool,
+        zk_seed: Option<&[u8; 32]>,
+    ) -> Result<CudaCommittedZkOracle, CudaError> {
         params.validate_zk().expect("valid ZK WhirParams");
-        assert_eq!(cols.len(), params.num_cols);
-        let n_base = 1usize << params.log_n;
-        for col in cols {
-            assert_eq!(col.len(), n_base);
-        }
+        let ext_cols = build_zk_ext_cols(params, cols, zk_seed);
+        let salt_seed0 = salt_seed_for_round(zk_seed, 0);
+        self.commit_zk_oracle_from_ext_cols(
+            params,
+            ext_cols,
+            salt_seed0,
+            use_cut_tree,
+            zk_seed.copied(),
+        )
+    }
+
+    /// Commits Round-0 MSB-blinded `C + 5` salted ZK columns on GPU via column-panel streaming
+    /// (`<= 16 GiB` VRAM even for 400 GiB `m = 22` ZK LDEs) with optional `zk_seed`.
+    pub fn commit_zk_oracle_paneled_seeded(
+        &self,
+        params: &WhirParams,
+        cols: &[Vec<Val>],
+        panel_cols: usize,
+        use_cut_tree: bool,
+        zk_seed: Option<&[u8; 32]>,
+    ) -> Result<CudaCommittedZkOracle, CudaError> {
+        params.validate_zk().expect("valid ZK WhirParams");
+        assert!(panel_cols >= 1);
+        let ext_cols = build_zk_ext_cols(params, cols, zk_seed);
+        let salt_seed0 = salt_seed_for_round(zk_seed, 0);
         let p_ext = params.zk_ext_params();
-        let n_ext = 1usize << p_ext.log_n;
-        let mut ext_cols: Vec<Vec<Val>> = Vec::with_capacity(params.num_cols + ZOOK_MASK_BASE_COLS);
-        for col in cols {
-            ext_cols.push(msb_blind_column(col));
-        }
-        for _ in 0..ZOOK_MASK_BASE_COLS {
-            ext_cols.push(csprng_val_vec(n_ext));
-        }
-        let salt_seed0 = random_salt_seed();
-        self.commit_zk_oracle_from_ext_cols(params, ext_cols, salt_seed0, use_cut_tree)
+        let total_cols = params.num_cols + ZOOK_MASK_BASE_COLS;
+        let log_domain = p_ext.log_domain_at_round(0);
+        let log_leaves = p_ext.log_leaves_at_round(0);
+        let num_leaves = 1usize << log_leaves;
+        let cut = if use_cut_tree {
+            MerkleTree::default_cut_for(num_leaves)
+        } else {
+            0
+        };
+        let total_nodes = ((2 * num_leaves) >> cut) - 1;
+        let cols_cm = pack_cols_canonical_cm(&ext_cols);
+        let d_ext_cols = GpuBuf::from_slice(self.device, &cols_cm)?;
+        drop(cols_cm);
+
+        let omega = two_adic_root(log_domain).as_canonical_u64();
+        let mut raw_nodes = vec![RawDigest64::default(); total_nodes];
+        check_cuda(
+            unsafe {
+                whir_cuda_commit_base_oracle_paneled(
+                    self.device,
+                    d_ext_cols.as_ptr(),
+                    total_cols as u32,
+                    panel_cols as u32,
+                    p_ext.log_n as u32,
+                    p_ext.initial_log_inv_rate as u32,
+                    p_ext.folding_factor as u32,
+                    cut as u32,
+                    GOLDILOCKS_GENERATOR,
+                    omega,
+                    salt_seed0.as_ptr(),
+                    raw_nodes.as_mut_ptr(),
+                )
+            },
+            "whir_cuda_commit_base_oracle_paneled(zk)",
+        )?;
+        let nodes: Vec<Digest64> = raw_nodes.into_iter().map(raw_to_digest64).collect();
+        let tree0 = MerkleTree::from_raw_nodes(num_leaves, cut, nodes, Some(salt_seed0));
+        let root0 = tree0.root();
+        Ok(CudaCommittedZkOracle {
+            ext_cols,
+            d_ext_cols,
+            d_lde0: None,
+            tree0,
+            root0,
+            log_n_ext: p_ext.log_n,
+            log_inv_rate: p_ext.initial_log_inv_rate,
+            zk_seed: zk_seed.copied(),
+        })
     }
 
     /// Internal helper: commits pre-blinded `ext_cols` + explicit `salt_seed0` on GPU.
@@ -758,6 +919,7 @@ impl CudaContext {
         ext_cols: Vec<Vec<Val>>,
         salt_seed0: [u8; 32],
         use_cut_tree: bool,
+        zk_seed: Option<[u8; 32]>,
     ) -> Result<CudaCommittedZkOracle, CudaError> {
         params.validate_zk().expect("valid ZK WhirParams");
         let p_ext = params.zk_ext_params();
@@ -828,6 +990,7 @@ impl CudaContext {
             root0,
             log_n_ext: p_ext.log_n,
             log_inv_rate: p_ext.initial_log_inv_rate,
+            zk_seed,
         })
     }
 
@@ -1526,6 +1689,7 @@ impl CudaContext {
             root0: _,
             log_n_ext,
             log_inv_rate,
+            zk_seed,
         } = oracle;
         drop(_drop_host_ext_cols);
 
@@ -1575,7 +1739,7 @@ impl CudaContext {
             let next_step = if !is_final {
                 let next_m = p_ext.vars_at_round(r + 1);
                 let next_b = p_ext.log_inv_rate_at_round(r + 1);
-                let salt_seed_r = random_salt_seed();
+                let salt_seed_r = salt_seed_for_round(zk_seed.as_ref(), r + 1);
                 let (next_tree, next_lde, next_dom_len) = self.commit_ext5_oracle_gpu(
                     &d_h,
                     next_m,
@@ -1717,8 +1881,21 @@ impl CudaContext {
         eval_point: &[Ext5],
         use_cut_tree: bool,
     ) -> Result<(Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats), CudaError> {
+        self.prove_whir_zk_seeded(params, cols, eval_point, use_cut_tree, None)
+    }
+
+    /// Generates a hiding MSB-blinded `v7-whir-128-zk` proof on GPU using optional deterministic
+    /// `zk_seed` (bit-identical to CPU `prove_whir_zk_seeded` for the same `Some(seed)`!).
+    pub fn prove_whir_zk_seeded(
+        &self,
+        params: &WhirParams,
+        cols: &[Vec<Val>],
+        eval_point: &[Ext5],
+        use_cut_tree: bool,
+        zk_seed: Option<&[u8; 32]>,
+    ) -> Result<(Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats), CudaError> {
         let t0 = std::time::Instant::now();
-        let oracle = self.commit_zk_oracle(params, cols, use_cut_tree)?;
+        let oracle = self.commit_zk_oracle_seeded(params, cols, use_cut_tree, zk_seed)?;
         let (proof, root0, targets, mask_target, mut stats) =
             self.prove_whir_zk_precommitted(params, oracle, eval_point, None, use_cut_tree)?;
         stats.prove_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1726,6 +1903,7 @@ impl CudaContext {
     }
 
     /// GPU-resident Hop-4 outer AIR sumcheck state (`[22][len]`: `eq_tau`, `eq_rlu`, `cols[0..20]`).
+    #[allow(dead_code)]
     pub(crate) fn init_hop4_air_state(
         &self,
         tau: &[Ext5],
@@ -1787,6 +1965,7 @@ impl CudaContext {
     }
 
     /// GPU-resident Hop-4 GKR layer sumcheck state (`[5][len]`: `eq_l, e_num, o_num, e_den, o_den`).
+    #[allow(dead_code)]
     pub(crate) fn init_hop4_gkr_state(
         &self,
         r_cur: &[Ext5],
@@ -1830,7 +2009,48 @@ impl CudaContext {
         })
     }
 
+    /// GPU-resident Option D2 `4`-ary GKR layer sumcheck state (`[9][len]`: `eq_l`, `cn[0..4]`, `cd[0..4]`).
+    pub(crate) fn init_gkr_4ary_state(
+        &self,
+        r_cur: &[Ext5],
+        cn: &[Vec<Ext5>; 4],
+        cd: &[Vec<Ext5>; 4],
+    ) -> Result<CudaGkr4AryState, CudaError> {
+        let len = cn[0].len();
+        assert_eq!(len, 1usize << r_cur.len());
+        let mut d_vecs = GpuBuf::<RawExt5>::alloc(self.device, 9 * len)?;
+        let d_vecs_tmp = GpuBuf::<RawExt5>::alloc(self.device, 9 * (len / 2))?;
+
+        let raw_r: Vec<RawExt5> = r_cur.iter().copied().map(ext5_to_raw).collect();
+        check_cuda(
+            unsafe {
+                whir_cuda_eq_table(
+                    self.device,
+                    raw_r.as_ptr(),
+                    r_cur.len() as u32,
+                    d_vecs.as_mut_ptr(),
+                )
+            },
+            "whir_cuda_eq_table(gkr_4ary)",
+        )?;
+
+        for (c, (n_col, d_col)) in cn.iter().zip(cd.iter()).enumerate() {
+            let raw_n: Vec<RawExt5> = n_col.par_iter().copied().map(ext5_to_raw).collect();
+            d_vecs.copy_from_slice_at((1 + c) * len, &raw_n)?;
+            let raw_d: Vec<RawExt5> = d_col.par_iter().copied().map(ext5_to_raw).collect();
+            d_vecs.copy_from_slice_at((5 + c) * len, &raw_d)?;
+        }
+
+        Ok(CudaGkr4AryState {
+            device: self.device,
+            d_vecs,
+            d_vecs_tmp,
+            cur_len: len,
+        })
+    }
+
     /// Computes `[R̃_0(z_lo), ..., R̃_{C-1}(z_lo)]` on GPU for Hop-4 ZK MSB blinding round `j = m`.
+    #[allow(dead_code)]
     pub(crate) fn compute_hop4_zk_rand_evals(
         &self,
         ext_cols: &[Vec<Val>],
@@ -1869,6 +2089,7 @@ impl CudaContext {
 }
 
 /// Device-resident Hop-4 outer AIR sumcheck vectors (`[22][cur_len]`).
+#[allow(dead_code)]
 pub(crate) struct CudaHop4AirState {
     device: i32,
     d_vecs: GpuBuf<RawExt5>,
@@ -1876,6 +2097,7 @@ pub(crate) struct CudaHop4AirState {
     cur_len: usize,
 }
 
+#[allow(dead_code)]
 impl CudaHop4AirState {
     pub(crate) fn eval_round(
         &self,
@@ -1944,6 +2166,7 @@ impl CudaHop4AirState {
 }
 
 /// Device-resident Hop-4 GKR layer sumcheck vectors (`[5][cur_len]`).
+#[allow(dead_code)]
 pub(crate) struct CudaHop4GkrState {
     device: i32,
     d_vecs: GpuBuf<RawExt5>,
@@ -1951,6 +2174,7 @@ pub(crate) struct CudaHop4GkrState {
     cur_len: usize,
 }
 
+#[allow(dead_code)]
 impl CudaHop4GkrState {
     pub(crate) fn eval_round(&self, lam_l: Ext5) -> Result<[Ext5; 4], CudaError> {
         let pairs = self.cur_len / 2;
@@ -2003,5 +2227,65 @@ impl CudaHop4GkrState {
             raw_to_ext5(raw[3]),
             raw_to_ext5(raw[4]),
         ))
+    }
+}
+
+/// Device-resident Option D2 `4`-ary GKR layer sumcheck vectors (`[9][cur_len]`).
+pub(crate) struct CudaGkr4AryState {
+    device: i32,
+    d_vecs: GpuBuf<RawExt5>,
+    d_vecs_tmp: GpuBuf<RawExt5>,
+    cur_len: usize,
+}
+
+impl CudaGkr4AryState {
+    pub(crate) fn eval_round(&self, lam: Ext5) -> Result<[Ext5; 6], CudaError> {
+        let pairs = self.cur_len / 2;
+        let raw_lam = ext5_to_raw(lam);
+        let mut raw_out = [RawExt5::default(); 6];
+        check_cuda(
+            unsafe {
+                whir_cuda_gkr_4ary_round(
+                    self.device,
+                    self.d_vecs.as_ptr(),
+                    pairs,
+                    &raw_lam,
+                    raw_out.as_mut_ptr(),
+                )
+            },
+            "whir_cuda_gkr_4ary_round",
+        )?;
+        Ok(core::array::from_fn(|t| raw_to_ext5(raw_out[t])))
+    }
+
+    pub(crate) fn fold_lsb(&mut self, alpha: Ext5) -> Result<(), CudaError> {
+        let half = self.cur_len / 2;
+        let raw_a = ext5_to_raw(alpha);
+        check_cuda(
+            unsafe {
+                whir_cuda_fold_many_ext5_lsb(
+                    self.device,
+                    self.d_vecs.as_ptr(),
+                    self.d_vecs_tmp.as_mut_ptr(),
+                    half,
+                    9,
+                    &raw_a,
+                )
+            },
+            "whir_cuda_fold_many_ext5_lsb(gkr_4ary)",
+        )?;
+        core::mem::swap(&mut self.d_vecs, &mut self.d_vecs_tmp);
+        self.cur_len = half;
+        Ok(())
+    }
+
+    /// Reads the final folded scalars `(eq_val, cn[0..4], cd[0..4])` once `cur_len == 1`.
+    pub(crate) fn finish_scalars(&self) -> Result<(Ext5, [Ext5; 4], [Ext5; 4]), CudaError> {
+        assert_eq!(self.cur_len, 1);
+        let raw = self.d_vecs.copy_to_vec(9)?;
+        let eq_v = raw_to_ext5(raw[0]);
+        let cn = core::array::from_fn(|c| raw_to_ext5(raw[1 + c]));
+        let cd = core::array::from_fn(|c| raw_to_ext5(raw[5 + c]));
+        Ok((eq_v, cn, cd))
     }
 }

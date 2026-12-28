@@ -10,7 +10,9 @@ use whir_prover::field_ext5::{
     two_adic_root,
 };
 use whir_prover::merkle::{MerkleTree, derive_zk_leaf_salt, hash_node};
-use whir_prover::sumcheck::{degree2_round_coeffs, fold_lsb_once, fold_pair};
+use whir_prover::sumcheck::{
+    blake2b_pred_macro_rows, degree2_round_coeffs, fold_lsb_once, fold_pair,
+};
 use whir_prover::transcript::{WhirChallenger, WhirDomain};
 use whir_prover::whir::{
     encode_base_columns, encode_ext5_poly, write_base_leaf_payload, write_ext5_leaf_payload,
@@ -337,7 +339,7 @@ fn main() {
                 c0[c] = cols[c][2 * p];
                 dc[c] = cols[c][2 * p + 1] - c0[c];
             }
-            for t in 0..4usize {
+            for (t, dst) in air_evals.iter_mut().enumerate() {
                 let tf = ext5_from_base(Val::from_u64(t as u64));
                 let et = e0 + de * tf;
                 let lt = l0 + dl * tf;
@@ -347,7 +349,7 @@ fn main() {
                 }
                 let air_v = eval_hop4_constraints_ref(&ct, zeta);
                 let (ln, ld) = eval_logup_leaf_ref(&ct, alpha_lu);
-                air_evals[t] += et * air_v + lu_scale * lt * (lam_num * ln + lam_den * ld);
+                *dst += et * air_v + lu_scale * lt * (lam_num * ln + lam_den * ld);
             }
         }
 
@@ -390,14 +392,14 @@ fn main() {
             let ded = e_den[2 * p + 1] - ed0;
             let od0 = o_den[2 * p];
             let dod = o_den[2 * p + 1] - od0;
-            for t in 0..4usize {
+            for (t, dst) in gkr_evals.iter_mut().enumerate() {
                 let tf = ext5_from_base(Val::from_u64(t as u64));
                 let eqt = eq0 + deq * tf;
                 let ent = en0 + den_e * tf;
                 let ont = on0 + don * tf;
                 let edt = ed0 + ded * tf;
                 let odt = od0 + dod * tf;
-                gkr_evals[t] += eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
+                *dst += eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
             }
         }
         for v in [&eq_l, &e_num, &o_num, &e_den, &o_den] {
@@ -408,6 +410,88 @@ fn main() {
         write_ext5(&mut out, lam_l);
         for &x in &gkr_evals {
             write_ext5(&mut out, x);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Section 5: Option D2 `4`-Ary GKR + `Blake2b512Chip` Routing + `Ext5ArithChip` FMA
+    // ------------------------------------------------------------------------
+    {
+        let pairs = 32usize;
+        let len = 2 * pairs;
+        let eq_l: Vec<Ext5> = (0..len).map(|_| rng.next_ext5()).collect();
+        let cn: [Vec<Ext5>; 4] =
+            core::array::from_fn(|_| (0..len).map(|_| rng.next_ext5()).collect());
+        let cd: [Vec<Ext5>; 4] =
+            core::array::from_fn(|_| (0..len).map(|_| rng.next_ext5()).collect());
+        let lam = rng.next_ext5();
+        let mut gkr4_evals = [Ext5::ZERO; 6];
+        for p in 0..pairs {
+            let eq0 = eq_l[2 * p];
+            let deq = eq_l[2 * p + 1] - eq0;
+            let n0: [Ext5; 4] = core::array::from_fn(|c| cn[c][2 * p]);
+            let dn: [Ext5; 4] = core::array::from_fn(|c| cn[c][2 * p + 1] - n0[c]);
+            let d0: [Ext5; 4] = core::array::from_fn(|c| cd[c][2 * p]);
+            let dd: [Ext5; 4] = core::array::from_fn(|c| cd[c][2 * p + 1] - d0[c]);
+            for (t, dst) in gkr4_evals.iter_mut().enumerate() {
+                let tf = ext5_from_base(Val::from_u64(t as u64));
+                let eqt = eq0 + deq * tf;
+                let nt: [Ext5; 4] = core::array::from_fn(|c| n0[c] + dn[c] * tf);
+                let dt: [Ext5; 4] = core::array::from_fn(|c| d0[c] + dd[c] * tf);
+                let d01 = dt[0] * dt[1];
+                let d23 = dt[2] * dt[3];
+                let num = (nt[0] * dt[1] + nt[1] * dt[0]) * d23
+                    + (nt[2] * dt[3] + nt[3] * dt[2]) * d01;
+                *dst += eqt * (num + lam * (d01 * d23));
+            }
+        }
+        write_u32(&mut out, pairs as u32);
+        for &x in &eq_l {
+            write_ext5(&mut out, x);
+        }
+        for col in &cn {
+            for &x in col {
+                write_ext5(&mut out, x);
+            }
+        }
+        for col in &cd {
+            for &x in col {
+                write_ext5(&mut out, x);
+            }
+        }
+        write_ext5(&mut out, lam);
+        for &x in &gkr4_evals {
+            write_ext5(&mut out, x);
+        }
+
+        // Predecessor routing KAT (`g = 4..68`).
+        write_u32(&mut out, 64u32);
+        for g in 4..68usize {
+            let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+            write_u64(&mut out, g as u64);
+            write_u64(&mut out, pa as u64);
+            write_u64(&mut out, pb as u64);
+            write_u64(&mut out, pc as u64);
+            write_u64(&mut out, pd as u64);
+        }
+
+        // `Ext5ArithChip` FMA residual KAT.
+        let a: [Ext5; 5] = core::array::from_fn(|_| rng.next_ext5());
+        let b: [Ext5; 5] = core::array::from_fn(|_| rng.next_ext5());
+        let d: [Ext5; 5] = core::array::from_fn(|_| rng.next_ext5());
+        let o: [Ext5; 5] = core::array::from_fn(|_| rng.next_ext5());
+        let three = ext5_from_base(Val::from_u64(3));
+        let exp_res = [
+            o[0] - (d[0] + a[0] * b[0] + three * (a[1] * b[4] + a[2] * b[3] + a[3] * b[2] + a[4] * b[1])),
+            o[1] - (d[1] + a[0] * b[1] + a[1] * b[0] + three * (a[2] * b[4] + a[3] * b[3] + a[4] * b[2])),
+            o[2] - (d[2] + a[0] * b[2] + a[1] * b[1] + a[2] * b[0] + three * (a[3] * b[4] + a[4] * b[3])),
+            o[3] - (d[3] + a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0] + three * a[4] * b[4]),
+            o[4] - (d[4] + a[0] * b[4] + a[1] * b[3] + a[2] * b[2] + a[3] * b[1] + a[4] * b[0]),
+        ];
+        for arr in [&a, &b, &d, &o, &exp_res] {
+            for &x in arr {
+                write_ext5(&mut out, x);
+            }
         }
     }
 

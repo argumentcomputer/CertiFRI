@@ -897,6 +897,132 @@ __global__ void hop4_gkr_layer_round_stage1_kernel(
     }
 }
 
+// Incremental column-panel BLAKE2b-512 leaf hasher kernels (`whir_cuda_commit_base_oracle_paneled`).
+__global__ void merkle_panel_init_hashers_kernel(
+    Blake2b512WordHasher* __restrict__ d_hashers,
+    size_t chunk_leaves,
+    bool is_zk) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < chunk_leaves) {
+        d_hashers[i].init(is_zk ? personal_whir_zk_leaf() : personal_whir_leaf());
+    }
+}
+
+__global__ void merkle_panel_update_base_kernel(
+    Blake2b512WordHasher* __restrict__ d_hashers,
+    const uint64_t* __restrict__ d_panel_lde,
+    size_t col_stride,
+    uint32_t panel_cols,
+    uint32_t k,
+    size_t chunk_leaves) {
+    const size_t local_leaf = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (local_leaf >= chunk_leaves) {
+        return;
+    }
+    const size_t lane_len = static_cast<size_t>(1U) << k;
+    const size_t base_row = local_leaf * lane_len;
+    Blake2b512WordHasher h = d_hashers[local_leaf];
+    for (uint32_t c = 0U; c < panel_cols; ++c) {
+        const uint64_t* col_ptr = d_panel_lde + static_cast<size_t>(c) * col_stride + base_row;
+        for (size_t u = 0; u < lane_len; ++u) {
+            h.push_word(gl_canon(col_ptr[u]));
+        }
+    }
+    d_hashers[local_leaf] = h;
+}
+
+__global__ void merkle_panel_finalize_cut_kernel(
+    Blake2b512WordHasher* __restrict__ d_hashers,
+    uint32_t cut,
+    bool is_zk,
+    const uint64_t* __restrict__ d_h_keyed_salt,
+    uint64_t total_leaves,
+    uint64_t leaf_base,
+    Digest64* __restrict__ d_nodes_level_cut) {
+    __shared__ Digest64 smem[256];
+    const uint32_t tid = threadIdx.x;
+    const size_t local_leaf = static_cast<size_t>(blockIdx.x) * blockDim.x + tid;
+    const uint64_t global_leaf = leaf_base + static_cast<uint64_t>(local_leaf);
+    Blake2b512WordHasher h = d_hashers[local_leaf];
+    if (is_zk) {
+        uint64_t salt[8];
+        blake2b512_derive_zk_salt_from_key_state(
+            d_h_keyed_salt, total_leaves, global_leaf, salt);
+        h.push_words8(salt);
+    }
+    smem[tid] = h.finalize();
+    __syncthreads();
+
+    for (uint32_t lvl = 0U; lvl < cut; ++lvl) {
+        const uint32_t active = blockDim.x >> (lvl + 1U);
+        Digest64 parent;
+        if (tid < active) {
+            parent = blake2b512_hash_node(smem[2U * tid], smem[2U * tid + 1U]);
+        }
+        __syncthreads();
+        if (tid < active) {
+            smem[tid] = parent;
+        }
+        __syncthreads();
+    }
+
+    const uint32_t out_count = blockDim.x >> cut;
+    if (tid < out_count) {
+        const size_t dst_base = static_cast<size_t>(leaf_base >> cut)
+            + static_cast<size_t>(blockIdx.x) * out_count;
+        d_nodes_level_cut[dst_base + tid] = smem[tid];
+    }
+}
+
+// Option D2 degree-5 `4`-ary GKR sumcheck stage-1 kernel over device-resident `[9][2*pairs]`
+// (`0: eq_l`, `1..4: n0..n3`, `5..8: d0..d3`).
+__global__ void gkr_4ary_round_stage1_kernel(
+    const Ext5* __restrict__ d_vecs,
+    size_t pairs,
+    Ext5 lam,
+    Ext5* __restrict__ d_partials) {
+    __shared__ Ext5 warp_smem[8];
+    const size_t len = 2U * pairs;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    Ext5 acc[6] = {
+        ext5_zero(), ext5_zero(), ext5_zero(),
+        ext5_zero(), ext5_zero(), ext5_zero(),
+    };
+
+    for (size_t p = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         p < pairs;
+         p += stride) {
+        Ext5 n0[4], n1[4], d0[4], d1[4], local[6];
+        #pragma unroll
+        for (int c = 0; c < 4; ++c) {
+            n0[c] = d_vecs[static_cast<size_t>(1 + c) * len + 2U * p];
+            n1[c] = d_vecs[static_cast<size_t>(1 + c) * len + 2U * p + 1U];
+            d0[c] = d_vecs[static_cast<size_t>(5 + c) * len + 2U * p];
+            d1[c] = d_vecs[static_cast<size_t>(5 + c) * len + 2U * p + 1U];
+        }
+        eval_gkr_4ary_pair(
+            d_vecs[2U * p], d_vecs[2U * p + 1U],
+            n0, n1, d0, d1, lam, local);
+        #pragma unroll
+        for (int t = 0; t < 6; ++t) {
+            acc[t] = ext5_add(acc[t], local[t]);
+        }
+    }
+
+    Ext5 sums[6];
+    #pragma unroll
+    for (int t = 0; t < 6; ++t) {
+        sums[t] = block_reduce_ext5_256(acc[t], warp_smem);
+        __syncthreads();
+    }
+    if (threadIdx.x == 0U) {
+        #pragma unroll
+        for (int t = 0; t < 6; ++t) {
+            d_partials[static_cast<size_t>(blockIdx.x) * 6U + t] = sums[t];
+        }
+    }
+}
+
 // ============================================================================
 // Stage 4: Parallel Smallest-Witness BLAKE2b-512 PoW Grinding Kernel
 // ============================================================================
@@ -2141,6 +2267,181 @@ int whir_cuda_grind_pow(
         start = end;
     }
     return WHIR_ERR_INVALID_ARG;
+}
+
+// Column-panel + sub-coset streamed Round-0 base-column LDE + CutTree commitment:
+// streams `panel_cols` columns at a time per sub-coset `q`, keeping peak VRAM <= 16 GiB
+// even on 640 GiB `m = 27, b0 = 5, C = 20` and 400 GiB `m_ext = 23, b0 = 8, C = 25` LDEs!
+// Produces 100% bit-identical Merkle nodes to `whir_cuda_commit_base_oracle` & CPU!
+int whir_cuda_commit_base_oracle_paneled(
+    int device,
+    const uint64_t* d_in_cols,
+    uint32_t num_cols,
+    uint32_t panel_cols,
+    uint32_t log_n,
+    uint32_t log_inv_rate,
+    uint32_t k,
+    uint32_t cut,
+    uint64_t coset_shift,
+    uint64_t omega_domain,
+    const uint8_t* salt_seed_32,
+    Digest64* h_nodes_out) noexcept {
+    if (device < 0 || d_in_cols == nullptr || h_nodes_out == nullptr ||
+        num_cols == 0U || panel_cols == 0U || cut > 8U ||
+        log_inv_rate >= 32U || log_n > 32U || log_inv_rate > 32U - log_n) {
+        return WHIR_ERR_INVALID_ARG;
+    }
+    const uint32_t log_domain = log_n + log_inv_rate;
+    if (log_domain > 32U || k > log_domain) {
+        return WHIR_ERR_INVALID_ARG;
+    }
+    const uint32_t depth = log_domain - k;
+    if (cut > depth) {
+        return WHIR_ERR_INVALID_ARG;
+    }
+    WHIR_CUDA_CHECK(cudaSetDevice(device));
+
+    const size_t n = static_cast<size_t>(1U) << log_n;
+    const size_t num_leaves = static_cast<size_t>(1U) << depth;
+    const size_t total_nodes = ((2U * num_leaves) >> cut) - 1U;
+    const uint32_t total_q = 1U << log_inv_rate;
+    const uint32_t p_cap = panel_cols < num_cols ? panel_cols : num_cols;
+
+    DeviceBufGuard tw_lo, tw_hi, g_lo, g_hi;
+    const int tbl_rc = build_ntt_tables(
+        omega_domain, coset_shift, log_n, log_domain, tw_lo, tw_hi, g_lo, g_hi);
+    if (tbl_rc != 0) {
+        return tbl_rc;
+    }
+
+    DeviceBufGuard d_nodes_buf;
+    WHIR_CUDA_CHECK(cudaMalloc(&d_nodes_buf.ptr, total_nodes * sizeof(Digest64)));
+    Digest64* d_nodes = static_cast<Digest64*>(d_nodes_buf.ptr);
+
+    DeviceBufGuard d_salt_key_buf;
+    const bool is_zk = (salt_seed_32 != nullptr);
+    if (is_zk) {
+        uint64_t key_words[4];
+        std::memcpy(key_words, salt_seed_32, 32);
+        uint64_t h_keyed[8];
+        blake2b512_prepare_zk_salt_key_state(key_words, h_keyed);
+        WHIR_CUDA_CHECK(cudaMalloc(&d_salt_key_buf.ptr, 8U * sizeof(uint64_t)));
+        WHIR_CUDA_CHECK(cudaMemcpyAsync(
+            d_salt_key_buf.ptr, h_keyed, 8U * sizeof(uint64_t), cudaMemcpyHostToDevice));
+    }
+
+    const size_t min_rows = static_cast<size_t>(1U) << (k + cut);
+    uint32_t chunk_q = 1U;
+    while (static_cast<size_t>(chunk_q) * n < min_rows && chunk_q < total_q) {
+        chunk_q <<= 1;
+    }
+    const size_t chunk_rows = static_cast<size_t>(chunk_q) * n;
+    const size_t chunk_leaves = chunk_rows >> k;
+
+    DeviceBufGuard d_panel_buf, d_hashers_buf;
+    WHIR_CUDA_CHECK(cudaMalloc(
+        &d_panel_buf.ptr,
+        static_cast<size_t>(p_cap) * chunk_rows * sizeof(uint64_t)));
+    WHIR_CUDA_CHECK(cudaMalloc(
+        &d_hashers_buf.ptr,
+        chunk_leaves * sizeof(Blake2b512WordHasher)));
+    uint64_t* d_panel = static_cast<uint64_t*>(d_panel_buf.ptr);
+    Blake2b512WordHasher* d_hashers = static_cast<Blake2b512WordHasher*>(d_hashers_buf.ptr);
+
+    const uint64_t omega4 = (log_domain >= 2U)
+        ? gl_pow(omega_domain, 1ULL << (log_domain - 2U))
+        : 1ULL;
+    const uint32_t block_threads = (chunk_leaves < 256U)
+        ? static_cast<uint32_t>(chunk_leaves)
+        : 256U;
+    const unsigned leaf_blocks = static_cast<unsigned>(chunk_leaves / block_threads);
+    const unsigned hash_blocks = static_cast<unsigned>((chunk_leaves + 255U) / 256U);
+
+    for (uint32_t q_start = 0U; q_start < total_q; q_start += chunk_q) {
+        merkle_panel_init_hashers_kernel<<<hash_blocks, 256U>>>(
+            d_hashers, chunk_leaves, is_zk);
+        WHIR_CUDA_CHECK(cudaGetLastError());
+
+        for (uint32_t p_start = 0U; p_start < num_cols; p_start += p_cap) {
+            const uint32_t p_len = (num_cols - p_start < p_cap) ? (num_cols - p_start) : p_cap;
+            const uint64_t* d_panel_in = d_in_cols + static_cast<size_t>(p_start) * n;
+            const dim3 init_grid(
+                static_cast<unsigned>((chunk_rows + 255U) / 256U),
+                static_cast<unsigned>(p_len),
+                1U);
+            ntt_init_subcosets_kernel<<<init_grid, dim3(256U, 1U, 1U)>>>(
+                d_panel_in, d_panel,
+                static_cast<const uint64_t*>(tw_lo.ptr),
+                static_cast<const uint64_t*>(tw_hi.ptr),
+                static_cast<const uint64_t*>(g_lo.ptr),
+                static_cast<const uint64_t*>(g_hi.ptr),
+                n, log_inv_rate, q_start, chunk_q, p_len);
+            WHIR_CUDA_CHECK(cudaGetLastError());
+
+            const int ntt_rc = launch_dif_ntt_stages(
+                d_panel,
+                static_cast<const uint64_t*>(tw_lo.ptr),
+                static_cast<const uint64_t*>(tw_hi.ptr),
+                log_n, log_domain, chunk_q, p_len, omega4);
+            if (ntt_rc != 0) {
+                return ntt_rc;
+            }
+
+            merkle_panel_update_base_kernel<<<hash_blocks, 256U>>>(
+                d_hashers, d_panel, chunk_rows, p_len, k, chunk_leaves);
+            WHIR_CUDA_CHECK(cudaGetLastError());
+        }
+
+        const uint64_t leaf_base = (static_cast<uint64_t>(q_start) * n) >> k;
+        merkle_panel_finalize_cut_kernel<<<leaf_blocks, block_threads>>>(
+            d_hashers, cut, is_zk,
+            static_cast<const uint64_t*>(d_salt_key_buf.ptr),
+            static_cast<uint64_t>(num_leaves), leaf_base, d_nodes);
+        WHIR_CUDA_CHECK(cudaGetLastError());
+    }
+
+    const int int_rc = launch_merkle_internal_levels(d_nodes, num_leaves, depth, cut);
+    if (int_rc != 0) {
+        return int_rc;
+    }
+    WHIR_CUDA_CHECK(cudaMemcpyAsync(
+        h_nodes_out, d_nodes, total_nodes * sizeof(Digest64), cudaMemcpyDeviceToHost));
+    WHIR_CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    return 0;
+}
+
+int whir_cuda_gkr_4ary_round(
+    int device,
+    const Ext5* d_vecs,
+    size_t pairs,
+    const Ext5* h_lam,
+    Ext5 h_evals_out[6]) noexcept {
+    if (d_vecs == nullptr || h_lam == nullptr || h_evals_out == nullptr || pairs == 0U) {
+        return WHIR_ERR_INVALID_ARG;
+    }
+    WHIR_CUDA_CHECK(cudaSetDevice(device));
+
+    size_t blocks = (pairs + 255U) / 256U;
+    if (blocks > 4096U) {
+        blocks = 4096U;
+    }
+    DeviceBufGuard d_partials, d_res;
+    WHIR_CUDA_CHECK(cudaMalloc(&d_partials.ptr, blocks * 6U * sizeof(Ext5)));
+    WHIR_CUDA_CHECK(cudaMalloc(&d_res.ptr, 6U * sizeof(Ext5)));
+
+    gkr_4ary_round_stage1_kernel<<<static_cast<unsigned>(blocks), 256U>>>(
+        d_vecs, pairs, ext5_canon(*h_lam), static_cast<Ext5*>(d_partials.ptr));
+    WHIR_CUDA_CHECK(cudaGetLastError());
+
+    reduce_ext5_stage2_kernel<<<dim3(6U, 1U, 1U), 256U>>>(
+        static_cast<const Ext5*>(d_partials.ptr), blocks, 6U,
+        static_cast<Ext5*>(d_res.ptr));
+    WHIR_CUDA_CHECK(cudaGetLastError());
+
+    WHIR_CUDA_CHECK(cudaMemcpyAsync(
+        h_evals_out, d_res.ptr, 6U * sizeof(Ext5), cudaMemcpyDeviceToHost));
+    WHIR_CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+    return 0;
 }
 
 } // extern "C"

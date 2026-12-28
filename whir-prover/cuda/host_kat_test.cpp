@@ -501,10 +501,79 @@ int main() {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // Section 5: Option D2 `4`-Ary GKR + `Blake2b512Chip` Routing + `Ext5ArithChip` FMA
+    // ------------------------------------------------------------------------
+    {
+        const uint32_t pairs = read_pod<uint32_t>();
+        const uint32_t len = 2U * pairs;
+        std::vector<Ext5> eq_l(len);
+        std::vector<Ext5> cn[4], cd[4];
+        read_bytes(eq_l.data(), len * sizeof(Ext5));
+        for (int c = 0; c < 4; ++c) {
+            cn[c].resize(len);
+            read_bytes(cn[c].data(), len * sizeof(Ext5));
+        }
+        for (int c = 0; c < 4; ++c) {
+            cd[c].resize(len);
+            read_bytes(cd[c].data(), len * sizeof(Ext5));
+        }
+        const Ext5 lam = read_pod<Ext5>();
+        Ext5 exp_gkr4[6];
+        read_bytes(exp_gkr4, 6 * sizeof(Ext5));
+
+        Ext5 got_gkr4[6] = {
+            ext5_zero(), ext5_zero(), ext5_zero(),
+            ext5_zero(), ext5_zero(), ext5_zero(),
+        };
+        for (size_t p = 0; p < pairs; ++p) {
+            Ext5 n0[4], n1[4], d0[4], d1[4], loc[6];
+            for (int c = 0; c < 4; ++c) {
+                n0[c] = cn[c][2 * p];
+                n1[c] = cn[c][2 * p + 1];
+                d0[c] = cd[c][2 * p];
+                d1[c] = cd[c][2 * p + 1];
+            }
+            eval_gkr_4ary_pair(
+                eq_l[2 * p], eq_l[2 * p + 1], n0, n1, d0, d1, lam, loc);
+            for (int t = 0; t < 6; ++t) {
+                got_gkr4[t] = ext5_add(got_gkr4[t], loc[t]);
+            }
+        }
+        for (int t = 0; t < 6; ++t) {
+            if (!ext5_eq(got_gkr4[t], exp_gkr4[t])) die("Option D2 4-ary GKR round mismatch");
+        }
+
+        const uint32_t n_route = read_pod<uint32_t>();
+        for (uint32_t i = 0; i < n_route; ++i) {
+            const uint64_t g = read_pod<uint64_t>();
+            const uint64_t exp_pa = read_pod<uint64_t>();
+            const uint64_t exp_pb = read_pod<uint64_t>();
+            const uint64_t exp_pc = read_pod<uint64_t>();
+            const uint64_t exp_pd = read_pod<uint64_t>();
+            size_t pa = 0, pb = 0, pc = 0, pd = 0;
+            if (!blake2b_pred_macro_rows_cu(static_cast<size_t>(g), pa, pb, pc, pd) ||
+                pa != exp_pa || pb != exp_pb || pc != exp_pc || pd != exp_pd) {
+                die("Option D2 Blake2b512Chip predecessor routing mismatch");
+            }
+        }
+
+        Ext5 a[5], b[5], d[5], o[5], exp_res[5], got_res[5];
+        read_bytes(a, 5 * sizeof(Ext5));
+        read_bytes(b, 5 * sizeof(Ext5));
+        read_bytes(d, 5 * sizeof(Ext5));
+        read_bytes(o, 5 * sizeof(Ext5));
+        read_bytes(exp_res, 5 * sizeof(Ext5));
+        eval_ext5_fma_residual(a, b, d, o, got_res);
+        for (int i = 0; i < 5; ++i) {
+            if (!ext5_eq(got_res[i], exp_res[i])) die("Option D2 Ext5ArithChip FMA residual mismatch");
+        }
+    }
+
     std::printf(
         "PASS: C++ CUDA host KAT parity 100%% bit-identical across %u Ext5 ops, "
         "33 two-adic roots, %u BLAKE2b domains, %u ZK salts, node+PoW, %u NTT+Merkle cases, "
-        "deg-2 WHIR sumcheck+fold, and Hop-4 AIR+GKR evaluators!\n",
+        "deg-2 WHIR sumcheck+fold, Hop-4 AIR+GKR, and Option D2 4-ary GKR + Blake2b routing + Ext5 FMA!\n",
         n_ext5_cases, n_b2b_cases, n_salt_cases, n_ntt_cases);
     return 0;
 }

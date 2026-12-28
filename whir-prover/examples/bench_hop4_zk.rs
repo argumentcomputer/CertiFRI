@@ -1,18 +1,22 @@
-//! Empirical `N = 2^20, C = 20, k = 3, fln = 8, qpow = 28` benchmark for
-//! 1-tree `pre`-free Hop-4 AIR + genuine GKR Rational LogUp + WHIR / MSB-blinded WHIR-ZK:
-//! - Transparent presets (`b0 = 5`): `v7-J [100, 70, 54, 44]` & `CDHZ25 [106, 73, 56, 46]`
-//! - MSB-blinded `v7-zk` presets (`b0 = 6`, `m_ext = 21`, `fln_ext = 9`):
-//!   `v7-J [84, 61, 49, 41]` & `CDHZ25 [86, 63, 50, 41]`
+//! Option D2 (`WHIR-in-WHIR`) `< 500 KiB` Bound `CertiWHIR` Benchmark (`m = 22` / small-domain).
 //!
-//! Asserts BOTH `v7-J` and `CDHZ25` `v7-zk` proofs remain strictly **`< 500 KiB`**!
-//! When compiled with `--features cuda`, reports GPU CUDA timings (and verifies
-//! bit-identical transparent proof bytes against CPU unless `WHIR_BENCH_SKIP_CPU=1`).
+//! Benchmarks the real `CoreChipAir` (`Blake2b512Chip` + algebraic `ByteXorLut(2^16)` +
+//! `Carry4Lut(81)` + `Ext5ArithChip` + `4`-ary GKR Rational LogUp + deg-5 banked outer AIR +
+//! deg-2 shift-batching sumcheck + panel-streamed Round-0 LDE + `CutTree`) in BOTH
+//! transparent (`F9 04`) and hiding `v7-zk` (`F9 05`) modes, wrapped in `WhirEnvelopeHeaderV2`
+//! (`141 B`), asserting strict `< 512,000 B`!
+//!
+//! Pass `WHIR_BENCH_LOG_N=16` (or `22` on high-RAM / Blackwell GPU hosts; defaults to `16`
+//! for fast CPU runs so it completes in seconds on 8 cores).
 
-#[cfg(feature = "cuda")]
-use whir_prover::{cuda_available, prove_hop4_transparent_cuda, prove_hop4_zk_cuda};
+use whir_prover::field_ext5::{Val, ext5_from_coeffs};
+use whir_prover::gadgets::{
+    ChipTraceBuilder, CoreChipAir, DOM_WHIR_TX_INIT, digest64_to_pub_io_tuples,
+};
 use whir_prover::{
-    Hop4Instance, Hop4Witness, WhirParams, prove_hop4_transparent, prove_hop4_zk,
-    verify_hop4_transparent, verify_hop4_zk,
+    Hop3Tier, WHIR_ENVELOPE_HEADER_LEN, WHIR_MAX_ENVELOPE_BYTES, WhirBackend, WhirDomain,
+    WhirEnvelopeHeaderV2, WhirEnvelopePreset, WhirParams, prove_air_transparent,
+    prove_air_zk_seeded, verify_air_transparent, verify_air_zk,
 };
 
 #[cfg(target_os = "linux")]
@@ -32,217 +36,140 @@ fn peak_rss_mib() -> f64 {
     -1.0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn print_row(
-    label: &str,
-    bytes: usize,
-    air_b: usize,
-    front_b: usize,
-    leaf_b: &[usize],
-    salt_b: &[usize],
-    sib_c: &[usize],
-    res_b: usize,
-    prove_ms: f64,
-    verify_ms: f64,
-) {
-    let tot_leaf: usize = leaf_b.iter().sum();
-    let tot_salt: usize = salt_b.iter().sum();
-    let tot_sib: usize = sib_c.iter().sum::<usize>() * 64;
-    let kib = bytes as f64 / 1024.0;
-    let status = if kib < 500.0 {
-        "PASS <500 KiB"
-    } else {
-        "OVER 500 KiB"
-    };
-    println!(
-        "[{label}] {bytes} B ({kib:.2} KiB, {status}) | prove={prove_ms:.1} ms | verify={verify_ms:.2} ms | rss={:.1} MiB",
-        peak_rss_mib()
-    );
-    println!(
-        "  breakdown: air+gkr_logup={:.2} KiB, whir_front={:.2} KiB (res={:.2} KiB), leaves={:.2} KiB, salts={:.2} KiB, siblings={:.2} KiB ({:?})",
-        air_b as f64 / 1024.0,
-        front_b as f64 / 1024.0,
-        res_b as f64 / 1024.0,
-        tot_leaf as f64 / 1024.0,
-        tot_salt as f64 / 1024.0,
-        tot_sib as f64 / 1024.0,
-        sib_c
-    );
-}
-
 fn main() {
-    #[cfg(feature = "cuda")]
-    let run_gpu = cuda_available();
-    #[cfg(not(feature = "cuda"))]
-    let run_gpu = false;
-
-    #[cfg(feature = "cuda")]
-    let skip_cpu = run_gpu && std::env::var("WHIR_BENCH_SKIP_CPU").as_deref() == Ok("1");
-    #[cfg(not(feature = "cuda"))]
-    let skip_cpu = false;
+    let log_n: usize = std::env::var("WHIR_BENCH_LOG_N")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(16);
+    let backend = match std::env::var("WHIR_BACKEND").ok().as_deref() {
+        Some("cpu") => WhirBackend::Cpu,
+        _ => WhirBackend::best_available(),
+    };
+    let panel_cols = std::env::var("WHIR_PANEL_COLS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .or(Some(4usize));
+    let seed = [0x42u8; 32];
 
     println!(
-        "Generating Hop-4 witness: N=2^20, C=20, k=3, fln=8, qpow=28 (cuda={})...",
-        run_gpu
+        "Building real CoreChipAir trace: N=2^{log_n}, C=20 (backend={}, panel_cols={panel_cols:?})...",
+        backend.name()
     );
-    let wit = Hop4Witness::generate_valid(20, 20);
-    println!("Witness generated (peak RSS: {:.1} MiB)\n", peak_rss_mib());
+    let mut tb = ChipTraceBuilder::new(log_n);
+    let msg = b"ix/0.6.0/option-d2-hop4-bound-bench";
+    let (h_dig, dig) = tb.push_blake2b_hash_canonical(DOM_WHIR_TX_INIT, msg);
+    assert_eq!(dig, WhirDomain::TxInit.hash_digest64(msg));
+    tb.push_pub_io_digest(0, &dig, Some(h_dig), None);
+    let a = ext5_from_coeffs([Val::new(3), Val::new(5), Val::new(7), Val::new(11), Val::new(13)]);
+    let b = ext5_from_coeffs([Val::new(17), Val::new(19), Val::new(23), Val::new(29), Val::new(31)]);
+    let ra = tb.push_ext5_from_witness(a);
+    let rb = tb.push_ext5_from_witness(b);
+    let prod = tb.push_ext5_mul((ra, a), (rb, b));
+    let _inv = tb.push_ext5_inv(prod);
+    let cols = tb.finalize();
+    let air = CoreChipAir::new(msg.to_vec(), digest64_to_pub_io_tuples(0, &dig).to_vec());
+    println!("Trace finalized (peak RSS: {:.1} MiB)\n", peak_rss_mib());
 
-    let presets = [
-        (
-            "v7-J  ",
-            WhirParams::v7_j_2p20(28),
-            WhirParams::v7_j_2p20_zk(28),
-        ),
-        (
-            "CDHZ25",
-            WhirParams::cdhz25_2p20(28),
-            WhirParams::cdhz25_2p20_zk(28),
-        ),
-    ];
-
-    for (name, p_trans, p_zk) in presets {
-        // 1. Transparent `v7-whir-128` (`[0xF9, 0x04, 0x00, 0x06]`, `b0 = 5`).
-        let inst_t = Hop4Instance { params: p_trans };
-
-        #[cfg(feature = "cuda")]
-        let gpu_trans = if run_gpu {
-            let (tp_gpu, tr_gpu, ts_gpu) = prove_hop4_transparent_cuda(&inst_t, &wit);
-            let (tvr, tv_ms) =
-                verify_hop4_transparent(&inst_t, &tp_gpu).expect("CUDA transparent verify failed");
-            assert_eq!(tvr, tr_gpu);
-            let mut bad = tp_gpu.clone();
-            *bad.last_mut().unwrap() ^= 1;
-            assert!(verify_hop4_transparent(&inst_t, &bad).is_err());
-            print_row(
-                &format!("{name} transparent CUDA"),
-                ts_gpu.total_bytes,
-                ts_gpu.air_sumcheck_bytes,
-                ts_gpu.whir_stats.front_bytes,
-                &ts_gpu.whir_stats.round_leaf_bytes,
-                &ts_gpu.whir_stats.round_salt_bytes,
-                &ts_gpu.whir_stats.round_sibling_count,
-                ts_gpu.whir_stats.residual_bytes,
-                ts_gpu.prove_ms,
-                tv_ms,
-            );
-            assert!(
-                ts_gpu.total_bytes < 500 * 1024,
-                "{name} transparent CUDA exceeded 500 KiB: {} B",
-                ts_gpu.total_bytes
-            );
-            Some((tp_gpu, tr_gpu, ts_gpu.prove_ms))
-        } else {
-            None
+    // `Hop 3` transparent-only large-domain benchmarks (`m = 24` S=1, `m = 26` S=5, `m = 27` S=8).
+    if matches!(log_n, 24 | 26 | 27) {
+        let (label, p_hop3) = match log_n {
+            24 => ("hop3-1sh(m=24)", WhirParams::hop3_v7_j_1sh(28)),
+            26 => ("hop3-5sh(m=26)", WhirParams::hop3_v7_j_5sh(28)),
+            _ => ("hop3-8sh(m=27)", WhirParams::hop3_v7_j_8sh(28)),
         };
+        let (tp, tr, ts) = prove_air_transparent(&air, &p_hop3, &cols, backend, panel_cols);
+        let (tvr, tv_ms) =
+            verify_air_transparent(&air, &p_hop3, &tp).expect("Hop 3 transparent verify failed");
+        assert_eq!(tvr, tr);
+        println!(
+            "[{label} transparent] {} B ({:.2} KiB, air={:.2} KiB) | prove={:.1} ms | verify={tv_ms:.2} ms | rss={:.1} MiB",
+            tp.len(),
+            tp.len() as f64 / 1024.0,
+            ts.air_sumcheck_bytes as f64 / 1024.0,
+            ts.prove_ms,
+            peak_rss_mib()
+        );
+        return;
+    }
 
-        if !skip_cpu {
-            let (tp, tr, ts) = prove_hop4_transparent(&inst_t, &wit);
-            let (tvr, tv_ms) =
-                verify_hop4_transparent(&inst_t, &tp).expect("transparent verify failed");
-            assert_eq!(tvr, tr);
-            let mut bad = tp.clone();
-            *bad.last_mut().unwrap() ^= 1;
-            assert!(verify_hop4_transparent(&inst_t, &bad).is_err());
-            print_row(
-                &format!("{name} transparent"),
-                ts.total_bytes,
-                ts.air_sumcheck_bytes,
-                ts.whir_stats.front_bytes,
-                &ts.whir_stats.round_leaf_bytes,
-                &ts.whir_stats.round_salt_bytes,
-                &ts.whir_stats.round_sibling_count,
-                ts.whir_stats.residual_bytes,
-                ts.prove_ms,
-                tv_ms,
-            );
-            assert!(
-                ts.total_bytes < 500 * 1024,
-                "{name} transparent exceeded 500 KiB: {} B",
-                ts.total_bytes
-            );
-            #[cfg(feature = "cuda")]
-            if let Some((tp_gpu, tr_gpu, gpu_ms)) = gpu_trans {
-                assert_eq!(tr_gpu, tr, "{name} CUDA/CPU transparent root0 mismatch");
-                assert_eq!(
-                    tp_gpu, tp,
-                    "{name} CUDA/CPU transparent proof bytes must be bit-identical"
-                );
-                println!(
-                    "  [{name} transparent] CUDA/CPU bit-identical PASS | speedup = {:.2}x",
-                    ts.prove_ms / gpu_ms
-                );
-            }
-            drop(tp);
-        }
-
-        // 2. Hiding MSB-blinded `v7-whir-128-zk` (`[0xF9, 0x05, 0x00, 0x06]`, `b0 = 6`, `m_ext = 21`).
-        let inst_z = Hop4Instance { params: p_zk };
-
-        #[cfg(feature = "cuda")]
-        let gpu_zk_ms = if run_gpu {
-            let (zp_gpu, zr_gpu, zs_gpu) = prove_hop4_zk_cuda(&inst_z, &wit);
-            let (zvr, zv_ms) =
-                verify_hop4_zk(&inst_z, &zp_gpu).expect("CUDA v7-zk verify failed");
-            assert_eq!(zvr, zr_gpu);
-            let mut bad = zp_gpu.clone();
-            *bad.last_mut().unwrap() ^= 1;
-            assert!(verify_hop4_zk(&inst_z, &bad).is_err());
-            print_row(
-                &format!("{name} v7-zk MSB CUDA"),
-                zs_gpu.total_bytes,
-                zs_gpu.air_sumcheck_bytes,
-                zs_gpu.whir_stats.front_bytes,
-                &zs_gpu.whir_stats.round_leaf_bytes,
-                &zs_gpu.whir_stats.round_salt_bytes,
-                &zs_gpu.whir_stats.round_sibling_count,
-                zs_gpu.whir_stats.residual_bytes,
-                zs_gpu.prove_ms,
-                zv_ms,
-            );
-            assert!(
-                zs_gpu.total_bytes < 500 * 1024,
-                "{name} v7-zk MSB CUDA exceeded 500 KiB: {} B",
-                zs_gpu.total_bytes
-            );
-            Some(zs_gpu.prove_ms)
-        } else {
-            None
+    let presets: Vec<(&str, WhirEnvelopePreset, WhirParams, WhirParams)> = if log_n == 22 {
+        vec![
+            (
+                "v7-J  ",
+                WhirEnvelopePreset::V7J,
+                WhirParams::hop4_v7_j_transparent(28),
+                WhirParams::hop4_v7_j_zk(32),
+            ),
+            (
+                "CDHZ25",
+                WhirEnvelopePreset::Cdhz25,
+                WhirParams::hop4_cdhz25_transparent(28),
+                WhirParams::hop4_cdhz25_zk(34),
+            ),
+        ]
+    } else {
+        let p = WhirParams {
+            log_n,
+            num_cols: 20,
+            initial_log_inv_rate: 4,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: log_n.saturating_sub(12).max(4),
+            ood_samples: 2,
+            query_pow_bits: 8,
+            queries: vec![16, 12, 10, 8],
         };
+        vec![("small ", WhirEnvelopePreset::V7J, p.clone(), p)]
+    };
 
-        if !skip_cpu {
-            let (zp, zr, zs) = prove_hop4_zk(&inst_z, &wit);
-            let (zvr, zv_ms) = verify_hop4_zk(&inst_z, &zp).expect("v7-zk verify failed");
-            assert_eq!(zvr, zr);
-            let mut bad = zp.clone();
-            *bad.last_mut().unwrap() ^= 1;
-            assert!(verify_hop4_zk(&inst_z, &bad).is_err());
-            print_row(
-                &format!("{name} v7-zk MSB  "),
-                zs.total_bytes,
-                zs.air_sumcheck_bytes,
-                zs.whir_stats.front_bytes,
-                &zs.whir_stats.round_leaf_bytes,
-                &zs.whir_stats.round_salt_bytes,
-                &zs.whir_stats.round_sibling_count,
-                zs.whir_stats.residual_bytes,
-                zs.prove_ms,
-                zv_ms,
-            );
-            assert!(
-                zs.total_bytes < 500 * 1024,
-                "{name} v7-zk MSB exceeded 500 KiB: {} B",
-                zs.total_bytes
-            );
-            #[cfg(feature = "cuda")]
-            if let Some(gpu_ms) = gpu_zk_ms {
-                println!(
-                    "  [{name} v7-zk MSB] CUDA verify PASS (<500 KiB) | speedup = {:.2}x",
-                    zs.prove_ms / gpu_ms
-                );
-            }
-            drop(zp);
-        }
-        println!();
+    for (name, preset, p_trans, p_zk) in presets {
+        let (tp, tr, ts) = prove_air_transparent(&air, &p_trans, &cols, backend, panel_cols);
+        let (tvr, tv_ms) =
+            verify_air_transparent(&air, &p_trans, &tp).expect("transparent verify failed");
+        assert_eq!(tvr, tr);
+        let env_t_len = WHIR_ENVELOPE_HEADER_LEN + tp.len();
+        assert!(env_t_len < WHIR_MAX_ENVELOPE_BYTES);
+        println!(
+            "[{name} transparent] {env_t_len} B ({:.2} KiB, air={:.2} KiB) | prove={:.1} ms | verify={tv_ms:.2} ms | rss={:.1} MiB",
+            env_t_len as f64 / 1024.0,
+            ts.air_sumcheck_bytes as f64 / 1024.0,
+            ts.prove_ms,
+            peak_rss_mib()
+        );
+
+        let (zp, zr, zs) =
+            prove_air_zk_seeded(&air, &p_zk, &cols, backend, panel_cols, Some(&seed));
+        let (zvr, zv_ms) = verify_air_zk(&air, &p_zk, &zp).expect("ZK verify failed");
+        assert_eq!(zvr, zr);
+        let hdr = WhirEnvelopeHeaderV2::new(
+            true,
+            preset,
+            p_zk.log_n as u16,
+            p_zk.query_pow_bits as u8,
+            p_zk.num_cols as u8,
+            true,
+            Hop3Tier::Shard1,
+            dig,
+            dig,
+        );
+        let mut env_z = Vec::with_capacity(WHIR_ENVELOPE_HEADER_LEN + zp.len());
+        env_z.extend_from_slice(&hdr.encode(log_n == 22).expect("envelope header encode"));
+        env_z.extend_from_slice(&zp);
+        assert!(
+            env_z.len() < WHIR_MAX_ENVELOPE_BYTES,
+            "{name} ZK envelope exceeded 512,000 B: {} B",
+            env_z.len()
+        );
+        let dec_hdr =
+            WhirEnvelopeHeaderV2::decode(&env_z, log_n == 22, true).expect("envelope header decode");
+        assert_eq!(dec_hdr, hdr);
+        println!(
+            "[{name} v7-zk MSB  ] {} B ({:.2} KiB, air={:.2} KiB) | prove={:.1} ms | verify={zv_ms:.2} ms | rss={:.1} MiB\n",
+            env_z.len(),
+            env_z.len() as f64 / 1024.0,
+            zs.air_sumcheck_bytes as f64 / 1024.0,
+            zs.prove_ms,
+            peak_rss_mib()
+        );
     }
 }

@@ -36,6 +36,219 @@ pub fn eq_eval(a: &[Ext5], b: &[Ext5]) -> Ext5 {
     acc
 }
 
+/// Multilinear extension of the 1-step successor relation `int(z) == int(y) + 1`
+/// on `{0, 1}^k` (LSB-first):
+/// `eq_succ(y, z) = Σ_{j=0}^{k-1} (∏_{i<j} y_i (1 - z_i)) * (1 - y_j) z_j * (∏_{i>j} eq(y_i, z_i))`.
+///
+/// Evaluates in `O(k)` field operations; equals `0` whenever `z = 0^k` or `y = 1^k`.
+pub fn eq_succ(y: &[Ext5], z: &[Ext5]) -> Ext5 {
+    assert_eq!(y.len(), z.len());
+    let k = y.len();
+    if k == 0 {
+        return Ext5::ZERO;
+    }
+    // Suffix products `suf[j] = ∏_{i=j}^{k-1} eq(y_i, z_i)`.
+    let mut suf = vec![Ext5::ONE; k + 1];
+    for j in (0..k).rev() {
+        let eq_j = (Ext5::ONE - y[j]) * (Ext5::ONE - z[j]) + y[j] * z[j];
+        suf[j] = suf[j + 1] * eq_j;
+    }
+    let mut acc = Ext5::ZERO;
+    let mut pref = Ext5::ONE;
+    for j in 0..k {
+        acc += pref * (Ext5::ONE - y[j]) * z[j] * suf[j + 1];
+        pref *= y[j] * (Ext5::ONE - z[j]);
+    }
+    acc
+}
+
+#[inline]
+fn eq_lane2(p: &[Ext5], lane: usize) -> Ext5 {
+    let e0 = if (lane & 1) == 0 {
+        Ext5::ONE - p[0]
+    } else {
+        p[0]
+    };
+    let e1 = if (lane & 2) == 0 {
+        Ext5::ONE - p[1]
+    } else {
+        p[1]
+    };
+    e0 * e1
+}
+
+#[inline]
+fn rot_p1_lane2(z_l: &[Ext5], y_l: &[Ext5]) -> Ext5 {
+    let mut acc = Ext5::ZERO;
+    for l in 0..4usize {
+        acc += eq_lane2(z_l, l) * eq_lane2(y_l, (l + 1) & 3);
+    }
+    acc
+}
+
+#[inline]
+fn rot_m1_lane2(z_l: &[Ext5], y_l: &[Ext5]) -> Ext5 {
+    let mut acc = Ext5::ZERO;
+    for l in 0..4usize {
+        acc += eq_lane2(z_l, l) * eq_lane2(y_l, (l + 3) & 3);
+    }
+    acc
+}
+
+/// Exact `Blake2b512Chip` predecessor macro-row indices `(π_a, π_b, π_c, π_d)` for
+/// macro-row `g = 4 * h + L` (`whir-d2-interface-spec.md` §1.3). Returns `None` when `h == 0` (`g < 4`).
+#[inline]
+pub fn blake2b_pred_macro_rows(g: usize) -> Option<(usize, usize, usize, usize)> {
+    let h = g >> 2;
+    if h == 0 {
+        return None;
+    }
+    let l = g & 3;
+    let base = (h - 1) << 2;
+    let pa = base | l;
+    let pc = base | (l ^ 2);
+    let (pb, pd) = if (h & 1) == 0 {
+        (base | ((l + 1) & 3), base | ((l + 3) & 3))
+    } else {
+        (base | ((l + 3) & 3), base | ((l + 1) & 3))
+    };
+    Some((pa, pb, pc, pd))
+}
+
+/// Verifier `O(m')` multilinear kernel `eq_π_a(z_hi, y)` matching `π_a(h, L) = (h - 1, L)`.
+pub fn eq_pi_a(z_hi: &[Ext5], y: &[Ext5]) -> Ext5 {
+    assert_eq!(z_hi.len(), y.len());
+    assert!(z_hi.len() >= 3, "macro-row dimension m' = m - 2 must be >= 3");
+    eq_eval(&z_hi[..2], &y[..2]) * eq_succ(&y[2..], &z_hi[2..])
+}
+
+/// Verifier `O(m')` multilinear kernel `eq_π_c(z_hi, y)` matching `π_c(h, L) = (h - 1, L ^ 2)`.
+pub fn eq_pi_c(z_hi: &[Ext5], y: &[Ext5]) -> Ext5 {
+    assert_eq!(z_hi.len(), y.len());
+    assert!(z_hi.len() >= 3);
+    let e0 = (Ext5::ONE - z_hi[0]) * (Ext5::ONE - y[0]) + z_hi[0] * y[0];
+    let e1 = z_hi[1] * (Ext5::ONE - y[1]) + (Ext5::ONE - z_hi[1]) * y[1];
+    e0 * e1 * eq_succ(&y[2..], &z_hi[2..])
+}
+
+/// Verifier `O(m')` multilinear kernel `eq_π_b(z_hi, y)` matching
+/// `π_b(h, L) = (h - 1, if h_0 == 0 then (L + 1) & 3 else (L + 3) & 3)`.
+pub fn eq_pi_b(z_hi: &[Ext5], y: &[Ext5]) -> Ext5 {
+    assert_eq!(z_hi.len(), y.len());
+    assert!(z_hi.len() >= 3);
+    let z_h0 = z_hi[2];
+    let y_h0 = y[2];
+    let even_term = (Ext5::ONE - z_h0)
+        * y_h0
+        * eq_succ(&y[3..], &z_hi[3..])
+        * rot_p1_lane2(&z_hi[..2], &y[..2]);
+    let odd_term = z_h0
+        * (Ext5::ONE - y_h0)
+        * eq_eval(&z_hi[3..], &y[3..])
+        * rot_m1_lane2(&z_hi[..2], &y[..2]);
+    even_term + odd_term
+}
+
+/// Verifier `O(m')` multilinear kernel `eq_π_d(z_hi, y)` matching
+/// `π_d(h, L) = (h - 1, if h_0 == 0 then (L + 3) & 3 else (L + 1) & 3)`.
+pub fn eq_pi_d(z_hi: &[Ext5], y: &[Ext5]) -> Ext5 {
+    assert_eq!(z_hi.len(), y.len());
+    assert!(z_hi.len() >= 3);
+    let z_h0 = z_hi[2];
+    let y_h0 = y[2];
+    let even_term = (Ext5::ONE - z_h0)
+        * y_h0
+        * eq_succ(&y[3..], &z_hi[3..])
+        * rot_m1_lane2(&z_hi[..2], &y[..2]);
+    let odd_term = z_h0
+        * (Ext5::ONE - y_h0)
+        * eq_eval(&z_hi[3..], &y[3..])
+        * rot_p1_lane2(&z_hi[..2], &y[..2]);
+    even_term + odd_term
+}
+
+/// Evaluates the 3 verifier shift-batching weights `[w_A, w_B, w_C]` at `z_whir` (`len = m`)
+/// matching `whir-d2-interface-spec.md` §4.3 step 5 in `O(m)` field operations:
+/// - `w_A`: cols `0..7`  (`cur + mu_a * bank2 * eq_π_a + mu_b * bank3 * eq_π_b`)
+/// - `w_B`: cols `8..15` (`cur + mu_c * bank2 * eq_π_c + mu_d * bank3 * eq_π_d`)
+/// - `w_C`: cols `16..19` (`cur`)
+#[allow(clippy::too_many_arguments)]
+pub fn eval_shift_batch_weights(
+    z_whir: &[Ext5],
+    z_0: Ext5,
+    z_1: Ext5,
+    z_hi: &[Ext5],
+    mu_a: Ext5,
+    mu_b: Ext5,
+    mu_c: Ext5,
+    mu_d: Ext5,
+) -> [Ext5; 3] {
+    assert_eq!(z_whir.len(), z_hi.len() + 2);
+    let xb = &z_whir[..2];
+    let xhi = &z_whir[2..];
+    let base = eq_eval(&[z_0, z_1], xb) * eq_eval(z_hi, xhi);
+    let bank2 = eq_lane2(xb, 2); // (b_0=0, b_1=1)
+    let bank3 = eq_lane2(xb, 3); // (b_0=1, b_1=1)
+    let pa = eq_pi_a(z_hi, xhi);
+    let pb = eq_pi_b(z_hi, xhi);
+    let pc = eq_pi_c(z_hi, xhi);
+    let pd = eq_pi_d(z_hi, xhi);
+    let w_a = base + mu_a * bank2 * pa + mu_b * bank3 * pb;
+    let w_b = base + mu_c * bank2 * pc + mu_d * bank3 * pd;
+    let w_c = base;
+    [w_a, w_b, w_c]
+}
+
+/// Builds the 3 length-`2^m` weight tables `[w_A, w_B, w_C]` for the degree-2
+/// shift-batching sumcheck (`whir-d2-interface-spec.md` §4.3 step 5) in `O(2^m)` time.
+#[allow(clippy::too_many_arguments)]
+pub fn build_shift_batch_weight_tables(
+    z_0: Ext5,
+    z_1: Ext5,
+    z_hi: &[Ext5],
+    mu_a: Ext5,
+    mu_b: Ext5,
+    mu_c: Ext5,
+    mu_d: Ext5,
+) -> [Vec<Ext5>; 3] {
+    let m_hi = z_hi.len();
+    let num_macro = 1usize << m_hi;
+    let n = num_macro << 2;
+    let eq_zhi = eq_table(z_hi);
+    let eq_b = [
+        (Ext5::ONE - z_0) * (Ext5::ONE - z_1),
+        z_0 * (Ext5::ONE - z_1),
+        (Ext5::ONE - z_0) * z_1,
+        z_0 * z_1,
+    ];
+
+    let mut w_a = vec![Ext5::ZERO; n];
+    let mut w_b = vec![Ext5::ZERO; n];
+    let mut w_c = vec![Ext5::ZERO; n];
+
+    // Base term `eq((z_0, z_1), bank) * eq(z_hi, g)` across all macro-rows.
+    for (g, &eg) in eq_zhi.iter().enumerate().take(num_macro) {
+        let base_row = g << 2;
+        for b in 0..4usize {
+            let v = eq_b[b] * eg;
+            w_a[base_row + b] = v;
+            w_b[base_row + b] = v;
+            w_c[base_row + b] = v;
+        }
+    }
+
+    // Shifted terms via exact bijection scatter: `eq_π(z_hi, π(g)) = eq(z_hi, g)` for `g >= 4`.
+    for (g, &eg) in eq_zhi.iter().enumerate().take(num_macro).skip(4) {
+        let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+        w_a[(pa << 2) + 2] += mu_a * eg;
+        w_a[(pb << 2) + 3] += mu_b * eg;
+        w_b[(pc << 2) + 2] += mu_c * eg;
+        w_b[(pd << 2) + 3] += mu_d * eg;
+    }
+
+    [w_a, w_b, w_c]
+}
+
 /// Builds the full `2^point.len()` equality table `eq(point, ·)` in LSB-first order:
 /// `table[i] = ∏_j ((1 - point[j]) if bit_j(i) == 0 else point[j])`.
 pub fn eq_table(point: &[Ext5]) -> Vec<Ext5> {
@@ -277,7 +490,7 @@ pub fn verify_sumcheck_rounds(
 pub fn interpolate_small_nodes(evals: &[Ext5]) -> Vec<Ext5> {
     let n = evals.len();
     let mut coeffs = vec![Ext5::ZERO; n];
-    for i in 0..n {
+    for (i, &eval_i) in evals.iter().enumerate().take(n) {
         let mut basis = vec![Ext5::ZERO; n];
         basis[0] = Ext5::ONE;
         let mut denom = Ext5::ONE;
@@ -293,7 +506,7 @@ pub fn interpolate_small_nodes(evals: &[Ext5]) -> Vec<Ext5> {
             }
             basis[0] = -xj * basis[0];
         }
-        let scale = evals[i] * denom.inverse();
+        let scale = eval_i * denom.inverse();
         for k in 0..n {
             coeffs[k] += scale * basis[k];
         }
@@ -351,12 +564,12 @@ pub fn recv_sumcheck_poly(
     let mut coeffs = vec![Ext5::ZERO; deg + 1];
     let mut payload = Vec::with_capacity(deg * 40);
     let mut hi_sum = Ext5::ZERO;
-    for i in 0..=deg {
+    for (i, coeff_slot) in coeffs.iter_mut().enumerate().take(deg + 1) {
         if i == 1 {
             continue;
         }
         let c = reader.read_ext5()?;
-        coeffs[i] = c;
+        *coeff_slot = c;
         payload.extend_from_slice(&ext5_to_le_bytes(c));
         if i >= 2 {
             hi_sum += c;

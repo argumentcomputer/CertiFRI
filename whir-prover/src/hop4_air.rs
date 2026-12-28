@@ -1,149 +1,58 @@
-//! 1-tree `pre`-free Hop-4 sumcheck-for-AIR + genuine GKR Rational LogUp over
-//! `whir-prover` (`N = 2^20`, `C = 20` base-field columns, `k = 3`, `fln = 8`,
-//! `qpow = 28`, `v7-J` & `CDHZ25` `< 500 KiB` in BOTH transparent and `v7-zk`!).
+//! Generic `C = 20`-column, `4`-row LSB-banked AIR + `4`-ary GKR Rational LogUp +
+//! degree-5 outer AIR + degree-2 shift-batching sumcheck engine over unmodified
+//! `CertiWHIR` (`whir-d2-interface-spec.md` §4.3).
 //!
-//! ## Security guarantees (closes `P0-1.1`, `P0-1.2`, `P1-1.1`, and `P0-1.A`):
-//! 1. **Commit `root_0` FIRST:** all `C = 20` witness columns (MSB-blinded in ZK
-//!    mode, together with the 5 base columns of `g_ext`) are committed in `root_0`
-//!    and absorbed into the Hop-4 transcript BEFORE sampling any LogUp (`α_lu`) or
-//!    AIR (`τ, ζ`) challenges.
-//! 2. **Genuine GKR Rational LogUp (`P1-1.1`) + ZK-GKR (`P0-1.A`, `P2-1`):**
-//!    - Proves `Σ_{x ∈ {0,1}^m} (1 / (α_lu - q(x)) - m(x) / (α_lu - t(x))) = 0` with
-//!      `∏_x (α_lu - q(x))(α_lu - t(x)) != 0` via a binary fractional-addition GKR tree.
-//!    - In ZK mode (`prove_hop4_zk`), ZERO raw witness data is revealed anywhere in
-//!      `air_section` (achieving exact `tvDist = 0` conditioned on non-zero Fiat-Shamir
-//!      challenges `y_0, y_{l+1}, z_m, zook_rho != 0`, and unconditional
-//!      `tvDist <= (m + 3) / p^5 ≈ 2^-315`, matching `WhirZk.lean`'s `hρ : ρ ≠ 0`):
-//!      * `α_lu ∉ Fp` is checked (so `α_lu - q(x) ≠ 0` and `α_lu - t(x) ≠ 0` holds
-//!        unconditionally for all base-field `q, t` without exposing raw `den_0`);
-//!      * `v_den_0 = (1 - y_0) * den_0 + y_0 * r_{d,0}` is uniformly blinded (`tvDist = 0`
-//!        for `y_0 != 0`; verifier rejects `y_0 == 1`, and `Pr[y_0 = 0] = 1/p^5`);
-//!      * Every GKR layer `l ∈ [0, m)` lifts to an `(l + 1)`-round degree-3 sumcheck
-//!        over `(x_0..x_{l-1}, y)` masked by a fresh ZOOK polynomial `G_l` committed
-//!        inside `g_ext[N .. 2N]` (`root_0`), emitting ONLY uniformly blinded layer
-//!        quads `[n̂0, n̂1, d̂0, d̂1] = (1 - y_{l+1}) * raw + y_{l+1} * fresh_r`
-//!        (`tvDist = 0` conditioned on `y_{l+1} != 0`);
-//!      * All mask spillover terms `y_l * (R_num,l + λ_l R_den,l)` cancel via committed
-//!        `offset_l = ∑ G_l - spill_l`, and all `2m + 2` linear functionals on `g_ext`
-//!        are batched under random `η` and cryptographically authenticated inside
-//!        WHIR-ZK via ONE `ExtraMaskOpening` (zero extra columns, zero extra trees!).
-//! 3. **ZK Outer AIR Sumcheck (`P0-1.A`, `P2-1`):**
-//!    In ZK mode, the outer AIR + LogUp-leaf sumcheck runs over all `m + 1` variables
-//!    `(x_0..x_{m-1}, x_m)` with `(1 - x_m)` selecting the witness half (`x_m = 0`),
-//!    masked by committed `g_air` in `g_ext`. At the final challenge `z_ext = (z_lo, z_m)`
-//!    (verifier rejects `z_m == 1`; `tvDist = 0` conditioned on `z_m != 0`, unconditional
-//!    `tvDist <= (m + 3) / p^5 ≈ 2^-315`), ONLY the MSB-blinded evaluations
-//!    `col_evals_ext[c] = P̃_{c,ext}(z_lo, z_m) = (1 - z_m) * P̃_c(z_lo) + z_m * R̃_c(z_lo)`
-//!    are transmitted and opened directly by WHIR-ZK at `(z_lo, z_m)` — raw unblinded
-//!    `P̃_c(z_lo)` is NEVER transmitted!
+//! Used uniformly by BOTH:
+//! - **`Hop 3` (`hop3_v7_aggr_air.rs`):** transparent `F9 04` fixed-VK `BatchVerifierV7`
+//!   (`S <= 8` shards), and
+//! - **`Hop 4` (`hop4_whir_ver_air.rs`):** hiding `F9 05` ZK (`< 500 KiB`) / transparent
+//!   `F9 04` verifying `Hop 3`'s `F9 04` proof.
+//!
+//! ## Zero-Knowledge & Security Guarantees
+//! 1. **Commit `root_0` FIRST:** all `C = 20` witness columns (MSB-blinded in ZK mode,
+//!    with caller-supplied `zk_seed: Option<&[u8; 32]>` or OS CSPRNG) are committed in
+//!    `root_0` and absorbed BEFORE sampling `alpha_lu`, `beta_bus`, or any AIR challenge.
+//! 2. **`4`-Ary GKR Rational LogUp (`L_gkr = m + 2`, `16` leaves/macro-row):**
+//!    - Cuts `L = 24` GKR proof bytes from `39.88 KiB` to `32.38 KiB`, delivering
+//!      `488.39 KiB` (`v7-J` ZK) and `~495.1 KiB` (`CDHZ25` ZK) strictly `< 512,000 B`.
+//!    - Verifier binds public statement tuples on `TAG_PUB_IO` directly at GKR layer 0
+//!      via `v_num_0 = pub_rat * v_den_0` (zero extra proof bytes!).
+//!    - In ZK mode, exact `tvDist = 0` conditioned on non-zero Fiat-Shamir challenges
+//!      (`alpha_lu ∉ Fp`, `y_*, z_m, z_m_sh, zook_rho != 0`); all `2*L_layers + 4` mask
+//!      linear functionals on `g_ext` (`982` slots at `m = 22`) are batched under `η` and
+//!      authenticated inside WHIR-ZK via ONE `ExtraMaskOpening`.
+//! 3. **Degree-2 Shift-Batching Sumcheck:** reduces all `80` banked `W_cur` + `32` shifted
+//!    `W_shift` (`π_a, π_b, π_c, π_d`) evaluations to ONE standard `C = 20` WHIR opening.
 
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use rayon::prelude::*;
 
+pub use crate::gadgets::AirSpec;
 use crate::WhirBackend;
 use crate::field_ext5::{Digest64, Ext5, Val, ext5_from_base, ext5_from_coeffs};
+use crate::gadgets::{
+    AIR_BANKS, AIR_NUM_COLS, AIR_SHIFT_EVALS, LOGUP_LEAVES_PER_MACRO,
+    compute_pub_io_rational_sum, load_macro_row_and_shift,
+};
 use crate::sumcheck::{
-    ZookMaskPoly, eq_eval, eq_table, fold_lsb_once, fold_pair, interpolate_small_nodes,
+    ZookMaskPoly, blake2b_pred_macro_rows, build_shift_batch_weight_tables, eq_eval, eq_table,
+    eval_shift_batch_weights, fold_lsb_once, fold_pair, interpolate_small_nodes,
     recv_sumcheck_poly, send_sumcheck_poly,
 };
-use crate::transcript::{WhirChallenger, WhirDomain, build_whir_init_seed};
+use crate::transcript::{WhirChallenger, WhirDomain};
 use crate::whir::{
-    WhirParams, WhirProofStats, commit_base_oracle, prove_whir_precommitted, verify_whir_multi,
+    PanelStreamConfig, WhirParams, WhirProofStats, commit_base_oracle, commit_base_oracle_paneled,
+    prove_whir_precommitted, verify_whir_multi,
 };
-use crate::wire::{HEADER_TRANSPARENT, HEADER_ZK, ProofReader, ProofWriter, WireError};
+use crate::wire::{
+    HEADER_TRANSPARENT, HEADER_ZK, ProofReader, ProofWriter, WireError, ZK_LEAF_SALT_BYTES,
+};
 use crate::zook::{
-    ExtraMaskOpening, commit_zk_oracle, prove_whir_zk_precommitted, verify_whir_zk_with_weight,
+    ExtraMaskOpening, commit_zk_oracle_paneled_seeded, commit_zk_oracle_seeded,
+    prove_whir_zk_precommitted, verify_whir_zk_with_weight,
 };
 
-/// Public instance descriptor for a Hop-4 1-tree `pre`-free AIR + GKR-LogUp proof.
-#[derive(Clone, Debug)]
-pub struct Hop4Instance {
-    pub params: WhirParams,
-}
-
-/// 20-column base-field witness (`C = 20`, length `N = 2^log_n` each).
-#[derive(Clone, Debug)]
-pub struct Hop4Witness {
-    pub cols: Vec<Vec<Val>>,
-}
-
-impl Hop4Witness {
-    /// Generates a valid deterministic `C = 20, N = 2^log_n` witness satisfying
-    /// all 4 degree-2 AIR constraints (`c_i = a_i * b_i + d_i`), exact multiset
-    /// equality (`t(x) = q(x xor 1)` permutation), multiplicity `m(x) = 1`, and
-    /// auxiliary check `h(x) = q(x) + d_0(x)`.
-    pub fn generate_valid(log_n: usize, num_cols: usize) -> Self {
-        Self::generate_valid_with_seed(log_n, num_cols, 0)
-    }
-
-    /// Generates a valid deterministic `C = 20, N = 2^log_n` witness parameterized
-    /// by `seed` (producing distinct secret columns & lookup multisets for distinct seeds).
-    pub fn generate_valid_with_seed(log_n: usize, num_cols: usize, seed: u64) -> Self {
-        assert_eq!(num_cols, 20, "Hop-4 prototype uses C = 20 columns");
-        let n = 1usize << log_n;
-        let mut cols: Vec<Vec<Val>> = (0..20).map(|_| vec![Val::ZERO; n]).collect();
-        let (a0, rest) = cols.split_at_mut(1);
-        let (a1, rest) = rest.split_at_mut(1);
-        let (a2, rest) = rest.split_at_mut(1);
-        let (a3, rest) = rest.split_at_mut(1);
-        let (b0, rest) = rest.split_at_mut(1);
-        let (b1, rest) = rest.split_at_mut(1);
-        let (b2, rest) = rest.split_at_mut(1);
-        let (b3, rest) = rest.split_at_mut(1);
-        let (c0, rest) = rest.split_at_mut(1);
-        let (c1, rest) = rest.split_at_mut(1);
-        let (c2, rest) = rest.split_at_mut(1);
-        let (c3, rest) = rest.split_at_mut(1);
-        let (d0, rest) = rest.split_at_mut(1);
-        let (d1, rest) = rest.split_at_mut(1);
-        let (d2, rest) = rest.split_at_mut(1);
-        let (d3, rest) = rest.split_at_mut(1);
-        let (q, rest) = rest.split_at_mut(1);
-        let (t, rest) = rest.split_at_mut(1);
-        let (m, h) = rest.split_at_mut(1);
-
-        let a_arr = [&mut a0[0], &mut a1[0], &mut a2[0], &mut a3[0]];
-        let b_arr = [&mut b0[0], &mut b1[0], &mut b2[0], &mut b3[0]];
-        let c_arr = [&mut c0[0], &mut c1[0], &mut c2[0], &mut c3[0]];
-        let d_arr = [&mut d0[0], &mut d1[0], &mut d2[0], &mut d3[0]];
-
-        let salt_a = seed.wrapping_mul(101);
-        let salt_b = seed.wrapping_mul(211);
-        let salt_d = seed.wrapping_mul(307);
-        for i in 0..n {
-            let x = i as u64;
-            for k in 0..4 {
-                let ak = Val::from_u64(
-                    x.wrapping_mul(17 + k as u64)
-                        .wrapping_add(3)
-                        .wrapping_add(salt_a),
-                );
-                let bk = Val::from_u64(
-                    x.wrapping_mul(31 + k as u64)
-                        .wrapping_add(7)
-                        .wrapping_add(salt_b),
-                );
-                let dk = Val::from_u64(
-                    x.wrapping_mul(13 + k as u64)
-                        .wrapping_add(11)
-                        .wrapping_add(salt_d),
-                );
-                a_arr[k][i] = ak;
-                b_arr[k][i] = bk;
-                d_arr[k][i] = dk;
-                c_arr[k][i] = ak * bk + dk;
-            }
-            let qi = a_arr[0][i];
-            q[0][i] = qi;
-            t[0][i ^ 1] = qi; // Permutation of `q`: exact rational LogUp balance!
-            m[0][i] = Val::ONE;
-            h[0][i] = qi + d_arr[0][i];
-        }
-        Self { cols }
-    }
-}
-
-/// Combined end-to-end Hop-4 proof size & timing summary.
+/// Combined end-to-end AIR + GKR-LogUp + WHIR proof size & timing summary.
 #[derive(Clone, Debug)]
 pub struct Hop4ProofStats {
     pub total_bytes: usize,
@@ -153,790 +62,1073 @@ pub struct Hop4ProofStats {
     pub verify_ms: f64,
 }
 
-/// Evaluates the combined Hop-4 row-wise AIR constraint residual:
-/// `Σ_{i=0..3} ζ^i (c_i - (a_i * b_i + d_i)) + ζ^4 (m - 1) + ζ^5 (h - (q + d_0))`.
-#[inline]
-fn eval_hop4_constraints(vals: &[Ext5; 20], zeta: Ext5) -> Ext5 {
-    let mut acc = Ext5::ZERO;
-    let mut zp = Ext5::ONE;
-    for i in 0..4 {
-        let gate = vals[8 + i] - (vals[i] * vals[4 + i] + vals[12 + i]);
-        acc += zp * gate;
-        zp *= zeta;
+/// Builds the canonical `air_section` challenger init seed (`whir-d2-interface-spec.md` §4.3):
+/// `WHIR_TX_INIT.hashBytes(header4 || init_seed_scalars(saltB) || queries || pub_io_bytes)`.
+pub fn build_air_init_seed(
+    header: [u8; 4],
+    params: &WhirParams,
+    salt_bytes: usize,
+    pub_io_bytes: &[u8],
+) -> [u8; 64] {
+    let scalars = params.init_seed_scalars(salt_bytes);
+    let mut buf = Vec::with_capacity(4 + scalars.len() * 8 + params.queries.len() * 8 + pub_io_bytes.len());
+    buf.extend_from_slice(&header);
+    for &s in &scalars {
+        buf.extend_from_slice(&s.to_le_bytes());
     }
-    acc += zp * (vals[18] - Ext5::ONE);
-    zp *= zeta;
-    acc += zp * (vals[19] - (vals[16] + vals[12]));
-    acc
-}
-
-/// Rational LogUp leaf numerator and denominator at a row/folded point:
-/// `num = (α - t) - m * (α - q)`, `den = (α - q) * (α - t)`,
-/// representing `1 / (α - q) - m / (α - t) = num / den`.
-#[inline]
-fn eval_logup_leaf(vals: &[Ext5; 20], alpha_lu: Ext5) -> (Ext5, Ext5) {
-    let dq = alpha_lu - vals[16];
-    let dt = alpha_lu - vals[17];
-    let num = dt - vals[18] * dq;
-    let den = dq * dt;
-    (num, den)
+    for &q in &params.queries {
+        buf.extend_from_slice(&(q as u64).to_le_bytes());
+    }
+    buf.extend_from_slice(pub_io_bytes);
+    WhirDomain::TxInit.hash_bytes(&buf)
 }
 
 /// Returns `true` iff `x ∈ Ext5` lies in the prime base field `Fp` (`c1..c4 == 0`).
-/// When `alpha_lu ∉ Fp`, `alpha_lu - v != 0` holds unconditionally for every base-field
-/// witness element `v ∈ Fp`, guaranteeing `den_0 != 0` without revealing `den_0`.
 #[inline]
-fn is_base_field_ext5(x: Ext5) -> bool {
+pub(crate) fn is_base_field_ext5(x: Ext5) -> bool {
     let s = BasedVectorSpace::<Val>::as_basis_coefficients_slice(&x);
     s[1] == Val::ZERO && s[2] == Val::ZERO && s[3] == Val::ZERO && s[4] == Val::ZERO
 }
 
-/// Builds the binary GKR rational-addition tree over `N = 2^log_n` leaves:
-/// - `layers_num[log_n][x] = (α - t[x]) - m[x] * (α - q[x])`
-/// - `layers_den[log_n][x] = (α - q[x]) * (α - t[x])`
-/// - `layers_num[ℓ][i] = n_{2i} * d_{2i+1} + n_{2i+1} * d_{2i}`
-/// - `layers_den[ℓ][i] = d_{2i} * d_{2i+1}`
-fn build_gkr_logup_tree(
-    q_col: &[Val],
-    t_col: &[Val],
-    m_col: &[Val],
+/// Bilinear fold of 4 values `(v0, v1, v2, v3)` at `(b0, b1)` (LSB-first: `b0` = bit 0, `b1` = bit 1).
+#[inline]
+pub(crate) fn fold_quad(v0: Ext5, v1: Ext5, v2: Ext5, v3: Ext5, b0: Ext5, b1: Ext5) -> Ext5 {
+    fold_pair(fold_pair(v0, v1, b0), fold_pair(v2, v3, b0), b1)
+}
+
+/// `4`-ary rational-addition GKR gate (degree `4` in `(n0..3, d0..3)`):
+/// `(n0*d1*d2*d3 + n1*d0*d2*d3 + n2*d0*d1*d3 + n3*d0*d1*d2) + lam * (d0*d1*d2*d3)`.
+#[inline]
+pub(crate) fn gate_4ary(n: &[Ext5; 4], d: &[Ext5; 4], lam: Ext5) -> Ext5 {
+    let d01 = d[0] * d[1];
+    let d23 = d[2] * d[3];
+    let num = (n[0] * d[1] + n[1] * d[0]) * d23 + (n[2] * d[3] + n[3] * d[2]) * d01;
+    let den = d01 * d23;
+    num + lam * den
+}
+
+/// Binary rational-addition GKR gate (degree `2` in `(n0, n1, d0, d1)`).
+#[inline]
+pub(crate) fn gate_binary(n: &[Ext5; 2], d: &[Ext5; 2], lam: Ext5) -> Ext5 {
+    (n[0] * d[1] + n[1] * d[0]) + lam * (d[0] * d[1])
+}
+
+/// Layer schedule `(depth_bits, step_bits)` for `4`-ary GKR over `l_gkr = m + 2` bits:
+/// - If `l_gkr` is even: `(0, 2), (2, 2), ..., (l_gkr - 2, 2)` (`l_gkr / 2` `4`-ary layers).
+/// - If `l_gkr` is odd: `(0, 1), (1, 2), (3, 2), ..., (l_gkr - 2, 2)` (`1` binary + `(l_gkr - 1)/2` `4`-ary).
+pub fn gkr_layer_schedule(l_gkr: usize) -> Vec<(usize, usize)> {
+    assert!(l_gkr >= 2);
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    if (l_gkr & 1) == 1 {
+        out.push((0, 1));
+        depth = 1;
+    }
+    while depth < l_gkr {
+        out.push((depth, 2));
+        depth += 2;
+    }
+    out
+}
+
+/// Builds the `4`-ary (with optional top binary layer if `L_gkr` odd) rational-addition GKR
+/// tree over `2^{m+2}` leaves (`16` leaves per macro-row).
+///
+/// `layers_num[k]` and `layers_den[k]` hold the `2^{depth_k}` nodes at the input of layer `k`,
+/// with `layers_num[num_layers]` holding the `2^{m+2}` leaf numerators.
+#[allow(clippy::type_complexity)]
+fn build_gkr_logup_tree_4ary<A: AirSpec>(
+    air: &A,
+    cols: &[Vec<Val>],
     log_n: usize,
     alpha_lu: Ext5,
-) -> (Vec<Vec<Ext5>>, Vec<Vec<Ext5>>) {
-    let n = 1usize << log_n;
-    let mut layers_num: Vec<Vec<Ext5>> = vec![Vec::new(); log_n + 1];
-    let mut layers_den: Vec<Vec<Ext5>> = vec![Vec::new(); log_n + 1];
+    beta_bus: Ext5,
+) -> (Vec<(usize, usize)>, Vec<Vec<Ext5>>, Vec<Vec<Ext5>>) {
+    let m_hi = log_n - 2;
+    let num_macro = 1usize << m_hi;
+    let l_gkr = log_n + 2;
+    let schedule = gkr_layer_schedule(l_gkr);
+    let num_layers = schedule.len();
 
-    let (leaf_num, leaf_den): (Vec<Ext5>, Vec<Ext5>) = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let dq = alpha_lu - ext5_from_base(q_col[i]);
-            let dt = alpha_lu - ext5_from_base(t_col[i]);
-            let num = dt - ext5_from_base(m_col[i]) * dq;
-            let den = dq * dt;
-            (num, den)
-        })
-        .unzip();
-    layers_num[log_n] = leaf_num;
-    layers_den[log_n] = leaf_den;
+    let mut layers_num: Vec<Vec<Ext5>> = vec![Vec::new(); num_layers + 1];
+    let mut layers_den: Vec<Vec<Ext5>> = vec![Vec::new(); num_layers + 1];
 
-    for l in (0..log_n).rev() {
-        let len = 1usize << l;
-        let prev_n = &layers_num[l + 1];
-        let prev_d = &layers_den[l + 1];
-        let (cur_n, cur_d): (Vec<Ext5>, Vec<Ext5>) = (0..len)
+    // Evaluate `16` leaves per macro-row in parallel (LSB leaf index `(g << 4) | slot`).
+    let macro_leaves: Vec<([Ext5; LOGUP_LEAVES_PER_MACRO], [Ext5; LOGUP_LEAVES_PER_MACRO])> =
+        (0..num_macro)
             .into_par_iter()
-            .map(|i| {
-                let n0 = prev_n[2 * i];
-                let n1 = prev_n[2 * i + 1];
-                let d0 = prev_d[2 * i];
-                let d1 = prev_d[2 * i + 1];
-                (n0 * d1 + n1 * d0, d0 * d1)
+            .map(|g| {
+                let (wc, ws) = load_macro_row_and_shift(cols, g);
+                air.eval_macro_row_16_leaves_base(g, m_hi, &wc, &ws, alpha_lu, beta_bus)
             })
-            .unzip();
-        layers_num[l] = cur_n;
-        layers_den[l] = cur_d;
+            .collect();
+
+    let mut leaf_n = Vec::with_capacity(num_macro * LOGUP_LEAVES_PER_MACRO);
+    let mut leaf_d = Vec::with_capacity(num_macro * LOGUP_LEAVES_PER_MACRO);
+    for (ns, ds) in macro_leaves {
+        leaf_n.extend_from_slice(&ns);
+        leaf_d.extend_from_slice(&ds);
     }
+    layers_num[num_layers] = leaf_n;
+    layers_den[num_layers] = leaf_d;
 
-    (layers_num, layers_den)
-}
-
-/* ============================================================================
- * Transparent GKR Rational LogUp & Outer AIR Sumcheck
- * ============================================================================ */
-
-/// Proves the transparent `log_n`-layer binary GKR Rational LogUp reduction from
-/// `(0, den_0)` at layer 0 down to `(v_num, v_den)` at leaf point `r_lu`.
-#[allow(clippy::too_many_arguments)]
-fn prove_gkr_logup_transparent(
-    q_col: &[Val],
-    t_col: &[Val],
-    m_col: &[Val],
-    log_n: usize,
-    alpha_lu: Ext5,
-    backend: WhirBackend,
-    writer: &mut ProofWriter,
-    ch: &mut WhirChallenger,
-) -> (Vec<Ext5>, Ext5, Ext5) {
-    let (layers_num, layers_den) = build_gkr_logup_tree(q_col, t_col, m_col, log_n, alpha_lu);
-    let den_0 = layers_den[0][0];
-    writer.push_ext5(den_0);
-    ch.observe_tagged_ext5(WhirDomain::Sumcheck, den_0);
-
-    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n);
-    let mut v_num = Ext5::ZERO;
-    let mut v_den = den_0;
-
-    for l in 0..log_n {
-        let lam_l = ch.sample_ext5();
-        let mut claim = v_num + lam_l * v_den;
-
-        let (u_l, n0, n1, d0, d1) = if l == 0 {
-            (
-                Vec::new(),
-                layers_num[1][0],
-                layers_num[1][1],
-                layers_den[1][0],
-                layers_den[1][1],
-            )
+    for k in (0..num_layers).rev() {
+        let (depth, step) = schedule[k];
+        let parent_len = 1usize << depth;
+        let prev_n = &layers_num[k + 1];
+        let prev_d = &layers_den[k + 1];
+        let (cur_n, cur_d): (Vec<Ext5>, Vec<Ext5>) = if step == 2 {
+            (0..parent_len)
+                .into_par_iter()
+                .map(|i| {
+                    let base = 4 * i;
+                    let n0 = prev_n[base];
+                    let n1 = prev_n[base + 1];
+                    let n2 = prev_n[base + 2];
+                    let n3 = prev_n[base + 3];
+                    let d0 = prev_d[base];
+                    let d1 = prev_d[base + 1];
+                    let d2 = prev_d[base + 2];
+                    let d3 = prev_d[base + 3];
+                    let d01 = d0 * d1;
+                    let d23 = d2 * d3;
+                    let num = (n0 * d1 + n1 * d0) * d23 + (n2 * d3 + n3 * d2) * d01;
+                    let den = d01 * d23;
+                    (num, den)
+                })
+                .unzip()
         } else {
-            let len = 1usize << l;
-            let mut e_num = Vec::with_capacity(len);
-            let mut o_num = Vec::with_capacity(len);
-            let mut e_den = Vec::with_capacity(len);
-            let mut o_den = Vec::with_capacity(len);
-            for i in 0..len {
-                e_num.push(layers_num[l + 1][2 * i]);
-                o_num.push(layers_num[l + 1][2 * i + 1]);
-                e_den.push(layers_den[l + 1][2 * i]);
-                o_den.push(layers_den[l + 1][2 * i + 1]);
-            }
-
-            let mut u_l = Vec::with_capacity(l);
-            #[cfg(feature = "cuda")]
-            let handled_on_gpu = if backend == WhirBackend::Cuda
-                && len / 2 >= crate::cuda::GPU_SUMCHECK_MIN_PAIRS
-            {
-                let ctx = crate::cuda::CudaContext::default();
-                let mut st = ctx
-                    .init_hop4_gkr_state(&r_cur, &e_num, &o_num, &e_den, &o_den)
-                    .expect("CUDA GKR state init failed");
-                for _ in 0..l {
-                    let evals = st.eval_round(lam_l).expect("CUDA GKR round failed");
-                    let coeffs = interpolate_small_nodes(&evals);
-                    let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
-                    claim = next_claim;
-                    u_l.push(alpha);
-                    st.fold_lsb(alpha).expect("CUDA GKR fold failed");
-                }
-                let (_eq_v, n0, n1, d0, d1) = st.finish_scalars().expect("CUDA GKR finish failed");
-                Some((n0, n1, d0, d1))
-            } else {
-                None
-            };
-            #[cfg(not(feature = "cuda"))]
-            let handled_on_gpu: Option<(Ext5, Ext5, Ext5, Ext5)> = {
-                let _ = backend;
-                None
-            };
-
-            if let Some((n0, n1, d0, d1)) = handled_on_gpu {
-                (u_l, n0, n1, d0, d1)
-            } else {
-                let mut eq_l = eq_table(&r_cur);
-                let mut cur_len = len;
-                for _ in 0..l {
-                    let evals = eval_gkr_layer_round(
-                        &eq_l, &e_num, &o_num, &e_den, &o_den, lam_l, cur_len / 2,
-                    );
-                    let coeffs = interpolate_small_nodes(&evals);
-                    let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
-                    claim = next_claim;
-                    u_l.push(alpha);
-                    eq_l = fold_lsb_once(&eq_l, alpha);
-                    e_num = fold_lsb_once(&e_num, alpha);
-                    o_num = fold_lsb_once(&o_num, alpha);
-                    e_den = fold_lsb_once(&e_den, alpha);
-                    o_den = fold_lsb_once(&o_den, alpha);
-                    cur_len /= 2;
-                }
-                (u_l, e_num[0], o_num[0], e_den[0], o_den[0])
-            }
+            (0..parent_len)
+                .into_par_iter()
+                .map(|i| {
+                    let n0 = prev_n[2 * i];
+                    let n1 = prev_n[2 * i + 1];
+                    let d0 = prev_d[2 * i];
+                    let d1 = prev_d[2 * i + 1];
+                    (n0 * d1 + n1 * d0, d0 * d1)
+                })
+                .unzip()
         };
-
-        let quad = [n0, n1, d0, d1];
-        for &v in &quad {
-            writer.push_ext5(v);
-        }
-        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &quad);
-
-        let b_l = ch.sample_ext5();
-        let mut r_next = Vec::with_capacity(l + 1);
-        r_next.push(b_l);
-        r_next.extend_from_slice(&u_l);
-        r_cur = r_next;
-        v_num = fold_pair(n0, n1, b_l);
-        v_den = fold_pair(d0, d1, b_l);
+        layers_num[k] = cur_n;
+        layers_den[k] = cur_d;
     }
 
-    (r_cur, v_num, v_den)
+    (schedule, layers_num, layers_den)
 }
 
-/// Evaluates one degree-3 GKR fractional-addition sumcheck round at `t = 0, 1, 2, 3`.
-fn eval_gkr_layer_round(
+/// Evaluates one degree-5 `4`-ary GKR sumcheck round at `t = 0, 1, 2, 3, 4, 5`.
+fn eval_gkr_4ary_round(
     eq_l: &[Ext5],
-    e_num: &[Ext5],
-    o_num: &[Ext5],
-    e_den: &[Ext5],
-    o_den: &[Ext5],
-    lam_l: Ext5,
+    cn: &[Vec<Ext5>; 4],
+    cd: &[Vec<Ext5>; 4],
+    lam: Ext5,
     pairs: usize,
-) -> [Ext5; 4] {
+) -> [Ext5; 6] {
+    let eval_pair = |p: usize| -> [Ext5; 6] {
+        let eq0 = eq_l[2 * p];
+        let deq = eq_l[2 * p + 1] - eq0;
+        let mut n0 = [Ext5::ZERO; 4];
+        let mut dn = [Ext5::ZERO; 4];
+        let mut d0 = [Ext5::ZERO; 4];
+        let mut dd = [Ext5::ZERO; 4];
+        for c in 0..4usize {
+            n0[c] = cn[c][2 * p];
+            dn[c] = cn[c][2 * p + 1] - n0[c];
+            d0[c] = cd[c][2 * p];
+            dd[c] = cd[c][2 * p + 1] - d0[c];
+        }
+        let mut acc = [Ext5::ZERO; 6];
+        for (t, dst) in acc.iter_mut().enumerate() {
+            let tf = ext5_from_base(Val::from_u64(t as u64));
+            let eqt = eq0 + deq * tf;
+            let nt: [Ext5; 4] = core::array::from_fn(|c| n0[c] + dn[c] * tf);
+            let dt: [Ext5; 4] = core::array::from_fn(|c| d0[c] + dd[c] * tf);
+            *dst = eqt * gate_4ary(&nt, &dt, lam);
+        }
+        acc
+    };
     if pairs >= 2048 {
         (0..pairs)
             .into_par_iter()
-            .map(|p| {
-                let eq0 = eq_l[2 * p];
-                let deq = eq_l[2 * p + 1] - eq0;
-                let en0 = e_num[2 * p];
-                let den_e = e_num[2 * p + 1] - en0;
-                let on0 = o_num[2 * p];
-                let don = o_num[2 * p + 1] - on0;
-                let ed0 = e_den[2 * p];
-                let ded = e_den[2 * p + 1] - ed0;
-                let od0 = o_den[2 * p];
-                let dod = o_den[2 * p + 1] - od0;
-                let mut acc = [Ext5::ZERO; 4];
-                for t in 0..4usize {
-                    let tf = ext5_from_base(Val::from_u64(t as u64));
-                    let eqt = eq0 + deq * tf;
-                    let ent = en0 + den_e * tf;
-                    let ont = on0 + don * tf;
-                    let edt = ed0 + ded * tf;
-                    let odt = od0 + dod * tf;
-                    acc[t] = eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
-                }
-                acc
-            })
+            .map(eval_pair)
             .reduce(
-                || [Ext5::ZERO; 4],
-                |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
+                || [Ext5::ZERO; 6],
+                |a, b| core::array::from_fn(|i| a[i] + b[i]),
             )
     } else {
-        let mut sum = [Ext5::ZERO; 4];
+        let mut sum = [Ext5::ZERO; 6];
         for p in 0..pairs {
-            let eq0 = eq_l[2 * p];
-            let deq = eq_l[2 * p + 1] - eq0;
-            let en0 = e_num[2 * p];
-            let den_e = e_num[2 * p + 1] - en0;
-            let on0 = o_num[2 * p];
-            let don = o_num[2 * p + 1] - on0;
-            let ed0 = e_den[2 * p];
-            let ded = e_den[2 * p + 1] - ed0;
-            let od0 = o_den[2 * p];
-            let dod = o_den[2 * p + 1] - od0;
-            for t in 0..4usize {
-                let tf = ext5_from_base(Val::from_u64(t as u64));
-                let eqt = eq0 + deq * tf;
-                let ent = en0 + den_e * tf;
-                let ont = on0 + don * tf;
-                let edt = ed0 + ded * tf;
-                let odt = od0 + dod * tf;
-                sum[t] += eqt * ((ent * odt + ont * edt) + lam_l * (edt * odt));
+            let v = eval_pair(p);
+            for i in 0..6usize {
+                sum[i] += v[i];
             }
         }
         sum
     }
 }
 
-/// Verifies the transparent `log_n`-layer binary GKR Rational LogUp proof.
-fn verify_gkr_logup_transparent(
+/// Builds the `4`-row banked `W_cur[4][20]` and `W_shift[32]` macro-row tables (length `2^{m-2}`).
+fn build_macro_tables_ext5(
+    cols: &[Vec<Val>],
     log_n: usize,
+) -> (Vec<Vec<Ext5>>, Vec<Vec<Ext5>>) {
+    let m_hi = log_n - 2;
+    let num_macro = 1usize << m_hi;
+    // `cur_w` flattened as `bank * 20 + col` (`80` vectors of length `num_macro`).
+    let cur_w: Vec<Vec<Ext5>> = (0..AIR_BANKS * AIR_NUM_COLS)
+        .into_par_iter()
+        .map(|slot| {
+            let b = slot / AIR_NUM_COLS;
+            let c = slot % AIR_NUM_COLS;
+            let col = &cols[c];
+            (0..num_macro)
+                .map(|g| ext5_from_base(col[(g << 2) + b]))
+                .collect()
+        })
+        .collect();
+    // `cur_shift` (`32` vectors of length `num_macro`).
+    let cur_shift: Vec<Vec<Ext5>> = (0..AIR_SHIFT_EVALS)
+        .into_par_iter()
+        .map(|idx| {
+            let mut v = vec![Ext5::ZERO; num_macro];
+            let group = idx / 8;
+            let j = idx % 8;
+            let col = if group == 0 || group == 2 {
+                &cols[j]
+            } else {
+                &cols[8 + j]
+            };
+            let bank = if group < 2 { 2usize } else { 3usize };
+            for (g, dst) in v.iter_mut().enumerate().take(num_macro).skip(4) {
+                let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+                let pred = match group {
+                    0 => pa,
+                    1 => pc,
+                    2 => pb,
+                    _ => pd,
+                };
+                *dst = ext5_from_base(col[(pred << 2) + bank]);
+            }
+            v
+        })
+        .collect();
+    (cur_w, cur_shift)
+}
+
+/// Evaluates one degree-5 `4`-row banked outer AIR + LogUp-leaf sumcheck round at `t = 0..=5`.
+#[allow(clippy::too_many_arguments)]
+fn eval_banked_air_round<A: AirSpec>(
+    air: &A,
+    m_hi: usize,
+    round_j: usize,
+    z_prefix: &[Ext5],
+    r_slot: &[Ext5; 4],
+    eq_tau: &[Ext5],
+    eq_rlu: &[Ext5],
+    cur_w: &[Vec<Ext5>],
+    cur_shift: &[Vec<Ext5>],
+    zeta: Ext5,
+    alpha_lu: Ext5,
+    beta_bus: Ext5,
+    lam_num: Ext5,
+    lam_den: Ext5,
+    lu_scale: Ext5,
+    pairs: usize,
+) -> [Ext5; 6] {
+    let eval_pair = |p: usize| -> [Ext5; 6] {
+        let e0 = eq_tau[2 * p];
+        let de = eq_tau[2 * p + 1] - e0;
+        let l0 = eq_rlu[2 * p];
+        let dl = eq_rlu[2 * p + 1] - l0;
+
+        let mut w0 = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+        let mut dw = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+        for b in 0..AIR_BANKS {
+            for c in 0..AIR_NUM_COLS {
+                let idx = b * AIR_NUM_COLS + c;
+                let v0 = cur_w[idx][2 * p];
+                w0[b][c] = v0;
+                dw[b][c] = cur_w[idx][2 * p + 1] - v0;
+            }
+        }
+        let mut s0 = [Ext5::ZERO; AIR_SHIFT_EVALS];
+        let mut ds = [Ext5::ZERO; AIR_SHIFT_EVALS];
+        for k in 0..AIR_SHIFT_EVALS {
+            let v0 = cur_shift[k][2 * p];
+            s0[k] = v0;
+            ds[k] = cur_shift[k][2 * p + 1] - v0;
+        }
+
+        let mut z_pt = vec![Ext5::ZERO; m_hi];
+        z_pt[..round_j].copy_from_slice(z_prefix);
+        for (k, dst) in z_pt.iter_mut().enumerate().take(m_hi).skip(round_j + 1) {
+            if ((p >> (k - round_j - 1)) & 1) == 1 {
+                *dst = Ext5::ONE;
+            }
+        }
+
+        let mut acc = [Ext5::ZERO; 6];
+        for (t, dst) in acc.iter_mut().enumerate() {
+            let tf = ext5_from_base(Val::from_u64(t as u64));
+            z_pt[round_j] = tf;
+            let et = e0 + de * tf;
+            let lt = l0 + dl * tf;
+            let mut wt = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+            for b in 0..AIR_BANKS {
+                for c in 0..AIR_NUM_COLS {
+                    wt[b][c] = w0[b][c] + dw[b][c] * tf;
+                }
+            }
+            let st: [Ext5; AIR_SHIFT_EVALS] = core::array::from_fn(|k| s0[k] + ds[k] * tf);
+            let air_v = air.eval_air_constraints(&z_pt, &wt, &st, zeta);
+            let (lu_n, lu_d) =
+                air.eval_logup_leaves_folded(&z_pt, r_slot, &wt, &st, alpha_lu, beta_bus);
+            *dst = et * air_v + lu_scale * lt * (lam_num * lu_n + lam_den * lu_d);
+        }
+        acc
+    };
+
+    if pairs >= 256 {
+        (0..pairs)
+            .into_par_iter()
+            .map(eval_pair)
+            .reduce(
+                || [Ext5::ZERO; 6],
+                |a, b| core::array::from_fn(|i| a[i] + b[i]),
+            )
+    } else {
+        let mut sum = [Ext5::ZERO; 6];
+        for p in 0..pairs {
+            let v = eval_pair(p);
+            for i in 0..6usize {
+                sum[i] += v[i];
+            }
+        }
+        sum
+    }
+}
+
+/// Evaluates one degree-2 round polynomial for the 3-group shift-batching inner product
+/// `Σ_G Σ_x w_G(x) * f_G(x)` at `t = 0, 1, 2`.
+fn shift_batch_deg2_coeffs(
+    f_groups: &[Vec<Ext5>; 3],
+    w_groups: &[Vec<Ext5>; 3],
+    claim: Ext5,
+) -> [Ext5; 3] {
+    let pairs = f_groups[0].len() / 2;
+    let eval_pair = |p: usize| -> (Ext5, Ext5, Ext5) {
+        let mut q0 = Ext5::ZERO;
+        let mut q1 = Ext5::ZERO;
+        let mut q2 = Ext5::ZERO;
+        for g in 0..3usize {
+            let f0 = f_groups[g][2 * p];
+            let f1 = f_groups[g][2 * p + 1];
+            let w0 = w_groups[g][2 * p];
+            let w1 = w_groups[g][2 * p + 1];
+            let f2 = f1 + f1 - f0;
+            let w2 = w1 + w1 - w0;
+            q0 += f0 * w0;
+            q1 += f1 * w1;
+            q2 += f2 * w2;
+        }
+        (q0, q1, q2)
+    };
+    let (q0, q1, q2) = if pairs >= 2048 {
+        (0..pairs).into_par_iter().map(eval_pair).reduce(
+            || (Ext5::ZERO, Ext5::ZERO, Ext5::ZERO),
+            |(a0, a1, a2), (b0, b1, b2)| (a0 + b0, a1 + b1, a2 + b2),
+        )
+    } else {
+        let mut acc = (Ext5::ZERO, Ext5::ZERO, Ext5::ZERO);
+        for p in 0..pairs {
+            let v = eval_pair(p);
+            acc.0 += v.0;
+            acc.1 += v.1;
+            acc.2 += v.2;
+        }
+        acc
+    };
+    let inv2 = crate::field_ext5::inv_pow2_ext5(1);
+    let c0 = q0;
+    let c2 = (q0 + q2) * inv2 - q1;
+    let c1 = claim - (c0 + c0) - c2;
+    [c0, c1, c2]
+}
+
+/* ============================================================================
+ * Transparent `air_section` Prover & Verifier (`F9 04`, `Hop 3` & `Hop 4`)
+ * ============================================================================ */
+
+/// Full parsed transparent `air_section` verification transcript (also consumed by
+/// `Hop 4` in-circuit verifier `hop4_whir_ver_air.rs` to trace-generate verification of `Hop 3`).
+#[derive(Clone, Debug)]
+pub struct AirTransparentVerifyResult {
+    pub root0: Digest64,
+    pub alpha_lu: Ext5,
+    pub beta_bus: Ext5,
+    pub z_hi: Vec<Ext5>,
+    pub w_cur: [[Ext5; AIR_NUM_COLS]; AIR_BANKS],
+    pub w_shift: [Ext5; AIR_SHIFT_EVALS],
+    pub z_whir: Vec<Ext5>,
+    pub targets: [Ext5; AIR_NUM_COLS],
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_gkr_logup_4ary_transparent<A: AirSpec>(
+    air: &A,
+    cols: &[Vec<Val>],
+    log_n: usize,
+    alpha_lu: Ext5,
+    beta_bus: Ext5,
+    pub_rat: Ext5,
+    writer: &mut ProofWriter,
+    ch: &mut WhirChallenger,
+    #[cfg(feature = "cuda")] cuda_ctx: Option<crate::cuda::CudaContext>,
+) -> (Vec<Ext5>, Ext5, Ext5) {
+    let (schedule, layers_num, layers_den) =
+        build_gkr_logup_tree_4ary(air, cols, log_n, alpha_lu, beta_bus);
+    let den_0 = layers_den[0][0];
+    writer.push_ext5(den_0);
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, den_0);
+
+    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n + 2);
+    let mut v_num = pub_rat * den_0;
+    let mut v_den = den_0;
+
+    for (k, &(l, step)) in schedule.iter().enumerate() {
+        let lam = ch.sample_ext5();
+        let mut claim = v_num + lam * v_den;
+        let arity = 1usize << step;
+        let deg = if step == 2 { 5usize } else { 3usize };
+        let len = 1usize << l;
+
+        let (u_l, children_n, children_d): (Vec<Ext5>, Vec<Ext5>, Vec<Ext5>) = if l == 0 {
+            let cn = layers_num[k + 1][..arity].to_vec();
+            let cd = layers_den[k + 1][..arity].to_vec();
+            (Vec::new(), cn, cd)
+        } else if step == 2 {
+            let mut cn: [Vec<Ext5>; 4] = core::array::from_fn(|_| Vec::with_capacity(len));
+            let mut cd: [Vec<Ext5>; 4] = core::array::from_fn(|_| Vec::with_capacity(len));
+            for i in 0..len {
+                for c in 0..4usize {
+                    cn[c].push(layers_num[k + 1][4 * i + c]);
+                    cd[c].push(layers_den[k + 1][4 * i + c]);
+                }
+            }
+            #[cfg(feature = "cuda")]
+            let gpu_res = if let Some(ctx) = cuda_ctx.filter(|_| len >= 2 * crate::cuda::GPU_SUMCHECK_MIN_PAIRS) {
+                let mut st = ctx
+                    .init_gkr_4ary_state(&r_cur, &cn, &cd)
+                    .expect("CUDA init_gkr_4ary_state failed");
+                let mut u_l = Vec::with_capacity(l);
+                for _ in 0..l {
+                    let evals = st.eval_round(lam).expect("CUDA gkr_4ary eval_round failed");
+                    let coeffs = interpolate_small_nodes(&evals);
+                    let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
+                    claim = next_claim;
+                    u_l.push(alpha);
+                    st.fold_lsb(alpha).expect("CUDA gkr_4ary fold_lsb failed");
+                }
+                let (_eq_v, on, od) = st.finish_scalars().expect("CUDA gkr_4ary finish failed");
+                Some((u_l, on.to_vec(), od.to_vec()))
+            } else {
+                None
+            };
+            #[cfg(not(feature = "cuda"))]
+            let gpu_res: Option<(Vec<Ext5>, Vec<Ext5>, Vec<Ext5>)> = None;
+
+            if let Some(res) = gpu_res {
+                res
+            } else {
+                let mut eq_l = eq_table(&r_cur);
+                let mut cur_len = len;
+                let mut u_l = Vec::with_capacity(l);
+                for _ in 0..l {
+                    let evals = eval_gkr_4ary_round(&eq_l, &cn, &cd, lam, cur_len / 2);
+                    let coeffs = interpolate_small_nodes(&evals);
+                    let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
+                    claim = next_claim;
+                    u_l.push(alpha);
+                    eq_l = fold_lsb_once(&eq_l, alpha);
+                    for c in 0..4usize {
+                        cn[c] = fold_lsb_once(&cn[c], alpha);
+                        cd[c] = fold_lsb_once(&cd[c], alpha);
+                    }
+                    cur_len /= 2;
+                }
+                let out_n = vec![cn[0][0], cn[1][0], cn[2][0], cn[3][0]];
+                let out_d = vec![cd[0][0], cd[1][0], cd[2][0], cd[3][0]];
+                (u_l, out_n, out_d)
+            }
+        } else {
+            // Binary layer at `l > 0` (unreachable since binary only runs at `l == 0`, kept for completeness).
+            unreachable!("binary layer only occurs at l == 0")
+        };
+        let _ = deg;
+
+        let mut flat = Vec::with_capacity(2 * arity);
+        flat.extend_from_slice(&children_n);
+        flat.extend_from_slice(&children_d);
+        for &v in &flat {
+            writer.push_ext5(v);
+        }
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat);
+
+        if step == 2 {
+            let b0 = ch.sample_ext5();
+            let b1 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 2);
+            r_next.push(b0);
+            r_next.push(b1);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_quad(children_n[0], children_n[1], children_n[2], children_n[3], b0, b1);
+            v_den = fold_quad(children_d[0], children_d[1], children_d[2], children_d[3], b0, b1);
+        } else {
+            let b0 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 1);
+            r_next.push(b0);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_pair(children_n[0], children_n[1], b0);
+            v_den = fold_pair(children_d[0], children_d[1], b0);
+        }
+    }
+
+    (r_cur, v_num, v_den)
+}
+
+fn verify_gkr_logup_4ary_transparent(
+    log_n: usize,
+    pub_rat: Ext5,
     reader: &mut ProofReader<'_>,
     ch: &mut WhirChallenger,
 ) -> Result<(Vec<Ext5>, Ext5, Ext5), WireError> {
+    let schedule = gkr_layer_schedule(log_n + 2);
     let den_0 = reader.read_ext5()?;
     if den_0 == Ext5::ZERO {
         return Err(WireError::Hop4ConstraintMismatch);
     }
     ch.observe_tagged_ext5(WhirDomain::Sumcheck, den_0);
 
-    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n);
-    let mut v_num = Ext5::ZERO;
+    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n + 2);
+    let mut v_num = pub_rat * den_0;
     let mut v_den = den_0;
 
-    for l in 0..log_n {
-        let lam_l = ch.sample_ext5();
-        let mut claim = v_num + lam_l * v_den;
+    for &(l, step) in &schedule {
+        let lam = ch.sample_ext5();
+        let mut claim = v_num + lam * v_den;
+        let deg = if step == 2 { 5usize } else { 3usize };
+        let arity = 1usize << step;
 
         let mut u_l = Vec::with_capacity(l);
         for _ in 0..l {
-            let (alpha, next_claim) = recv_sumcheck_poly(3, claim, reader, ch)?;
+            let (alpha, next_claim) = recv_sumcheck_poly(deg, claim, reader, ch)?;
             claim = next_claim;
             u_l.push(alpha);
         }
 
-        let quad = reader.read_ext5_vec(4)?;
-        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &quad);
-        let (n0, n1, d0, d1) = (quad[0], quad[1], quad[2], quad[3]);
-
+        let flat = reader.read_ext5_vec(2 * arity)?;
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat);
         let eq_v = if l == 0 {
             Ext5::ONE
         } else {
             eq_eval(&r_cur, &u_l)
         };
-        let expected = eq_v * ((n0 * d1 + n1 * d0) + lam_l * (d0 * d1));
-        if expected != claim {
+        let gate_val = if step == 2 {
+            let cn = [flat[0], flat[1], flat[2], flat[3]];
+            let cd = [flat[4], flat[5], flat[6], flat[7]];
+            gate_4ary(&cn, &cd, lam)
+        } else {
+            let cn = [flat[0], flat[1]];
+            let cd = [flat[2], flat[3]];
+            gate_binary(&cn, &cd, lam)
+        };
+        if eq_v * gate_val != claim {
             return Err(WireError::Hop4ConstraintMismatch);
         }
 
-        let b_l = ch.sample_ext5();
-        let mut r_next = Vec::with_capacity(l + 1);
-        r_next.push(b_l);
-        r_next.extend_from_slice(&u_l);
-        r_cur = r_next;
-        v_num = fold_pair(n0, n1, b_l);
-        v_den = fold_pair(d0, d1, b_l);
+        if step == 2 {
+            let b0 = ch.sample_ext5();
+            let b1 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 2);
+            r_next.push(b0);
+            r_next.push(b1);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_quad(flat[0], flat[1], flat[2], flat[3], b0, b1);
+            v_den = fold_quad(flat[4], flat[5], flat[6], flat[7], b0, b1);
+        } else {
+            let b0 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 1);
+            r_next.push(b0);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_pair(flat[0], flat[1], b0);
+            v_den = fold_pair(flat[2], flat[3], b0);
+        }
     }
 
     Ok((r_cur, v_num, v_den))
 }
 
 struct OuterAirTransparentProveResult {
-    z_point: Vec<Ext5>,
+    z_whir: Vec<Ext5>,
     air_section: Vec<u8>,
 }
 
-fn run_hop4_outer_prove_transparent(
+fn run_air_outer_prove_transparent<A: AirSpec>(
+    air: &A,
     params: &WhirParams,
     cols: &[Vec<Val>],
     root0: &Digest64,
-    backend: WhirBackend,
+    #[cfg(feature = "cuda")] cuda_ctx: Option<crate::cuda::CudaContext>,
 ) -> OuterAirTransparentProveResult {
-    let init_seed = build_whir_init_seed(
-        HEADER_TRANSPARENT,
-        &params.init_seed_scalars(0),
-        &params.queries,
-        &[],
-        Ext5::ZERO,
-    );
+    assert_eq!(params.num_cols, AIR_NUM_COLS);
+    assert!(params.log_n >= 5);
+    let m_hi = params.log_n - 2;
+    let pub_io = air.pub_io_bytes();
+    let init_seed = build_air_init_seed(HEADER_TRANSPARENT, params, 0, &pub_io);
     let mut ch = WhirChallenger::new(&init_seed);
     let mut writer = ProofWriter::new(HEADER_TRANSPARENT);
 
+    // 1. Commit `root0` FIRST.
     writer.push_digest64(root0);
     ch.observe_digest64(root0);
 
+    // 2. Bus challenges + `4`-ary GKR Rational LogUp over `L_gkr = m + 2`.
     let alpha_lu = ch.sample_ext5();
-    let (r_lu, v_num, v_den) = prove_gkr_logup_transparent(
-        &cols[16],
-        &cols[17],
-        &cols[18],
+    let beta_bus = ch.sample_ext5();
+    let pub_rat = compute_pub_io_rational_sum(&air.pub_io_bus_tuples(), alpha_lu, beta_bus)
+        .expect("nonzero public-IO LogUp denominator");
+    let (r_lu, v_num, v_den) = prove_gkr_logup_4ary_transparent(
+        air,
+        cols,
         params.log_n,
         alpha_lu,
-        backend,
+        beta_bus,
+        pub_rat,
         &mut writer,
         &mut ch,
+        #[cfg(feature = "cuda")]
+        cuda_ctx,
     );
+    let r_slot: [Ext5; 4] = [r_lu[0], r_lu[1], r_lu[2], r_lu[3]];
+    let r_hi_lu = &r_lu[4..];
 
-    let tau = ch.sample_ext5_vec(params.log_n);
+    // 3. Outer degree-5 banked AIR + LogUp-leaf sumcheck (`m_hi = m - 2` rounds).
+    let tau_hi = ch.sample_ext5_vec(m_hi);
     let zeta = ch.sample_ext5();
     let lam_num = ch.sample_ext5();
     let lam_den = ch.sample_ext5();
 
-    let n = 1usize << params.log_n;
     let mut claim = lam_num * v_num + lam_den * v_den;
-    let mut z_point = Vec::with_capacity(params.log_n);
+    let mut eq_tau = eq_table(&tau_hi);
+    let mut eq_rlu = eq_table(r_hi_lu);
+    let (mut cur_w, mut cur_shift) = build_macro_tables_ext5(cols, params.log_n);
+    let mut cur_len = 1usize << m_hi;
+    let mut z_hi = Vec::with_capacity(m_hi);
 
-    #[cfg(feature = "cuda")]
-    let col_evals_gpu = if backend == WhirBackend::Cuda {
-        let ctx = crate::cuda::CudaContext::default();
-        let mut st = ctx
-            .init_hop4_air_state(&tau, &r_lu, cols)
-            .expect("CUDA Hop-4 outer AIR state init failed");
-        for _ in 0..params.log_n {
-            let evals = st
-                .eval_round(zeta, alpha_lu, lam_num, lam_den, Ext5::ONE)
-                .expect("CUDA Hop-4 outer AIR round failed");
-            let coeffs = interpolate_small_nodes(&evals);
-            let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
-            claim = next_claim;
-            z_point.push(alpha);
-            st.fold_lsb(alpha).expect("CUDA Hop-4 outer AIR fold failed");
-        }
-        let (_eq_t, _eq_r, col_evals) = st.finish_scalars().expect("CUDA Hop-4 AIR finish failed");
-        Some(col_evals)
-    } else {
-        None
-    };
-    #[cfg(not(feature = "cuda"))]
-    let col_evals_gpu: Option<[Ext5; 20]> = None;
-
-    let col_evals = if let Some(ev) = col_evals_gpu {
-        ev
-    } else {
-        let mut eq_tau = eq_table(&tau);
-        let mut eq_rlu = eq_table(&r_lu);
-        let mut cur_cols: Vec<Vec<Ext5>> = cols
-            .par_iter()
-            .map(|col| col.iter().map(|&v| ext5_from_base(v)).collect())
-            .collect();
-        let mut cur_len = n;
-        for _ in 0..params.log_n {
-            let pairs = cur_len / 2;
-            let evals = eval_air_outer_round(
-                &eq_tau,
-                &eq_rlu,
-                &cur_cols,
-                zeta,
-                alpha_lu,
-                lam_num,
-                lam_den,
-                Ext5::ONE,
-                pairs,
-            );
-            let coeffs = interpolate_small_nodes(&evals);
-            let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
-            claim = next_claim;
-            z_point.push(alpha);
-
-            eq_tau = fold_lsb_once(&eq_tau, alpha);
-            eq_rlu = fold_lsb_once(&eq_rlu, alpha);
-            cur_cols.par_iter_mut().for_each(|col| {
-                *col = fold_lsb_once(col, alpha);
-            });
-            cur_len /= 2;
-        }
-        core::array::from_fn(|c| cur_cols[c][0])
-    };
-
-    for &ev in &col_evals {
-        writer.push_ext5(ev);
+    for j in 0..m_hi {
+        let evals = eval_banked_air_round(
+            air,
+            m_hi,
+            j,
+            &z_hi,
+            &r_slot,
+            &eq_tau,
+            &eq_rlu,
+            &cur_w,
+            &cur_shift,
+            zeta,
+            alpha_lu,
+            beta_bus,
+            lam_num,
+            lam_den,
+            Ext5::ONE,
+            cur_len / 2,
+        );
+        let coeffs = interpolate_small_nodes(&evals);
+        let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
+        claim = next_claim;
+        z_hi.push(alpha);
+        eq_tau = fold_lsb_once(&eq_tau, alpha);
+        eq_rlu = fold_lsb_once(&eq_rlu, alpha);
+        cur_w.par_iter_mut().for_each(|col| *col = fold_lsb_once(col, alpha));
+        cur_shift
+            .par_iter_mut()
+            .for_each(|col| *col = fold_lsb_once(col, alpha));
+        cur_len /= 2;
     }
-    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &col_evals);
+
+    let mut flat_evals = Vec::with_capacity(AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS);
+    let mut w_cur_final = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    for b in 0..AIR_BANKS {
+        for c in 0..AIR_NUM_COLS {
+            let v = cur_w[b * AIR_NUM_COLS + c][0];
+            w_cur_final[b][c] = v;
+            flat_evals.push(v);
+        }
+    }
+    let mut w_shift_final = [Ext5::ZERO; AIR_SHIFT_EVALS];
+    for k in 0..AIR_SHIFT_EVALS {
+        let v = cur_shift[k][0];
+        w_shift_final[k] = v;
+        flat_evals.push(v);
+    }
+    for &v in &flat_evals {
+        writer.push_ext5(v);
+    }
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat_evals);
+
+    // 4. Degree-2 shift-batching sumcheck (`m` rounds) → ONE standard WHIR opening.
+    let z_0 = ch.sample_ext5();
+    let z_1 = ch.sample_ext5();
+    let mu_a = ch.sample_ext5();
+    let mu_b = ch.sample_ext5();
+    let mu_c = ch.sample_ext5();
+    let mu_d = ch.sample_ext5();
+    let gamma_sh = ch.sample_ext5();
+
+    let eq_b = [
+        (Ext5::ONE - z_0) * (Ext5::ONE - z_1),
+        z_0 * (Ext5::ONE - z_1),
+        (Ext5::ONE - z_0) * z_1,
+        z_0 * z_1,
+    ];
+    let mut gamma_pows = [Ext5::ONE; AIR_NUM_COLS];
+    for c in 1..AIR_NUM_COLS {
+        gamma_pows[c] = gamma_pows[c - 1] * gamma_sh;
+    }
+
+    let mut claim_sh = Ext5::ZERO;
+    for c in 0..AIR_NUM_COLS {
+        let cur_c = eq_b[0] * w_cur_final[0][c]
+            + eq_b[1] * w_cur_final[1][c]
+            + eq_b[2] * w_cur_final[2][c]
+            + eq_b[3] * w_cur_final[3][c];
+        let term = if c < 8 {
+            cur_c + mu_a * w_shift_final[c] + mu_b * w_shift_final[16 + c]
+        } else if c < 16 {
+            cur_c + mu_c * w_shift_final[c] + mu_d * w_shift_final[16 + c]
+        } else {
+            cur_c
+        };
+        claim_sh += gamma_pows[c] * term;
+    }
+
+    let n = 1usize << params.log_n;
+    let mut f_groups: [Vec<Ext5>; 3] = [
+        (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let mut a = Ext5::ZERO;
+                for c in 0..8usize {
+                    a += gamma_pows[c] * ext5_from_base(cols[c][i]);
+                }
+                a
+            })
+            .collect(),
+        (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let mut a = Ext5::ZERO;
+                for c in 8..16usize {
+                    a += gamma_pows[c] * ext5_from_base(cols[c][i]);
+                }
+                a
+            })
+            .collect(),
+        (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let mut a = Ext5::ZERO;
+                for c in 16..20usize {
+                    a += gamma_pows[c] * ext5_from_base(cols[c][i]);
+                }
+                a
+            })
+            .collect(),
+    ];
+    let mut w_groups = build_shift_batch_weight_tables(z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
+
+    let mut z_whir = Vec::with_capacity(params.log_n);
+    for _ in 0..params.log_n {
+        let coeffs = shift_batch_deg2_coeffs(&f_groups, &w_groups, claim_sh);
+        let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim_sh, &mut writer, &mut ch);
+        claim_sh = next_claim;
+        z_whir.push(alpha);
+        for g in 0..3usize {
+            f_groups[g] = fold_lsb_once(&f_groups[g], alpha);
+            w_groups[g] = fold_lsb_once(&w_groups[g], alpha);
+        }
+    }
+
+    let eq_zw = eq_table(&z_whir);
+    let targets: [Ext5; AIR_NUM_COLS] = core::array::from_fn(|c| {
+        cols[c]
+            .par_iter()
+            .zip(eq_zw.par_iter())
+            .map(|(&v, &e)| ext5_from_base(v) * e)
+            .reduce(|| Ext5::ZERO, |a, b| a + b)
+    });
+    for &t in &targets {
+        writer.push_ext5(t);
+    }
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &targets);
 
     OuterAirTransparentProveResult {
-        z_point,
+        z_whir,
         air_section: writer.into_proof(),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn eval_air_outer_round(
-    eq_tau: &[Ext5],
-    eq_rlu: &[Ext5],
-    cur_cols: &[Vec<Ext5>],
-    zeta: Ext5,
-    alpha_lu: Ext5,
-    lam_num: Ext5,
-    lam_den: Ext5,
-    lu_scale: Ext5,
-    pairs: usize,
-) -> [Ext5; 4] {
-    (0..pairs)
-        .into_par_iter()
-        .map(|p| {
-            let mut acc = [Ext5::ZERO; 4];
-            let e0 = eq_tau[2 * p];
-            let de = eq_tau[2 * p + 1] - e0;
-            let l0 = eq_rlu[2 * p];
-            let dl = eq_rlu[2 * p + 1] - l0;
-            let mut c0 = [Ext5::ZERO; 20];
-            let mut dc = [Ext5::ZERO; 20];
-            for c in 0..20 {
-                c0[c] = cur_cols[c][2 * p];
-                dc[c] = cur_cols[c][2 * p + 1] - c0[c];
-            }
-            for t in 0..4usize {
-                let tf = ext5_from_base(Val::from_u64(t as u64));
-                let et = e0 + de * tf;
-                let lt = l0 + dl * tf;
-                let mut ct = [Ext5::ZERO; 20];
-                for c in 0..20 {
-                    ct[c] = c0[c] + dc[c] * tf;
-                }
-                let air_val = eval_hop4_constraints(&ct, zeta);
-                let (lu_num, lu_den) = eval_logup_leaf(&ct, alpha_lu);
-                acc[t] = et * air_val + lu_scale * lt * (lam_num * lu_num + lam_den * lu_den);
-            }
-            acc
-        })
-        .reduce(
-            || [Ext5::ZERO; 4],
-            |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]],
-        )
-}
-
-struct OuterAirTransparentVerifyResult {
-    root0: Digest64,
-    z_point: Vec<Ext5>,
-    col_evals: [Ext5; 20],
-}
-
-fn run_hop4_outer_verify_transparent(
+/// Parses and cryptographically verifies a transparent `air_section` against `air` and `params`.
+pub fn parse_air_transparent_section<A: AirSpec>(
+    air: &A,
     params: &WhirParams,
     air_bytes: &[u8],
-) -> Result<OuterAirTransparentVerifyResult, WireError> {
+) -> Result<AirTransparentVerifyResult, WireError> {
+    if params.num_cols != AIR_NUM_COLS || params.log_n < 5 {
+        return Err(WireError::InvalidParams("AIR requires C = 20 and log_n >= 5"));
+    }
+    let m_hi = params.log_n - 2;
     let mut reader = ProofReader::new(air_bytes, HEADER_TRANSPARENT)?;
-    let init_seed = build_whir_init_seed(
-        HEADER_TRANSPARENT,
-        &params.init_seed_scalars(0),
-        &params.queries,
-        &[],
-        Ext5::ZERO,
-    );
+    let pub_io = air.pub_io_bytes();
+    let init_seed = build_air_init_seed(HEADER_TRANSPARENT, params, 0, &pub_io);
     let mut ch = WhirChallenger::new(&init_seed);
 
     let root0 = reader.read_digest64()?;
     ch.observe_digest64(&root0);
 
     let alpha_lu = ch.sample_ext5();
-    let (r_lu, v_num, v_den) = verify_gkr_logup_transparent(params.log_n, &mut reader, &mut ch)?;
+    let beta_bus = ch.sample_ext5();
+    let pub_rat = compute_pub_io_rational_sum(&air.pub_io_bus_tuples(), alpha_lu, beta_bus)
+        .ok_or(WireError::Hop4ConstraintMismatch)?;
+    let (r_lu, v_num, v_den) =
+        verify_gkr_logup_4ary_transparent(params.log_n, pub_rat, &mut reader, &mut ch)?;
+    let r_slot: [Ext5; 4] = [r_lu[0], r_lu[1], r_lu[2], r_lu[3]];
+    let r_hi_lu = &r_lu[4..];
 
-    let tau = ch.sample_ext5_vec(params.log_n);
+    let tau_hi = ch.sample_ext5_vec(m_hi);
     let zeta = ch.sample_ext5();
     let lam_num = ch.sample_ext5();
     let lam_den = ch.sample_ext5();
 
     let mut claim = lam_num * v_num + lam_den * v_den;
-    let mut z_point = Vec::with_capacity(params.log_n);
-    for _ in 0..params.log_n {
-        let (alpha, next_claim) = recv_sumcheck_poly(3, claim, &mut reader, &mut ch)?;
+    let mut z_hi = Vec::with_capacity(m_hi);
+    for _ in 0..m_hi {
+        let (alpha, next_claim) = recv_sumcheck_poly(5, claim, &mut reader, &mut ch)?;
         claim = next_claim;
-        z_point.push(alpha);
+        z_hi.push(alpha);
     }
 
-    let eval_vec = reader.read_ext5_vec(20)?;
-    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &eval_vec);
-    let mut col_evals = [Ext5::ZERO; 20];
-    col_evals.copy_from_slice(&eval_vec);
-    reader.finish()?;
+    let flat_evals = reader.read_ext5_vec(AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS)?;
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat_evals);
+    let mut w_cur = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    for b in 0..AIR_BANKS {
+        for c in 0..AIR_NUM_COLS {
+            w_cur[b][c] = flat_evals[b * AIR_NUM_COLS + c];
+        }
+    }
+    let mut w_shift = [Ext5::ZERO; AIR_SHIFT_EVALS];
+    w_shift.copy_from_slice(&flat_evals[AIR_BANKS * AIR_NUM_COLS..]);
 
-    let eq_tau_z = eq_eval(&tau, &z_point);
-    let eq_rlu_z = eq_eval(&r_lu, &z_point);
-    let air_val = eval_hop4_constraints(&col_evals, zeta);
-    let (lu_num, lu_den) = eval_logup_leaf(&col_evals, alpha_lu);
-    let expected = eq_tau_z * air_val + eq_rlu_z * (lam_num * lu_num + lam_den * lu_den);
+    let eq_tau_z = eq_eval(&tau_hi, &z_hi);
+    let eq_rlu_z = eq_eval(r_hi_lu, &z_hi);
+    let air_v = air.eval_air_constraints(&z_hi, &w_cur, &w_shift, zeta);
+    let (lu_n, lu_d) =
+        air.eval_logup_leaves_folded(&z_hi, &r_slot, &w_cur, &w_shift, alpha_lu, beta_bus);
+    let expected = eq_tau_z * air_v + eq_rlu_z * (lam_num * lu_n + lam_den * lu_d);
     if expected != claim {
         return Err(WireError::Hop4ConstraintMismatch);
     }
 
-    Ok(OuterAirTransparentVerifyResult {
+    // Shift-batching degree-2 sumcheck verification (`m` rounds).
+    let z_0 = ch.sample_ext5();
+    let z_1 = ch.sample_ext5();
+    let mu_a = ch.sample_ext5();
+    let mu_b = ch.sample_ext5();
+    let mu_c = ch.sample_ext5();
+    let mu_d = ch.sample_ext5();
+    let gamma_sh = ch.sample_ext5();
+
+    let eq_b = [
+        (Ext5::ONE - z_0) * (Ext5::ONE - z_1),
+        z_0 * (Ext5::ONE - z_1),
+        (Ext5::ONE - z_0) * z_1,
+        z_0 * z_1,
+    ];
+    let mut gamma_pows = [Ext5::ONE; AIR_NUM_COLS];
+    for c in 1..AIR_NUM_COLS {
+        gamma_pows[c] = gamma_pows[c - 1] * gamma_sh;
+    }
+
+    let mut claim_sh = Ext5::ZERO;
+    for c in 0..AIR_NUM_COLS {
+        let cur_c = eq_b[0] * w_cur[0][c]
+            + eq_b[1] * w_cur[1][c]
+            + eq_b[2] * w_cur[2][c]
+            + eq_b[3] * w_cur[3][c];
+        let term = if c < 8 {
+            cur_c + mu_a * w_shift[c] + mu_b * w_shift[16 + c]
+        } else if c < 16 {
+            cur_c + mu_c * w_shift[c] + mu_d * w_shift[16 + c]
+        } else {
+            cur_c
+        };
+        claim_sh += gamma_pows[c] * term;
+    }
+
+    let mut z_whir = Vec::with_capacity(params.log_n);
+    for _ in 0..params.log_n {
+        let (alpha, next_claim) = recv_sumcheck_poly(2, claim_sh, &mut reader, &mut ch)?;
+        claim_sh = next_claim;
+        z_whir.push(alpha);
+    }
+
+    let tgt_vec = reader.read_ext5_vec(AIR_NUM_COLS)?;
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &tgt_vec);
+    reader.finish()?;
+    let mut targets = [Ext5::ZERO; AIR_NUM_COLS];
+    targets.copy_from_slice(&tgt_vec);
+
+    let [w_a, w_b, w_c] =
+        eval_shift_batch_weights(&z_whir, z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
+    let sum_a: Ext5 = (0..8)
+        .map(|c| gamma_pows[c] * targets[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    let sum_b: Ext5 = (8..16)
+        .map(|c| gamma_pows[c] * targets[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    let sum_c: Ext5 = (16..20)
+        .map(|c| gamma_pows[c] * targets[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    if w_a * sum_a + w_b * sum_b + w_c * sum_c != claim_sh {
+        return Err(WireError::Hop4ConstraintMismatch);
+    }
+
+    Ok(AirTransparentVerifyResult {
         root0,
-        z_point,
-        col_evals,
+        alpha_lu,
+        beta_bus,
+        z_hi,
+        w_cur,
+        w_shift,
+        z_whir,
+        targets,
     })
 }
 
 /* ============================================================================
- * Zero-Knowledge Hop-4 GKR-LogUp + Outer AIR (`P0-1.A` / `P1-1` / `P2-1`)
- * Exact `tvDist = 0` conditioned on non-zero Fiat-Shamir challenges
- * (`y_0, y_{l+1}, z_m, zook_rho != 0`); unconditional `tvDist <= (m + 3)/p^5`.
+ * Zero-Knowledge `4`-Ary GKR-LogUp + Banked Outer AIR + Shift-Batching (`F9 05`)
  * ============================================================================ */
 
-/// Deterministic slot allocation inside the MSB half `g_ext[N .. N + total_slots]`
-/// of the WHIR-ZK committed masking polynomial `g_ext` (`root_0`):
-/// - `[0]`: `r_{d,0}` (blinds `den_0` at layer 0)
-/// - `[1 + 4*(l-1) .. +4]` (`1 <= l <= m`): `[rn0, rn1, rd0, rd1]` blinding quad for layer `l`
-/// - `gkr_poly_off(l)` (`0 <= l < m`): `1 + 3*(l+1)` coeffs of degree-3 ZOOK mask `G_l`
-/// - `air_poly_off()`: `1 + 3*(m+1)` coeffs of degree-3 ZOOK mask `g_air`
+/// Deterministic slot layout inside `g_ext[N .. N + total_slots]` for `4`-ary GKR +
+/// degree-5 banked outer AIR + degree-2 shift-batching (`whir-d2-interface-spec.md` §4.3):
+/// - `[0]`: `r_{d,0}` (`1` slot)
+/// - Per GKR layer `k`: `2 * 2^{step_k}` child randomizers + `1 + deg_k * (l_k + 1)` ZOOK coeffs
+/// - `air_poly_off`: `1 + 5 * (m - 1)` ZOOK coeffs for degree-5 `g_air`
+/// - `sh_poly_off`: `1 + 2 * (m + 1)` ZOOK coeffs for degree-2 `g_sh`
 ///
-/// Total slots: `250` at `m = 10` (`<= 1024`), `795` at `m = 20` (`<= 1,048,576`).
-#[derive(Clone, Copy, Debug)]
-struct Hop4ZkMaskLayout {
-    m: usize,
+/// Total at `m = 22` (`12` `4`-ary layers): **`982` slots** (`<< 32,768` residual mixing bound!).
+#[derive(Clone, Debug)]
+pub struct AirZkMaskLayout {
+    pub log_n: usize,
+    pub schedule: Vec<(usize, usize)>,
+    child_offs: Vec<usize>,
+    gkr_poly_offs: Vec<usize>,
+    air_poly_off: usize,
+    sh_poly_off: usize,
+    total_slots: usize,
 }
 
-impl Hop4ZkMaskLayout {
-    #[inline]
-    fn new(log_n: usize) -> Self {
-        Self { m: log_n }
+impl AirZkMaskLayout {
+    pub fn new(log_n: usize) -> Self {
+        let schedule = gkr_layer_schedule(log_n + 2);
+        let mut cursor = 1usize; // [0] = r_{d,0}
+        let mut child_offs = Vec::with_capacity(schedule.len());
+        let mut gkr_poly_offs = Vec::with_capacity(schedule.len());
+        for &(_l, step) in &schedule {
+            child_offs.push(cursor);
+            cursor += 2 * (1usize << step);
+        }
+        for &(l, step) in &schedule {
+            let deg = if step == 2 { 5usize } else { 3usize };
+            gkr_poly_offs.push(cursor);
+            cursor += 1 + deg * (l + 1);
+        }
+        let air_poly_off = cursor;
+        let m_hi = log_n - 2;
+        cursor += 1 + 5 * (m_hi + 1); // m - 1 variables, degree 5
+        let sh_poly_off = cursor;
+        cursor += 1 + 2 * (log_n + 1); // m + 1 variables, degree 2
+        Self {
+            log_n,
+            schedule,
+            child_offs,
+            gkr_poly_offs,
+            air_poly_off,
+            sh_poly_off,
+            total_slots: cursor,
+        }
     }
 
     #[inline]
-    fn r_d0_off(&self) -> usize {
-        0
-    }
-
-    #[inline]
-    fn quad_off(&self, l: usize) -> usize {
-        debug_assert!(1 <= l && l <= self.m);
-        1 + 4 * (l - 1)
-    }
-
-    #[inline]
-    fn gkr_poly_off(&self, l: usize) -> usize {
-        debug_assert!(l < self.m);
-        1 + 4 * self.m + l + 3 * (l * (l + 1) / 2)
-    }
-
-    #[inline]
-    fn air_poly_off(&self) -> usize {
-        1 + 4 * self.m + self.m + 3 * (self.m * (self.m + 1) / 2)
-    }
-
-    #[inline]
-    fn total_slots(&self) -> usize {
-        self.air_poly_off() + 1 + 3 * (self.m + 1)
+    pub fn total_slots(&self) -> usize {
+        self.total_slots
     }
 }
 
-/// Internal helper validating Hop-4 ZK parameter budgets and returning the deterministic
-/// MSB-half `g_ext` slot layout (`P1-1` hardened):
-/// 1. `params.validate_zk()?` (structural + Round-0 per-column `q_0 * 2^k + 5 * (ood_samples + 2) <= 2^log_n`),
-/// 2. `params.num_cols == 20`,
-/// 3. Combined Round-0 + OOD + `ExtraMaskOpening` + `air_section`/`gkr_logup` slot budget:
-///    `q_0 * 2^k + 5 * (ood_samples + 2) + total_slots <= 2^log_n` (enforcing BOTH the per-column
-///    `Fp` blinding budget AND the `g_ext` MSB-half `Ext5` slot budget `5 * (q_0 * 2^k + ood_samples + 2 + total_slots) <= 5 * 2^log_n`),
-/// 4. Terminal residual mixing bound: `2^(num_rounds * k) > total_slots`, guaranteeing that EVERY
-///    coordinate of the plaintext WHIR terminal residual averages at least one unconsumed fresh
-///    MSB blinding slot from `g_ext[N + total_slots .. 2N)`.
-fn validate_hop4_zk_layout(params: &WhirParams) -> Result<Hop4ZkMaskLayout, WireError> {
+/// Validates Option D2 `AirSpec` ZK parameter budgets (`P1-1` hardened):
+/// 1. `params.validate_zk()?`
+/// 2. `params.num_cols == 20`, `params.log_n >= 5`
+/// 3. `q_0 * 2^k + 5 * (ood_samples + 8) + total_slots <= 2^log_n`
+/// 4. Terminal residual mixing: `2^(num_rounds * k) > total_slots`.
+pub fn validate_air_zk_layout(params: &WhirParams) -> Result<AirZkMaskLayout, WireError> {
     params.validate_zk()?;
-    if params.num_cols != 20 {
-        return Err(WireError::InvalidParams("Hop-4 ZK requires num_cols == 20"));
+    if params.num_cols != AIR_NUM_COLS || params.log_n < 5 {
+        return Err(WireError::InvalidParams(
+            "Option D2 AIR ZK requires num_cols == 20 and log_n >= 5",
+        ));
     }
     let n = 1u128 << params.log_n;
-    let layout = Hop4ZkMaskLayout::new(params.log_n);
+    let layout = AirZkMaskLayout::new(params.log_n);
     let total_slots = layout.total_slots() as u128;
     if total_slots > n {
         return Err(WireError::InvalidParams(
-            "Hop-4 ZK mask layout exceeds 2^log_n MSB slots",
+            "AIR ZK mask layout exceeds 2^log_n MSB slots",
         ));
     }
-    let r0_fp_and_slots = (params.queries[0] as u128)
+    let budget = (params.queries[0] as u128)
         .checked_mul(1u128 << params.folding_factor)
         .and_then(|v| {
-            let ood_and_extra = (params.ood_samples as u128)
-                .checked_add(2)?
+            let ood_and_evals = (params.ood_samples as u128)
+                .checked_add(8)?
                 .checked_mul(5)?;
-            v.checked_add(ood_and_extra)?.checked_add(total_slots)
+            v.checked_add(ood_and_evals)?.checked_add(total_slots)
         })
-        .ok_or(WireError::InvalidParams("Hop-4 ZK blinding budget overflow"))?;
-    if r0_fp_and_slots > n {
+        .ok_or(WireError::InvalidParams("AIR ZK blinding budget overflow"))?;
+    if budget > n {
         return Err(WireError::InvalidParams(
-            "Hop-4 ZK blinding budget violated: q_0 * 2^k + 5 * (ood_samples + 2) + total_slots > 2^log_n",
+            "AIR ZK blinding budget violated: q_0 * 2^k + 5*(ood+8) + total_slots > 2^log_n",
         ));
     }
     let fold_bits = params
         .num_rounds()
         .checked_mul(params.folding_factor)
-        .ok_or(WireError::InvalidParams("Hop-4 ZK fold_bits overflow"))?;
+        .ok_or(WireError::InvalidParams("AIR ZK fold_bits overflow"))?;
     if fold_bits >= 128 || (1u128 << fold_bits) <= total_slots {
         return Err(WireError::InvalidParams(
-            "Hop-4 ZK residual mixing violated: 2^(num_rounds * k) <= total_slots",
+            "AIR ZK residual mixing violated: 2^(num_rounds * k) <= total_slots",
         ));
     }
     Ok(layout)
 }
 
-/// Validates Hop-4 ZK parameter budgets (`P1-1` hardened): checks `validate_zk()`,
-/// `num_cols == 20`, the full per-column & `air_section`/`gkr_logup`/`ood_samples` mask budget,
-/// and `2^(num_rounds * k) > total_slots` so every terminal residual coordinate mixes unconsumed
-/// fresh MSB blinding slots.
+/// Public validator alias matching legacy `validate_hop4_zk_params`.
 pub fn validate_hop4_zk_params(params: &WhirParams) -> Result<(), WireError> {
-    validate_hop4_zk_layout(params).map(|_| ())
-}
-
-fn add_zook_sum_weights(w_slots: &mut [Ext5], poly_off: usize, num_vars: usize, scale: Ext5) {
-    debug_assert!(num_vars >= 1);
-    let two_m = ext5_from_base(Val::from_u64(1u64 << num_vars));
-    let two_m1 = ext5_from_base(Val::from_u64(1u64 << (num_vars - 1)));
-    w_slots[poly_off] += scale * two_m;
-    let coeff_count = 3 * num_vars;
-    let s1 = scale * two_m1;
-    for i in 1..=coeff_count {
-        w_slots[poly_off + i] += s1;
-    }
-}
-
-fn add_zook_eval_weights(w_slots: &mut [Ext5], poly_off: usize, point: &[Ext5], scale: Ext5) {
-    w_slots[poly_off] += scale;
-    for (j, &pj) in point.iter().enumerate() {
-        let mut zp = pj;
-        for e in 0..3usize {
-            w_slots[poly_off + 1 + 3 * j + e] += scale * zp;
-            zp *= pj;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn add_layer_rand_weights(
-    w_slots: &mut [Ext5],
-    layout: Hop4ZkMaskLayout,
-    l: usize,
-    r_l: &[Ext5],
-    y_l: Ext5,
-    lam_num: Ext5,
-    lam_den: Ext5,
-    scale: Ext5,
-) {
-    if l == 0 {
-        w_slots[layout.r_d0_off()] += scale * y_l * lam_den;
-    } else {
-        let b = r_l[0];
-        let omb = Ext5::ONE - b;
-        let qoff = layout.quad_off(l);
-        let sy = scale * y_l;
-        w_slots[qoff] += sy * lam_num * omb;
-        w_slots[qoff + 1] += sy * lam_num * b;
-        w_slots[qoff + 2] += sy * lam_den * omb;
-        w_slots[qoff + 3] += sy * lam_den * b;
-    }
-}
-
-struct GkrZkLayerRecord {
-    r_l: Vec<Ext5>,
-    y_l: Ext5,
-    lam_l: Ext5,
-    offset_l: Ext5,
-    u_l: Vec<Ext5>,
-    y_next: Ext5,
-    g_eval_l: Ext5,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_hop4_zk_mask_batch(
-    layout: Hop4ZkMaskLayout,
-    gkr_records: &[GkrZkLayerRecord],
-    r_lu: &[Ext5],
-    y_m: Ext5,
-    lam_num: Ext5,
-    lam_den: Ext5,
-    offset_air: Ext5,
-    z_ext: &[Ext5],
-    mask_eval_air: Ext5,
-    eta: Ext5,
-) -> (Vec<Ext5>, Ext5) {
-    let mut w_slots = vec![Ext5::ZERO; layout.total_slots()];
-    let mut mask_comb = Ext5::ZERO;
-    let mut eta_pow = Ext5::ONE;
-
-    for (l, rec) in gkr_records.iter().enumerate() {
-        // 1. `offset_l = G_l.hypercube_sum() - y_l * (R_num,l(r_l) + lam_l * R_den,l(r_l))`
-        add_zook_sum_weights(&mut w_slots, layout.gkr_poly_off(l), l + 1, eta_pow);
-        add_layer_rand_weights(
-            &mut w_slots,
-            layout,
-            l,
-            &rec.r_l,
-            rec.y_l,
-            Ext5::ONE,
-            rec.lam_l,
-            -eta_pow,
-        );
-        mask_comb += eta_pow * rec.offset_l;
-        eta_pow *= eta;
-
-        // 2. `g_eval_l = G_l(u_l ++ [y_next])`
-        let mut pt_l = Vec::with_capacity(l + 1);
-        pt_l.extend_from_slice(&rec.u_l);
-        pt_l.push(rec.y_next);
-        add_zook_eval_weights(&mut w_slots, layout.gkr_poly_off(l), &pt_l, eta_pow);
-        mask_comb += eta_pow * rec.g_eval_l;
-        eta_pow *= eta;
-    }
-
-    // 3. `offset_air = g_air.hypercube_sum() - y_m * (lam_num * R_num,m(r_lu) + lam_den * R_den,m(r_lu))`
-    add_zook_sum_weights(&mut w_slots, layout.air_poly_off(), layout.m + 1, eta_pow);
-    add_layer_rand_weights(
-        &mut w_slots,
-        layout,
-        layout.m,
-        r_lu,
-        y_m,
-        lam_num,
-        lam_den,
-        -eta_pow,
-    );
-    mask_comb += eta_pow * offset_air;
-    eta_pow *= eta;
-
-    // 4. `mask_eval_air = g_air(z_ext)`
-    add_zook_eval_weights(&mut w_slots, layout.air_poly_off(), z_ext, eta_pow);
-    mask_comb += eta_pow * mask_eval_air;
-
-    (w_slots, mask_comb)
+    validate_air_zk_layout(params).map(|_| ())
 }
 
 #[inline]
@@ -950,263 +1142,458 @@ fn mask_coeff_from_ext_cols(ext_cols: &[Vec<Val>], num_cols: usize, idx: usize) 
     ])
 }
 
-#[inline]
-fn read_oracle_quad(
-    ext_cols: &[Vec<Val>],
-    num_cols: usize,
-    n: usize,
-    qoff: usize,
-) -> [Ext5; 4] {
-    [
-        mask_coeff_from_ext_cols(ext_cols, num_cols, n + qoff),
-        mask_coeff_from_ext_cols(ext_cols, num_cols, n + qoff + 1),
-        mask_coeff_from_ext_cols(ext_cols, num_cols, n + qoff + 2),
-        mask_coeff_from_ext_cols(ext_cols, num_cols, n + qoff + 3),
-    ]
-}
-
-fn read_oracle_zook_poly(
+fn read_oracle_zook_poly_deg(
     ext_cols: &[Vec<Val>],
     num_cols: usize,
     n: usize,
     poly_off: usize,
     num_vars: usize,
+    degree: usize,
 ) -> ZookMaskPoly {
-    let len = 1 + 3 * num_vars;
+    let len = 1 + degree * num_vars;
     let slice: Vec<Ext5> = (0..len)
         .map(|i| mask_coeff_from_ext_cols(ext_cols, num_cols, n + poly_off + i))
         .collect();
-    ZookMaskPoly::from_flat_slice(num_vars, 3, &slice)
+    ZookMaskPoly::from_flat_slice(num_vars, degree, &slice)
 }
 
-/// Proves the ZK `log_n`-layer binary GKR Rational LogUp reduction (`tvDist = 0`
-/// conditioned on non-zero Fiat-Shamir challenges `y_0, y_{l+1} != 0`; unconditional
-/// `tvDist <= (m + 3) / p^5 ≈ 2^-315`):
-/// - NEVER reveals raw `den_0`, raw GKR sumcheck polynomials, or raw `[n0, n1, d0, d1]` quads!
-/// - Every layer's sumcheck is masked by committed `G_l` in `g_ext`, and every layer's quad
-///   is blinded at a random `y_{l+1}` by fresh committed `(rn0, rn1, rd0, rd1)` in `g_ext`.
+fn add_zook_sum_weights_deg(
+    w_slots: &mut [Ext5],
+    poly_off: usize,
+    num_vars: usize,
+    degree: usize,
+    scale: Ext5,
+) {
+    debug_assert!(num_vars >= 1);
+    let two_m = ext5_from_base(Val::from_u64(1u64 << num_vars));
+    let two_m1 = ext5_from_base(Val::from_u64(1u64 << (num_vars - 1)));
+    w_slots[poly_off] += scale * two_m;
+    let coeff_count = degree * num_vars;
+    let s1 = scale * two_m1;
+    for i in 1..=coeff_count {
+        w_slots[poly_off + i] += s1;
+    }
+}
+
+fn add_zook_eval_weights_deg(
+    w_slots: &mut [Ext5],
+    poly_off: usize,
+    point: &[Ext5],
+    degree: usize,
+    scale: Ext5,
+) {
+    w_slots[poly_off] += scale;
+    for (j, &pj) in point.iter().enumerate() {
+        let mut zp = pj;
+        for e in 0..degree {
+            w_slots[poly_off + 1 + degree * j + e] += scale * zp;
+            zp *= pj;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn prove_gkr_logup_zk(
-    q_col: &[Val],
-    t_col: &[Val],
-    m_col: &[Val],
-    log_n: usize,
-    num_cols: usize,
-    alpha_lu: Ext5,
+fn add_layer_rand_weights_4ary(
+    w_slots: &mut [Ext5],
+    layout: &AirZkMaskLayout,
+    layer_idx: usize,
+    r_cur: &[Ext5],
+    y_cur: Ext5,
+    pub_rat: Ext5,
+    lam_num: Ext5,
+    lam_den: Ext5,
+    scale: Ext5,
+) {
+    if layer_idx == 0 {
+        // `v_num_0 = pub_rat * v_den_0` => spillover `y_0 * (lam_num * pub_rat + lam_den) * r_{d,0}`!
+        w_slots[0] += scale * y_cur * (lam_num * pub_rat + lam_den);
+    } else {
+        let (_prev_l, prev_step) = layout.schedule[layer_idx - 1];
+        let coff = layout.child_offs[layer_idx - 1];
+        let sy = scale * y_cur;
+        if prev_step == 2 {
+            let b0 = r_cur[0];
+            let b1 = r_cur[1];
+            let om0 = Ext5::ONE - b0;
+            let om1 = Ext5::ONE - b1;
+            let w = [om0 * om1, b0 * om1, om0 * b1, b0 * b1];
+            for c in 0..4usize {
+                w_slots[coff + c] += sy * lam_num * w[c];
+                w_slots[coff + 4 + c] += sy * lam_den * w[c];
+            }
+        } else {
+            let b0 = r_cur[0];
+            let om0 = Ext5::ONE - b0;
+            w_slots[coff] += sy * lam_num * om0;
+            w_slots[coff + 1] += sy * lam_num * b0;
+            w_slots[coff + 2] += sy * lam_den * om0;
+            w_slots[coff + 3] += sy * lam_den * b0;
+        }
+    }
+}
+
+struct GkrZkLayerRecord4 {
+    r_cur: Vec<Ext5>,
+    y_cur: Ext5,
+    lam: Ext5,
+    offset: Ext5,
+    u_l: Vec<Ext5>,
+    y_next: Ext5,
+    g_eval: Ext5,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_air_zk_mask_batch(
+    layout: &AirZkMaskLayout,
+    pub_rat: Ext5,
+    gkr_records: &[GkrZkLayerRecord4],
+    r_lu: &[Ext5],
+    y_leaf: Ext5,
+    lam_num: Ext5,
+    lam_den: Ext5,
+    offset_air: Ext5,
+    z_air_ext: &[Ext5],
+    mask_eval_air: Ext5,
+    offset_sh: Ext5,
+    z_sh_ext: &[Ext5],
+    mask_eval_sh: Ext5,
+    eta: Ext5,
+) -> (Vec<Ext5>, Ext5) {
+    let mut w_slots = vec![Ext5::ZERO; layout.total_slots()];
+    let mut mask_comb = Ext5::ZERO;
+    let mut eta_pow = Ext5::ONE;
+
+    for (k, rec) in gkr_records.iter().enumerate() {
+        let (l, step) = layout.schedule[k];
+        let deg = if step == 2 { 5usize } else { 3usize };
+        let poff = layout.gkr_poly_offs[k];
+
+        // 1. `offset_k = G_k.hypercube_sum() - spill_k`
+        add_zook_sum_weights_deg(&mut w_slots, poff, l + 1, deg, eta_pow);
+        add_layer_rand_weights_4ary(
+            &mut w_slots,
+            layout,
+            k,
+            &rec.r_cur,
+            rec.y_cur,
+            pub_rat,
+            Ext5::ONE,
+            rec.lam,
+            -eta_pow,
+        );
+        mask_comb += eta_pow * rec.offset;
+        eta_pow *= eta;
+
+        // 2. `g_eval_k = G_k(u_l ++ [y_next])`
+        let mut pt = Vec::with_capacity(l + 1);
+        pt.extend_from_slice(&rec.u_l);
+        pt.push(rec.y_next);
+        add_zook_eval_weights_deg(&mut w_slots, poff, &pt, deg, eta_pow);
+        mask_comb += eta_pow * rec.g_eval;
+        eta_pow *= eta;
+    }
+
+    // 3. `offset_air = g_air.hypercube_sum() - spill_air`
+    add_zook_sum_weights_deg(
+        &mut w_slots,
+        layout.air_poly_off,
+        layout.log_n - 1,
+        5,
+        eta_pow,
+    );
+    add_layer_rand_weights_4ary(
+        &mut w_slots,
+        layout,
+        layout.schedule.len(),
+        r_lu,
+        y_leaf,
+        pub_rat,
+        lam_num,
+        lam_den,
+        -eta_pow,
+    );
+    mask_comb += eta_pow * offset_air;
+    eta_pow *= eta;
+
+    // 4. `mask_eval_air = g_air(z_hi ++ [z_m])`
+    add_zook_eval_weights_deg(&mut w_slots, layout.air_poly_off, z_air_ext, 5, eta_pow);
+    mask_comb += eta_pow * mask_eval_air;
+    eta_pow *= eta;
+
+    // 5. `offset_sh = g_sh.hypercube_sum()` (zero spill!)
+    add_zook_sum_weights_deg(
+        &mut w_slots,
+        layout.sh_poly_off,
+        layout.log_n + 1,
+        2,
+        eta_pow,
+    );
+    mask_comb += eta_pow * offset_sh;
+    eta_pow *= eta;
+
+    // 6. `mask_eval_sh = g_sh(z_whir ++ [z_m_sh])`
+    add_zook_eval_weights_deg(&mut w_slots, layout.sh_poly_off, z_sh_ext, 2, eta_pow);
+    mask_comb += eta_pow * mask_eval_sh;
+
+    (w_slots, mask_comb)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_gkr_logup_4ary_zk<A: AirSpec>(
+    air: &A,
+    cols: &[Vec<Val>],
     ext_cols: &[Vec<Val>],
-    layout: Hop4ZkMaskLayout,
-    backend: WhirBackend,
+    layout: &AirZkMaskLayout,
+    alpha_lu: Ext5,
+    beta_bus: Ext5,
+    pub_rat: Ext5,
     writer: &mut ProofWriter,
     ch: &mut WhirChallenger,
-) -> (Vec<Ext5>, Ext5, Ext5, Ext5, Vec<GkrZkLayerRecord>) {
+    #[cfg(feature = "cuda")] cuda_ctx: Option<crate::cuda::CudaContext>,
+) -> (Vec<Ext5>, Ext5, Ext5, Ext5, Vec<GkrZkLayerRecord4>) {
     assert!(
         !is_base_field_ext5(alpha_lu),
         "alpha_lu unexpectedly landed in base field Fp"
     );
-    let n = 1usize << log_n;
-    let (layers_num, layers_den) = build_gkr_logup_tree(q_col, t_col, m_col, log_n, alpha_lu);
+    let n = 1usize << layout.log_n;
+    let (schedule, layers_num, layers_den) =
+        build_gkr_logup_tree_4ary(air, cols, layout.log_n, alpha_lu, beta_bus);
 
     let y_0 = ch.sample_ext5();
-    let r_d0 = mask_coeff_from_ext_cols(ext_cols, num_cols, n + layout.r_d0_off());
-    let mut v_num = Ext5::ZERO;
+    let r_d0 = mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n);
     let mut v_den = fold_pair(layers_den[0][0], r_d0, y_0);
+    let mut v_num = pub_rat * v_den;
     writer.push_ext5(v_den);
     ch.observe_tagged_ext5(WhirDomain::Sumcheck, v_den);
 
-    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n);
+    let mut r_cur: Vec<Ext5> = Vec::with_capacity(layout.log_n + 2);
     let mut y_cur = y_0;
-    let mut records = Vec::with_capacity(log_n);
+    let mut records = Vec::with_capacity(schedule.len());
 
-    for l in 0..log_n {
-        let lam_l = ch.sample_ext5();
-        let g_l = read_oracle_zook_poly(ext_cols, num_cols, n, layout.gkr_poly_off(l), l + 1);
-        let spill_l = if l == 0 {
-            y_0 * lam_l * r_d0
+    for (k, &(l, step)) in schedule.iter().enumerate() {
+        let lam = ch.sample_ext5();
+        let deg = if step == 2 { 5usize } else { 3usize };
+        let arity = 1usize << step;
+        let g_poly = read_oracle_zook_poly_deg(
+            ext_cols,
+            AIR_NUM_COLS,
+            n,
+            layout.gkr_poly_offs[k],
+            l + 1,
+            deg,
+        );
+        let spill = if k == 0 {
+            y_0 * (pub_rat + lam) * r_d0
         } else {
-            let [rn0, rn1, rd0, rd1] = read_oracle_quad(ext_cols, num_cols, n, layout.quad_off(l));
-            let b = r_cur[0];
-            y_cur * (fold_pair(rn0, rn1, b) + lam_l * fold_pair(rd0, rd1, b))
+            let (_pl, prev_step) = schedule[k - 1];
+            let coff = layout.child_offs[k - 1];
+            if prev_step == 2 {
+                let rn: [Ext5; 4] = core::array::from_fn(|c| {
+                    mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff + c)
+                });
+                let rd: [Ext5; 4] = core::array::from_fn(|c| {
+                    mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff + 4 + c)
+                });
+                let (b0, b1) = (r_cur[0], r_cur[1]);
+                y_cur
+                    * (fold_quad(rn[0], rn[1], rn[2], rn[3], b0, b1)
+                        + lam * fold_quad(rd[0], rd[1], rd[2], rd[3], b0, b1))
+            } else {
+                let rn0 = mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff);
+                let rn1 = mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff + 1);
+                let rd0 = mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff + 2);
+                let rd1 = mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff + 3);
+                let b0 = r_cur[0];
+                y_cur * (fold_pair(rn0, rn1, b0) + lam * fold_pair(rd0, rd1, b0))
+            }
         };
-        let offset_l = g_l.hypercube_sum() - spill_l;
-        writer.push_ext5(offset_l);
-        ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_l);
+        let offset = g_poly.hypercube_sum() - spill;
+        writer.push_ext5(offset);
+        ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset);
 
-        let mut claim = (v_num + lam_l * v_den) + offset_l;
-        let scale_l = Ext5::ONE - y_cur;
+        let mut claim = (v_num + lam * v_den) + offset;
+        let scale = Ext5::ONE - y_cur;
+        let len = 1usize << l;
 
-        let (u_l, eq_val, n0, n1, d0, d1) = if l == 0 {
+        let (u_l, eq_val, raw_n, raw_d): (Vec<Ext5>, Ext5, Vec<Ext5>, Vec<Ext5>) = if l == 0 {
             (
                 Vec::new(),
                 Ext5::ONE,
-                layers_num[1][0],
-                layers_num[1][1],
-                layers_den[1][0],
-                layers_den[1][1],
+                layers_num[k + 1][..arity].to_vec(),
+                layers_den[k + 1][..arity].to_vec(),
             )
         } else {
-            let len = 1usize << l;
-            let mut e_num = Vec::with_capacity(len);
-            let mut o_num = Vec::with_capacity(len);
-            let mut e_den = Vec::with_capacity(len);
-            let mut o_den = Vec::with_capacity(len);
+            debug_assert_eq!(step, 2);
+            let mut cn: [Vec<Ext5>; 4] = core::array::from_fn(|_| Vec::with_capacity(len));
+            let mut cd: [Vec<Ext5>; 4] = core::array::from_fn(|_| Vec::with_capacity(len));
             for i in 0..len {
-                e_num.push(layers_num[l + 1][2 * i]);
-                o_num.push(layers_num[l + 1][2 * i + 1]);
-                e_den.push(layers_den[l + 1][2 * i]);
-                o_den.push(layers_den[l + 1][2 * i + 1]);
+                for c in 0..4usize {
+                    cn[c].push(layers_num[k + 1][4 * i + c]);
+                    cd[c].push(layers_den[k + 1][4 * i + c]);
+                }
             }
-
-            let mut u_l = Vec::with_capacity(l);
             #[cfg(feature = "cuda")]
-            let handled_on_gpu = if backend == WhirBackend::Cuda
-                && len / 2 >= crate::cuda::GPU_SUMCHECK_MIN_PAIRS
-            {
-                let ctx = crate::cuda::CudaContext::default();
+            let gpu_res = if let Some(ctx) = cuda_ctx.filter(|_| len >= 2 * crate::cuda::GPU_SUMCHECK_MIN_PAIRS) {
                 let mut st = ctx
-                    .init_hop4_gkr_state(&r_cur, &e_num, &o_num, &e_den, &o_den)
-                    .expect("CUDA ZK-GKR state init failed");
+                    .init_gkr_4ary_state(&r_cur, &cn, &cd)
+                    .expect("CUDA init_gkr_4ary_state(zk) failed");
+                let mut u_l = Vec::with_capacity(l);
                 for j in 0..l {
-                    let raw_evals = st.eval_round(lam_l).expect("CUDA ZK-GKR round failed");
-                    let scaled_evals = [
-                        scale_l * raw_evals[0],
-                        scale_l * raw_evals[1],
-                        scale_l * raw_evals[2],
-                        scale_l * raw_evals[3],
-                    ];
-                    let mut coeffs = interpolate_small_nodes(&scaled_evals);
-                    let gp = g_l.round_poly(j, &u_l);
-                    for d in 0..=3 {
+                    let raw_evals = st.eval_round(lam).expect("CUDA gkr_4ary(zk) eval_round failed");
+                    let scaled: [Ext5; 6] = core::array::from_fn(|t| scale * raw_evals[t]);
+                    let mut coeffs = interpolate_small_nodes(&scaled);
+                    let gp = g_poly.round_poly(j, &u_l);
+                    for d in 0..=deg {
                         coeffs[d] += gp[d];
                     }
                     let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
                     claim = next_claim;
                     u_l.push(alpha);
-                    st.fold_lsb(alpha).expect("CUDA ZK-GKR fold failed");
+                    st.fold_lsb(alpha).expect("CUDA gkr_4ary(zk) fold_lsb failed");
                 }
-                Some(st.finish_scalars().expect("CUDA ZK-GKR finish failed"))
+                let (eq_v, on, od) = st.finish_scalars().expect("CUDA gkr_4ary(zk) finish failed");
+                Some((u_l, eq_v, on.to_vec(), od.to_vec()))
             } else {
                 None
             };
             #[cfg(not(feature = "cuda"))]
-            let handled_on_gpu: Option<(Ext5, Ext5, Ext5, Ext5, Ext5)> = {
-                let _ = backend;
-                None
-            };
+            #[allow(clippy::type_complexity)]
+            let gpu_res: Option<(Vec<Ext5>, Ext5, Vec<Ext5>, Vec<Ext5>)> = None;
 
-            if let Some((eq_v, n0, n1, d0, d1)) = handled_on_gpu {
-                (u_l, eq_v, n0, n1, d0, d1)
+            if let Some(res) = gpu_res {
+                res
             } else {
                 let mut eq_l = eq_table(&r_cur);
                 let mut cur_len = len;
+                let mut u_l = Vec::with_capacity(l);
                 for j in 0..l {
-                    let raw_evals = eval_gkr_layer_round(
-                        &eq_l, &e_num, &o_num, &e_den, &o_den, lam_l, cur_len / 2,
-                    );
-                    let scaled_evals = [
-                        scale_l * raw_evals[0],
-                        scale_l * raw_evals[1],
-                        scale_l * raw_evals[2],
-                        scale_l * raw_evals[3],
-                    ];
-                    let mut coeffs = interpolate_small_nodes(&scaled_evals);
-                    let gp = g_l.round_poly(j, &u_l);
-                    for d in 0..=3 {
+                    let raw_evals = eval_gkr_4ary_round(&eq_l, &cn, &cd, lam, cur_len / 2);
+                    let scaled: [Ext5; 6] = core::array::from_fn(|t| scale * raw_evals[t]);
+                    let mut coeffs = interpolate_small_nodes(&scaled);
+                    let gp = g_poly.round_poly(j, &u_l);
+                    for d in 0..=deg {
                         coeffs[d] += gp[d];
                     }
                     let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
                     claim = next_claim;
                     u_l.push(alpha);
                     eq_l = fold_lsb_once(&eq_l, alpha);
-                    e_num = fold_lsb_once(&e_num, alpha);
-                    o_num = fold_lsb_once(&o_num, alpha);
-                    e_den = fold_lsb_once(&e_den, alpha);
-                    o_den = fold_lsb_once(&o_den, alpha);
+                    for c in 0..4usize {
+                        cn[c] = fold_lsb_once(&cn[c], alpha);
+                        cd[c] = fold_lsb_once(&cd[c], alpha);
+                    }
                     cur_len /= 2;
                 }
-                (u_l, eq_l[0], e_num[0], o_num[0], e_den[0], o_den[0])
+                (
+                    u_l,
+                    eq_l[0],
+                    vec![cn[0][0], cn[1][0], cn[2][0], cn[3][0]],
+                    vec![cd[0][0], cd[1][0], cd[2][0], cd[3][0]],
+                )
             }
         };
 
         // Extra blinding variable `y` round (`j = l`):
-        let [rn0, rn1, rd0, rd1] = read_oracle_quad(ext_cols, num_cols, n, layout.quad_off(l + 1));
-        let mut evals_y = [Ext5::ZERO; 4];
-        for t in 0..4usize {
+        let coff = layout.child_offs[k];
+        let rand_n: Vec<Ext5> = (0..arity)
+            .map(|c| mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff + c))
+            .collect();
+        let rand_d: Vec<Ext5> = (0..arity)
+            .map(|c| mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + coff + arity + c))
+            .collect();
+
+        let mut evals_y = vec![Ext5::ZERO; deg + 1];
+        for (t, dst) in evals_y.iter_mut().enumerate().take(deg + 1) {
             let tf = ext5_from_base(Val::from_u64(t as u64));
-            let n0t = fold_pair(n0, rn0, tf);
-            let n1t = fold_pair(n1, rn1, tf);
-            let d0t = fold_pair(d0, rd0, tf);
-            let d1t = fold_pair(d1, rd1, tf);
-            evals_y[t] = scale_l
-                * eq_val
-                * (Ext5::ONE - tf)
-                * ((n0t * d1t + n1t * d0t) + lam_l * (d0t * d1t));
+            let gv = if step == 2 {
+                let nt: [Ext5; 4] = core::array::from_fn(|c| fold_pair(raw_n[c], rand_n[c], tf));
+                let dt: [Ext5; 4] = core::array::from_fn(|c| fold_pair(raw_d[c], rand_d[c], tf));
+                gate_4ary(&nt, &dt, lam)
+            } else {
+                let nt = [
+                    fold_pair(raw_n[0], rand_n[0], tf),
+                    fold_pair(raw_n[1], rand_n[1], tf),
+                ];
+                let dt = [
+                    fold_pair(raw_d[0], rand_d[0], tf),
+                    fold_pair(raw_d[1], rand_d[1], tf),
+                ];
+                gate_binary(&nt, &dt, lam)
+            };
+            *dst = scale * eq_val * (Ext5::ONE - tf) * gv;
         }
         let mut coeffs_y = interpolate_small_nodes(&evals_y);
-        let gp_y = g_l.round_poly(l, &u_l);
-        for d in 0..=3 {
+        let gp_y = g_poly.round_poly(l, &u_l);
+        for d in 0..=deg {
             coeffs_y[d] += gp_y[d];
         }
         let (y_next, claim_end) = send_sumcheck_poly(&coeffs_y, claim, writer, ch);
 
-        let hn0 = fold_pair(n0, rn0, y_next);
-        let hn1 = fold_pair(n1, rn1, y_next);
-        let hd0 = fold_pair(d0, rd0, y_next);
-        let hd1 = fold_pair(d1, rd1, y_next);
-        let blinded_quad = [hn0, hn1, hd0, hd1];
-        for &v in &blinded_quad {
+        let hn: Vec<Ext5> = (0..arity)
+            .map(|c| fold_pair(raw_n[c], rand_n[c], y_next))
+            .collect();
+        let hd: Vec<Ext5> = (0..arity)
+            .map(|c| fold_pair(raw_d[c], rand_d[c], y_next))
+            .collect();
+        let mut flat = Vec::with_capacity(2 * arity);
+        flat.extend_from_slice(&hn);
+        flat.extend_from_slice(&hd);
+        for &v in &flat {
             writer.push_ext5(v);
         }
-        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &blinded_quad);
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat);
 
-        let gate_end = scale_l
-            * eq_val
-            * (Ext5::ONE - y_next)
-            * ((hn0 * hd1 + hn1 * hd0) + lam_l * (hd0 * hd1));
-        let g_eval_l = claim_end - gate_end;
-        #[cfg(debug_assertions)]
-        {
-            let mut pt_l = u_l.clone();
-            pt_l.push(y_next);
-            let true_ge = g_l.eval(&pt_l);
-            // Note: negative-control tests intentionally pass invalid witnesses where
-            // `layers_num[0][0] != 0`, so `g_eval_l` only matches `true_ge` on valid witnesses.
-            if layers_num[0][0] == Ext5::ZERO {
-                debug_assert_eq!(g_eval_l, true_ge, "ZK-GKR layer {l} mask eval mismatch");
-            }
-        }
+        let gv_end = if step == 2 {
+            gate_4ary(&[hn[0], hn[1], hn[2], hn[3]], &[hd[0], hd[1], hd[2], hd[3]], lam)
+        } else {
+            gate_binary(&[hn[0], hn[1]], &[hd[0], hd[1]], lam)
+        };
+        let gate_end = scale * eq_val * (Ext5::ONE - y_next) * gv_end;
+        let g_eval = claim_end - gate_end;
 
-        records.push(GkrZkLayerRecord {
-            r_l: r_cur.clone(),
-            y_l: y_cur,
-            lam_l,
-            offset_l,
+        records.push(GkrZkLayerRecord4 {
+            r_cur: r_cur.clone(),
+            y_cur,
+            lam,
+            offset,
             u_l: u_l.clone(),
             y_next,
-            g_eval_l,
+            g_eval,
         });
 
-        let b_l = ch.sample_ext5();
-        let mut r_next = Vec::with_capacity(l + 1);
-        r_next.push(b_l);
-        r_next.extend_from_slice(&u_l);
-        r_cur = r_next;
+        if step == 2 {
+            let b0 = ch.sample_ext5();
+            let b1 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 2);
+            r_next.push(b0);
+            r_next.push(b1);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_quad(hn[0], hn[1], hn[2], hn[3], b0, b1);
+            v_den = fold_quad(hd[0], hd[1], hd[2], hd[3], b0, b1);
+        } else {
+            let b0 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 1);
+            r_next.push(b0);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_pair(hn[0], hn[1], b0);
+            v_den = fold_pair(hd[0], hd[1], b0);
+        }
         y_cur = y_next;
-        v_num = fold_pair(hn0, hn1, b_l);
-        v_den = fold_pair(hd0, hd1, b_l);
     }
 
     (r_cur, y_cur, v_num, v_den, records)
 }
 
-/// Verifies the ZK `log_n`-layer binary GKR Rational LogUp transcript and collects
-/// the `2 * log_n` mask functional claims (`offset_l`, `g_eval_l`) to be authenticated
-/// against `g_ext` committed in `root_0` via WHIR-ZK.
-fn verify_gkr_logup_zk(
-    log_n: usize,
+#[allow(clippy::type_complexity)]
+fn verify_gkr_logup_4ary_zk(
+    layout: &AirZkMaskLayout,
     alpha_lu: Ext5,
+    pub_rat: Ext5,
     reader: &mut ProofReader<'_>,
     ch: &mut WhirChallenger,
-) -> Result<(Vec<Ext5>, Ext5, Ext5, Ext5, Vec<GkrZkLayerRecord>), WireError> {
+) -> Result<(Vec<Ext5>, Ext5, Ext5, Ext5, Vec<GkrZkLayerRecord4>), WireError> {
     if is_base_field_ext5(alpha_lu) {
         return Err(WireError::Hop4ConstraintMismatch);
     }
@@ -1214,287 +1601,476 @@ fn verify_gkr_logup_zk(
     if y_0 == Ext5::ONE {
         return Err(WireError::Hop4ConstraintMismatch);
     }
-    let mut v_num = Ext5::ZERO;
     let mut v_den = reader.read_ext5()?;
     ch.observe_tagged_ext5(WhirDomain::Sumcheck, v_den);
+    let mut v_num = pub_rat * v_den;
 
-    let mut r_cur: Vec<Ext5> = Vec::with_capacity(log_n);
+    let mut r_cur: Vec<Ext5> = Vec::with_capacity(layout.log_n + 2);
     let mut y_cur = y_0;
-    let mut records = Vec::with_capacity(log_n);
+    let mut records = Vec::with_capacity(layout.schedule.len());
 
-    for l in 0..log_n {
-        let lam_l = ch.sample_ext5();
-        let offset_l = reader.read_ext5()?;
-        ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_l);
+    for &(l, step) in &layout.schedule {
+        let lam = ch.sample_ext5();
+        let deg = if step == 2 { 5usize } else { 3usize };
+        let arity = 1usize << step;
+        let offset = reader.read_ext5()?;
+        ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset);
 
-        let mut claim = (v_num + lam_l * v_den) + offset_l;
+        let mut claim = (v_num + lam * v_den) + offset;
         let mut u_l = Vec::with_capacity(l);
         for _ in 0..l {
-            let (alpha, next_claim) = recv_sumcheck_poly(3, claim, reader, ch)?;
+            let (alpha, next_claim) = recv_sumcheck_poly(deg, claim, reader, ch)?;
             claim = next_claim;
             u_l.push(alpha);
         }
-        let (y_next, claim_end) = recv_sumcheck_poly(3, claim, reader, ch)?;
+        let (y_next, claim_end) = recv_sumcheck_poly(deg, claim, reader, ch)?;
         if y_next == Ext5::ONE {
             return Err(WireError::Hop4ConstraintMismatch);
         }
 
-        let quad = reader.read_ext5_vec(4)?;
-        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &quad);
-        let (hn0, hn1, hd0, hd1) = (quad[0], quad[1], quad[2], quad[3]);
-
+        let flat = reader.read_ext5_vec(2 * arity)?;
+        ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat);
         let eq_v = if l == 0 {
             Ext5::ONE
         } else {
             eq_eval(&r_cur, &u_l)
         };
-        let gate_end = (Ext5::ONE - y_cur)
-            * eq_v
-            * (Ext5::ONE - y_next)
-            * ((hn0 * hd1 + hn1 * hd0) + lam_l * (hd0 * hd1));
-        let g_eval_l = claim_end - gate_end;
+        let gv = if step == 2 {
+            gate_4ary(
+                &[flat[0], flat[1], flat[2], flat[3]],
+                &[flat[4], flat[5], flat[6], flat[7]],
+                lam,
+            )
+        } else {
+            gate_binary(&[flat[0], flat[1]], &[flat[2], flat[3]], lam)
+        };
+        let gate_end = (Ext5::ONE - y_cur) * eq_v * (Ext5::ONE - y_next) * gv;
+        let g_eval = claim_end - gate_end;
 
-        records.push(GkrZkLayerRecord {
-            r_l: r_cur.clone(),
-            y_l: y_cur,
-            lam_l,
-            offset_l,
+        records.push(GkrZkLayerRecord4 {
+            r_cur: r_cur.clone(),
+            y_cur,
+            lam,
+            offset,
             u_l: u_l.clone(),
             y_next,
-            g_eval_l,
+            g_eval,
         });
 
-        let b_l = ch.sample_ext5();
-        let mut r_next = Vec::with_capacity(l + 1);
-        r_next.push(b_l);
-        r_next.extend_from_slice(&u_l);
-        r_cur = r_next;
+        if step == 2 {
+            let b0 = ch.sample_ext5();
+            let b1 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 2);
+            r_next.push(b0);
+            r_next.push(b1);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_quad(flat[0], flat[1], flat[2], flat[3], b0, b1);
+            v_den = fold_quad(flat[4], flat[5], flat[6], flat[7], b0, b1);
+        } else {
+            let b0 = ch.sample_ext5();
+            let mut r_next = Vec::with_capacity(l + 1);
+            r_next.push(b0);
+            r_next.extend_from_slice(&u_l);
+            r_cur = r_next;
+            v_num = fold_pair(flat[0], flat[1], b0);
+            v_den = fold_pair(flat[2], flat[3], b0);
+        }
         y_cur = y_next;
-        v_num = fold_pair(hn0, hn1, b_l);
-        v_den = fold_pair(hd0, hd1, b_l);
     }
 
     Ok((r_cur, y_cur, v_num, v_den, records))
 }
 
 struct OuterAirZkProveResult {
-    z_lo: Vec<Ext5>,
-    z_m: Ext5,
+    z_whir: Vec<Ext5>,
+    z_m_sh: Ext5,
     msb_weights: Vec<Ext5>,
-    r_dots: [Ext5; 20],
+    r_dots: [Ext5; AIR_NUM_COLS],
     mask_comb: Ext5,
     air_section: Vec<u8>,
 }
 
-fn run_hop4_outer_prove_zk(
+fn run_air_outer_prove_zk<A: AirSpec>(
+    air: &A,
     params: &WhirParams,
     cols: &[Vec<Val>],
     ext_cols: &[Vec<Val>],
     root0: &Digest64,
-    layout: Hop4ZkMaskLayout,
-    backend: WhirBackend,
+    layout: &AirZkMaskLayout,
+    #[cfg(feature = "cuda")] cuda_ctx: Option<crate::cuda::CudaContext>,
 ) -> OuterAirZkProveResult {
-    let init_seed = build_whir_init_seed(
-        HEADER_ZK,
-        &params.init_seed_scalars(64),
-        &params.queries,
-        &[],
-        Ext5::ZERO,
-    );
+    let m_hi = params.log_n - 2;
+    let n = 1usize << params.log_n;
+    let pub_io = air.pub_io_bytes();
+    let init_seed = build_air_init_seed(HEADER_ZK, params, ZK_LEAF_SALT_BYTES, &pub_io);
     let mut ch = WhirChallenger::new(&init_seed);
     let mut writer = ProofWriter::new(HEADER_ZK);
 
-    // 1. Bind `root0` FIRST before squeezing any LogUp / AIR challenges!
+    // 1. Bind `root0` FIRST.
     writer.push_digest64(root0);
     ch.observe_digest64(root0);
 
-    // 2. ZK-GKR Rational LogUp (`P0-1.A` Leak 1 closed; `tvDist = 0` for non-zero challenges!).
+    // 2. ZK `4`-ary GKR Rational LogUp.
     let alpha_lu = ch.sample_ext5();
-    let (r_lu, y_m, v_num, v_den, gkr_records) = prove_gkr_logup_zk(
-        &cols[16],
-        &cols[17],
-        &cols[18],
-        params.log_n,
-        params.num_cols,
-        alpha_lu,
+    let beta_bus = ch.sample_ext5();
+    let pub_rat = compute_pub_io_rational_sum(&air.pub_io_bus_tuples(), alpha_lu, beta_bus)
+        .expect("nonzero public-IO LogUp denominator");
+    let (r_lu, y_leaf, v_num, v_den, gkr_records) = prove_gkr_logup_4ary_zk(
+        air,
+        cols,
         ext_cols,
         layout,
-        backend,
+        alpha_lu,
+        beta_bus,
+        pub_rat,
         &mut writer,
         &mut ch,
+        #[cfg(feature = "cuda")]
+        cuda_ctx,
     );
+    let r_slot: [Ext5; 4] = [r_lu[0], r_lu[1], r_lu[2], r_lu[3]];
+    let r_hi_lu = &r_lu[4..];
 
-    // 3. Outer `(m + 1)`-round AIR + LogUp-leaf sumcheck challenges.
-    let tau = ch.sample_ext5_vec(params.log_n);
+    // 3. Outer degree-5 `(m - 1)`-round banked AIR + LogUp-leaf sumcheck.
+    let tau_hi = ch.sample_ext5_vec(m_hi);
     let zeta = ch.sample_ext5();
     let lam_num = ch.sample_ext5();
     let lam_den = ch.sample_ext5();
 
-    let n = 1usize << params.log_n;
-    let g_air = read_oracle_zook_poly(
+    let g_air = read_oracle_zook_poly_deg(
         ext_cols,
-        params.num_cols,
+        AIR_NUM_COLS,
         n,
-        layout.air_poly_off(),
-        params.log_n + 1,
+        layout.air_poly_off,
+        m_hi + 1,
+        5,
     );
-    let [rn0_m, rn1_m, rd0_m, rd1_m] =
-        read_oracle_quad(ext_cols, params.num_cols, n, layout.quad_off(params.log_n));
-    let spill_air = y_m
-        * (lam_num * fold_pair(rn0_m, rn1_m, r_lu[0]) + lam_den * fold_pair(rd0_m, rd1_m, r_lu[0]));
+    let last_k = layout.schedule.len() - 1;
+    let last_coff = layout.child_offs[last_k];
+    debug_assert_eq!(layout.schedule[last_k].1, 2);
+    let rn_last: [Ext5; 4] = core::array::from_fn(|c| {
+        mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + last_coff + c)
+    });
+    let rd_last: [Ext5; 4] = core::array::from_fn(|c| {
+        mask_coeff_from_ext_cols(ext_cols, AIR_NUM_COLS, n + last_coff + 4 + c)
+    });
+    let spill_air = y_leaf
+        * (lam_num * fold_quad(rn_last[0], rn_last[1], rn_last[2], rn_last[3], r_lu[0], r_lu[1])
+            + lam_den
+                * fold_quad(rd_last[0], rd_last[1], rd_last[2], rd_last[3], r_lu[0], r_lu[1]));
     let offset_air = g_air.hypercube_sum() - spill_air;
     writer.push_ext5(offset_air);
     ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_air);
 
-    let scale_m = Ext5::ONE - y_m;
+    let scale_leaf = Ext5::ONE - y_leaf;
     let mut claim = (lam_num * v_num + lam_den * v_den) + offset_air;
+    let mut eq_tau = eq_table(&tau_hi);
+    let mut eq_rlu = eq_table(r_hi_lu);
+    let (mut cur_w, mut cur_shift) = build_macro_tables_ext5(cols, params.log_n);
+    let mut cur_len = 1usize << m_hi;
+    let mut z_hi = Vec::with_capacity(m_hi);
 
-    // Rounds `0..m-1`: witness half (`x_m = 0`) is the only non-zero half of `(1 - x_m)`.
-    let mut z_lo = Vec::with_capacity(params.log_n);
-
-    #[cfg(feature = "cuda")]
-    let air_gpu_result = if backend == WhirBackend::Cuda {
-        let ctx = crate::cuda::CudaContext::default();
-        let mut st = ctx
-            .init_hop4_air_state(&tau, &r_lu, cols)
-            .expect("CUDA Hop-4 ZK outer AIR state init failed");
-        for j in 0..params.log_n {
-            let evals = st
-                .eval_round(zeta, alpha_lu, lam_num, lam_den, scale_m)
-                .expect("CUDA Hop-4 ZK outer AIR round failed");
-            let mut coeffs = interpolate_small_nodes(&evals);
-            let gp = g_air.round_poly(j, &z_lo);
-            for d in 0..=3 {
-                coeffs[d] += gp[d];
-            }
-            let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
-            claim = next_claim;
-            z_lo.push(alpha);
-            st.fold_lsb(alpha).expect("CUDA Hop-4 ZK outer AIR fold failed");
+    for j in 0..m_hi {
+        let evals = eval_banked_air_round(
+            air,
+            m_hi,
+            j,
+            &z_hi,
+            &r_slot,
+            &eq_tau,
+            &eq_rlu,
+            &cur_w,
+            &cur_shift,
+            zeta,
+            alpha_lu,
+            beta_bus,
+            lam_num,
+            lam_den,
+            scale_leaf,
+            cur_len / 2,
+        );
+        let mut coeffs = interpolate_small_nodes(&evals);
+        let gp = g_air.round_poly(j, &z_hi);
+        for d in 0..=5usize {
+            coeffs[d] += gp[d];
         }
-        let (eq_tau_z, eq_rlu_z, p_evals) =
-            st.finish_scalars().expect("CUDA Hop-4 ZK AIR finish failed");
-        let r_evals = ctx
-            .compute_hop4_zk_rand_evals(ext_cols, &z_lo)
-            .expect("CUDA Hop-4 ZK r_evals failed");
-        Some((eq_tau_z, eq_rlu_z, p_evals, r_evals))
-    } else {
-        None
-    };
-    #[cfg(not(feature = "cuda"))]
-    let air_gpu_result: Option<(Ext5, Ext5, [Ext5; 20], [Ext5; 20])> = None;
+        let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
+        claim = next_claim;
+        z_hi.push(alpha);
+        eq_tau = fold_lsb_once(&eq_tau, alpha);
+        eq_rlu = fold_lsb_once(&eq_rlu, alpha);
+        cur_w.par_iter_mut().for_each(|col| *col = fold_lsb_once(col, alpha));
+        cur_shift
+            .par_iter_mut()
+            .for_each(|col| *col = fold_lsb_once(col, alpha));
+        cur_len /= 2;
+    }
 
-    let (eq_tau_z, eq_rlu_z, p_evals, r_evals) = if let Some(res) = air_gpu_result {
-        res
-    } else {
-        let mut eq_tau = eq_table(&tau);
-        let mut eq_rlu = eq_table(&r_lu);
-        let mut cur_cols: Vec<Vec<Ext5>> = cols
-            .par_iter()
-            .map(|col| col.iter().map(|&v| ext5_from_base(v)).collect())
-            .collect();
-        let mut cur_len = n;
-        for j in 0..params.log_n {
-            let evals = eval_air_outer_round(
-                &eq_tau,
-                &eq_rlu,
-                &cur_cols,
-                zeta,
-                alpha_lu,
-                lam_num,
-                lam_den,
-                scale_m,
-                cur_len / 2,
-            );
-            let mut coeffs = interpolate_small_nodes(&evals);
-            let gp = g_air.round_poly(j, &z_lo);
-            for d in 0..=3 {
-                coeffs[d] += gp[d];
-            }
-            let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
-            claim = next_claim;
-            z_lo.push(alpha);
-
-            eq_tau = fold_lsb_once(&eq_tau, alpha);
-            eq_rlu = fold_lsb_once(&eq_rlu, alpha);
-            cur_cols.par_iter_mut().for_each(|col| {
-                *col = fold_lsb_once(col, alpha);
-            });
-            cur_len /= 2;
+    let eq_tau_z = eq_tau[0];
+    let eq_rlu_z = eq_rlu[0];
+    let mut p_w_cur = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    for b in 0..AIR_BANKS {
+        for c in 0..AIR_NUM_COLS {
+            p_w_cur[b][c] = cur_w[b * AIR_NUM_COLS + c][0];
         }
+    }
+    let p_w_shift: [Ext5; AIR_SHIFT_EVALS] = core::array::from_fn(|k| cur_shift[k][0]);
 
-        let eq_tau_z = eq_tau[0];
-        let eq_rlu_z = eq_rlu[0];
-        let p_evals: [Ext5; 20] = core::array::from_fn(|c| cur_cols[c][0]);
-
-        // Compute random-half evaluations `R̃_c(z_lo)` for the extra MSB round `j = m`!
-        let eq_zlo = eq_table(&z_lo);
-        let r_evals: [Ext5; 20] = core::array::from_fn(|c| {
-            ext_cols[c][n..2 * n]
-                .par_iter()
-                .zip(eq_zlo.par_iter())
-                .map(|(&v, &e)| ext5_from_base(v) * e)
+    // Randomizer-half evaluations `r_w_cur[4][20]` & `r_w_shift[32]` at `z_hi`:
+    let eq_zhi = eq_table(&z_hi);
+    let num_macro = 1usize << m_hi;
+    let r_w_cur: [[Ext5; AIR_NUM_COLS]; AIR_BANKS] = core::array::from_fn(|b| {
+        core::array::from_fn(|c| {
+            let r_slice = &ext_cols[c][n..2 * n];
+            (0..num_macro)
+                .into_par_iter()
+                .map(|g| ext5_from_base(r_slice[(g << 2) + b]) * eq_zhi[g])
                 .reduce(|| Ext5::ZERO, |a, b| a + b)
-        });
-        (eq_tau_z, eq_rlu_z, p_evals, r_evals)
-    };
+        })
+    });
+    let r_w_shift: [Ext5; AIR_SHIFT_EVALS] = core::array::from_fn(|idx| {
+        let group = idx / 8;
+        let j = idx % 8;
+        let r_slice = if group == 0 || group == 2 {
+            &ext_cols[j][n..2 * n]
+        } else {
+            &ext_cols[8 + j][n..2 * n]
+        };
+        let bank = if group < 2 { 2usize } else { 3usize };
+        (4..num_macro)
+            .into_par_iter()
+            .map(|g| {
+                let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+                let pred = match group {
+                    0 => pa,
+                    1 => pc,
+                    2 => pb,
+                    _ => pd,
+                };
+                ext5_from_base(r_slice[(pred << 2) + bank]) * eq_zhi[g]
+            })
+            .reduce(|| Ext5::ZERO, |a, b| a + b)
+    });
 
-    // Extra MSB blinding round `j = m` (`x_m` variable):
-    let mut evals_m = [Ext5::ZERO; 4];
-    for t in 0..4usize {
+    // Extra MSB blinding round `j = m_hi` (`x_m` variable, degree 5!):
+    let mut evals_m = [Ext5::ZERO; 6];
+    for (t, dst) in evals_m.iter_mut().enumerate() {
         let tf = ext5_from_base(Val::from_u64(t as u64));
-        let mut ct = [Ext5::ZERO; 20];
-        for c in 0..20 {
-            ct[c] = fold_pair(p_evals[c], r_evals[c], tf);
-        }
-        let air_val = eval_hop4_constraints(&ct, zeta);
-        let (lu_num, lu_den) = eval_logup_leaf(&ct, alpha_lu);
-        evals_m[t] = (Ext5::ONE - tf)
-            * (eq_tau_z * air_val + scale_m * eq_rlu_z * (lam_num * lu_num + lam_den * lu_den));
+        let wt: [[Ext5; AIR_NUM_COLS]; AIR_BANKS] = core::array::from_fn(|b| {
+            core::array::from_fn(|c| fold_pair(p_w_cur[b][c], r_w_cur[b][c], tf))
+        });
+        let st: [Ext5; AIR_SHIFT_EVALS] =
+            core::array::from_fn(|k| fold_pair(p_w_shift[k], r_w_shift[k], tf));
+        let air_v = air.eval_air_constraints(&z_hi, &wt, &st, zeta);
+        let (lu_n, lu_d) =
+            air.eval_logup_leaves_folded(&z_hi, &r_slot, &wt, &st, alpha_lu, beta_bus);
+        *dst = (Ext5::ONE - tf)
+            * (eq_tau_z * air_v + scale_leaf * eq_rlu_z * (lam_num * lu_n + lam_den * lu_d));
     }
     let mut coeffs_m = interpolate_small_nodes(&evals_m);
-    let gp_m = g_air.round_poly(params.log_n, &z_lo);
-    for d in 0..=3 {
+    let gp_m = g_air.round_poly(m_hi, &z_hi);
+    for d in 0..=5usize {
         coeffs_m[d] += gp_m[d];
     }
     let (z_m, claim_air_end) = send_sumcheck_poly(&coeffs_m, claim, &mut writer, &mut ch);
 
-    // Emit ONLY MSB-blinded evaluations `P̃_{c,ext}(z_lo, z_m)` (`P0-1.A` Leak 2 closed!).
-    let mut col_evals_ext = [Ext5::ZERO; 20];
-    for c in 0..20 {
-        col_evals_ext[c] = fold_pair(p_evals[c], r_evals[c], z_m);
-        writer.push_ext5(col_evals_ext[c]);
+    // Emit ONLY MSB-blinded `w_cur_ext[4][20]` & `w_shift_ext[32]` (`112` `Ext5`s).
+    let mut w_cur_ext = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    let mut flat_evals = Vec::with_capacity(AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS);
+    for b in 0..AIR_BANKS {
+        for c in 0..AIR_NUM_COLS {
+            let v = fold_pair(p_w_cur[b][c], r_w_cur[b][c], z_m);
+            w_cur_ext[b][c] = v;
+            flat_evals.push(v);
+        }
     }
-    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &col_evals_ext);
+    let mut w_shift_ext = [Ext5::ZERO; AIR_SHIFT_EVALS];
+    for k in 0..AIR_SHIFT_EVALS {
+        let v = fold_pair(p_w_shift[k], r_w_shift[k], z_m);
+        w_shift_ext[k] = v;
+        flat_evals.push(v);
+    }
+    for &v in &flat_evals {
+        writer.push_ext5(v);
+    }
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat_evals);
 
-    let air_val_ext = eval_hop4_constraints(&col_evals_ext, zeta);
-    let (lu_num_ext, lu_den_ext) = eval_logup_leaf(&col_evals_ext, alpha_lu);
+    let air_v_ext = air.eval_air_constraints(&z_hi, &w_cur_ext, &w_shift_ext, zeta);
+    let (lu_n_ext, lu_d_ext) =
+        air.eval_logup_leaves_folded(&z_hi, &r_slot, &w_cur_ext, &w_shift_ext, alpha_lu, beta_bus);
     let expected_no_mask = (Ext5::ONE - z_m)
-        * (eq_tau_z * air_val_ext
-            + scale_m * eq_rlu_z * (lam_num * lu_num_ext + lam_den * lu_den_ext));
+        * (eq_tau_z * air_v_ext
+            + scale_leaf * eq_rlu_z * (lam_num * lu_n_ext + lam_den * lu_d_ext));
     let mask_eval_air = claim_air_end - expected_no_mask;
 
-    let mut z_ext = Vec::with_capacity(params.log_n + 1);
-    z_ext.extend_from_slice(&z_lo);
-    z_ext.push(z_m);
+    // 4. Degree-2 ZK shift-batching sumcheck (`m + 1` rounds over `(x_0..x_{m-1}, x_m)`).
+    let z_0 = ch.sample_ext5();
+    let z_1 = ch.sample_ext5();
+    let mu_a = ch.sample_ext5();
+    let mu_b = ch.sample_ext5();
+    let mu_c = ch.sample_ext5();
+    let mu_d = ch.sample_ext5();
+    let gamma_sh = ch.sample_ext5();
 
-    // Batch ALL `2m + 2` mask linear functionals under random `η` and compute `r_dots[0..20]`.
+    let g_sh = read_oracle_zook_poly_deg(
+        ext_cols,
+        AIR_NUM_COLS,
+        n,
+        layout.sh_poly_off,
+        params.log_n + 1,
+        2,
+    );
+    let offset_sh = g_sh.hypercube_sum();
+    writer.push_ext5(offset_sh);
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_sh);
+
+    let eq_b = [
+        (Ext5::ONE - z_0) * (Ext5::ONE - z_1),
+        z_0 * (Ext5::ONE - z_1),
+        (Ext5::ONE - z_0) * z_1,
+        z_0 * z_1,
+    ];
+    let mut gamma_pows = [Ext5::ONE; AIR_NUM_COLS];
+    for c in 1..AIR_NUM_COLS {
+        gamma_pows[c] = gamma_pows[c - 1] * gamma_sh;
+    }
+
+    let mut claim_sh = offset_sh;
+    for c in 0..AIR_NUM_COLS {
+        let cur_c = eq_b[0] * w_cur_ext[0][c]
+            + eq_b[1] * w_cur_ext[1][c]
+            + eq_b[2] * w_cur_ext[2][c]
+            + eq_b[3] * w_cur_ext[3][c];
+        let term = if c < 8 {
+            cur_c + mu_a * w_shift_ext[c] + mu_b * w_shift_ext[16 + c]
+        } else if c < 16 {
+            cur_c + mu_c * w_shift_ext[c] + mu_d * w_shift_ext[16 + c]
+        } else {
+            cur_c
+        };
+        claim_sh += gamma_pows[c] * term;
+    }
+
+    // Spatial rounds `0..m`: sum over `x_m ∈ {0, 1}` first (`eq(z_m, 0) = 1 - z_m`, `eq(z_m, 1) = z_m`).
+    let om_zm = Ext5::ONE - z_m;
+    let build_comb_group = |c_range: core::ops::Range<usize>| -> Vec<Ext5> {
+        (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let mut acc = Ext5::ZERO;
+                for c in c_range.clone() {
+                    let vp = ext5_from_base(ext_cols[c][i]);
+                    let vr = ext5_from_base(ext_cols[c][n + i]);
+                    acc += gamma_pows[c] * (om_zm * vp + z_m * vr);
+                }
+                acc
+            })
+            .collect()
+    };
+    let mut f_groups = [
+        build_comb_group(0..8),
+        build_comb_group(8..16),
+        build_comb_group(16..20),
+    ];
+    let mut w_groups = build_shift_batch_weight_tables(z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
+
+    let mut z_whir = Vec::with_capacity(params.log_n);
+    for j in 0..params.log_n {
+        let raw_claim_j = claim_sh;
+        let gp = g_sh.round_poly(j, &z_whir);
+        let g_sum_j = gp[0] + gp[0] + gp[1] + gp[2];
+        let mut coeffs = shift_batch_deg2_coeffs(&f_groups, &w_groups, raw_claim_j - g_sum_j);
+        for d in 0..=2usize {
+            coeffs[d] += gp[d];
+        }
+        let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim_sh, &mut writer, &mut ch);
+        claim_sh = next_claim;
+        z_whir.push(alpha);
+        for g in 0..3usize {
+            f_groups[g] = fold_lsb_once(&f_groups[g], alpha);
+            w_groups[g] = fold_lsb_once(&w_groups[g], alpha);
+        }
+    }
+
+    // Final `x_m` round (`j = m`) of degree-2 shift-batching sumcheck:
+    let eq_zw = eq_table(&z_whir);
+    let p_tgts: [Ext5; AIR_NUM_COLS] = core::array::from_fn(|c| {
+        ext_cols[c][..n]
+            .par_iter()
+            .zip(eq_zw.par_iter())
+            .map(|(&v, &e)| ext5_from_base(v) * e)
+            .reduce(|| Ext5::ZERO, |a, b| a + b)
+    });
+    let r_tgts: [Ext5; AIR_NUM_COLS] = core::array::from_fn(|c| {
+        ext_cols[c][n..2 * n]
+            .par_iter()
+            .zip(eq_zw.par_iter())
+            .map(|(&v, &e)| ext5_from_base(v) * e)
+            .reduce(|| Ext5::ZERO, |a, b| a + b)
+    });
+    let [w_a, w_b, w_c] =
+        eval_shift_batch_weights(&z_whir, z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
+    let combine_t = |arr: &[Ext5; AIR_NUM_COLS]| -> Ext5 {
+        let sa: Ext5 = (0..8).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
+        let sb: Ext5 = (8..16).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
+        let sc: Ext5 = (16..20).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
+        w_a * sa + w_b * sb + w_c * sc
+    };
+    let val_p = combine_t(&p_tgts);
+    let val_r = combine_t(&r_tgts);
+    let mut evals_sh_m = [Ext5::ZERO; 3];
+    for (t, dst) in evals_sh_m.iter_mut().enumerate() {
+        let tf = ext5_from_base(Val::from_u64(t as u64));
+        let eq_zm_t = (Ext5::ONE - z_m) * (Ext5::ONE - tf) + z_m * tf;
+        *dst = eq_zm_t * fold_pair(val_p, val_r, tf);
+    }
+    let mut coeffs_sh_m = interpolate_small_nodes(&evals_sh_m);
+    let gp_sh_m = g_sh.round_poly(params.log_n, &z_whir);
+    for d in 0..=2usize {
+        coeffs_sh_m[d] += gp_sh_m[d];
+    }
+    let (z_m_sh, claim_sh_end) = send_sumcheck_poly(&coeffs_sh_m, claim_sh, &mut writer, &mut ch);
+
+    // Emit ONLY MSB-blinded `targets_ext[0..20]`.
+    let targets_ext: [Ext5; AIR_NUM_COLS] =
+        core::array::from_fn(|c| fold_pair(p_tgts[c], r_tgts[c], z_m_sh));
+    for &v in &targets_ext {
+        writer.push_ext5(v);
+    }
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &targets_ext);
+
+    let eq_zm_sh = (Ext5::ONE - z_m) * (Ext5::ONE - z_m_sh) + z_m * z_m_sh;
+    let mask_eval_sh = claim_sh_end - eq_zm_sh * combine_t(&targets_ext);
+
+    // 5. Batch ALL `2 * num_gkr_layers + 4` mask linear functionals under `η`.
+    let mut z_air_ext = Vec::with_capacity(m_hi + 1);
+    z_air_ext.extend_from_slice(&z_hi);
+    z_air_ext.push(z_m);
+    let mut z_sh_ext = Vec::with_capacity(params.log_n + 1);
+    z_sh_ext.extend_from_slice(&z_whir);
+    z_sh_ext.push(z_m_sh);
+
     let eta = ch.sample_ext5();
-    let (msb_weights, mask_comb) = build_hop4_zk_mask_batch(
+    let (msb_weights, mask_comb) = build_air_zk_mask_batch(
         layout,
+        pub_rat,
         &gkr_records,
         &r_lu,
-        y_m,
+        y_leaf,
         lam_num,
         lam_den,
         offset_air,
-        &z_ext,
+        &z_air_ext,
         mask_eval_air,
+        offset_sh,
+        &z_sh_ext,
+        mask_eval_sh,
         eta,
     );
 
-    let mut r_dots = [Ext5::ZERO; 20];
-    for c in 0..20 {
+    let mut r_dots = [Ext5::ZERO; AIR_NUM_COLS];
+    for c in 0..AIR_NUM_COLS {
         let mut acc = Ext5::ZERO;
         for (off, &wt) in msb_weights.iter().enumerate() {
             acc += wt * ext5_from_base(ext_cols[c][n + off]);
@@ -1505,8 +2081,8 @@ fn run_hop4_outer_prove_zk(
     ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &r_dots);
 
     OuterAirZkProveResult {
-        z_lo,
-        z_m,
+        z_whir,
+        z_m_sh,
         msb_weights,
         r_dots,
         mask_comb,
@@ -1516,37 +2092,39 @@ fn run_hop4_outer_prove_zk(
 
 struct OuterAirZkVerifyResult {
     root0: Digest64,
-    z_lo: Vec<Ext5>,
-    z_m: Ext5,
-    col_evals_ext: [Ext5; 20],
+    z_whir: Vec<Ext5>,
+    z_m_sh: Ext5,
+    targets_ext: [Ext5; AIR_NUM_COLS],
     msb_weights: Vec<Ext5>,
-    r_dots: [Ext5; 20],
+    r_dots: [Ext5; AIR_NUM_COLS],
     mask_comb: Ext5,
 }
 
-fn run_hop4_outer_verify_zk(
+fn run_air_outer_verify_zk<A: AirSpec>(
+    air: &A,
     params: &WhirParams,
     air_bytes: &[u8],
-    layout: Hop4ZkMaskLayout,
+    layout: &AirZkMaskLayout,
 ) -> Result<OuterAirZkVerifyResult, WireError> {
+    let m_hi = params.log_n - 2;
     let mut reader = ProofReader::new(air_bytes, HEADER_ZK)?;
-    let init_seed = build_whir_init_seed(
-        HEADER_ZK,
-        &params.init_seed_scalars(64),
-        &params.queries,
-        &[],
-        Ext5::ZERO,
-    );
+    let pub_io = air.pub_io_bytes();
+    let init_seed = build_air_init_seed(HEADER_ZK, params, ZK_LEAF_SALT_BYTES, &pub_io);
     let mut ch = WhirChallenger::new(&init_seed);
 
     let root0 = reader.read_digest64()?;
     ch.observe_digest64(&root0);
 
     let alpha_lu = ch.sample_ext5();
-    let (r_lu, y_m, v_num, v_den, gkr_records) =
-        verify_gkr_logup_zk(params.log_n, alpha_lu, &mut reader, &mut ch)?;
+    let beta_bus = ch.sample_ext5();
+    let pub_rat = compute_pub_io_rational_sum(&air.pub_io_bus_tuples(), alpha_lu, beta_bus)
+        .ok_or(WireError::Hop4ConstraintMismatch)?;
+    let (r_lu, y_leaf, v_num, v_den, gkr_records) =
+        verify_gkr_logup_4ary_zk(layout, alpha_lu, pub_rat, &mut reader, &mut ch)?;
+    let r_slot: [Ext5; 4] = [r_lu[0], r_lu[1], r_lu[2], r_lu[3]];
+    let r_hi_lu = &r_lu[4..];
 
-    let tau = ch.sample_ext5_vec(params.log_n);
+    let tau_hi = ch.sample_ext5_vec(m_hi);
     let zeta = ch.sample_ext5();
     let lam_num = ch.sample_ext5();
     let lam_den = ch.sample_ext5();
@@ -1555,60 +2133,143 @@ fn run_hop4_outer_verify_zk(
     ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_air);
 
     let mut claim = (lam_num * v_num + lam_den * v_den) + offset_air;
-    let mut z_lo = Vec::with_capacity(params.log_n);
-    for _ in 0..params.log_n {
-        let (alpha, next_claim) = recv_sumcheck_poly(3, claim, &mut reader, &mut ch)?;
+    let mut z_hi = Vec::with_capacity(m_hi);
+    for _ in 0..m_hi {
+        let (alpha, next_claim) = recv_sumcheck_poly(5, claim, &mut reader, &mut ch)?;
         claim = next_claim;
-        z_lo.push(alpha);
+        z_hi.push(alpha);
     }
-    let (z_m, claim_air_end) = recv_sumcheck_poly(3, claim, &mut reader, &mut ch)?;
+    let (z_m, claim_air_end) = recv_sumcheck_poly(5, claim, &mut reader, &mut ch)?;
     if z_m == Ext5::ONE {
         return Err(WireError::Hop4ConstraintMismatch);
     }
 
-    let eval_vec = reader.read_ext5_vec(20)?;
-    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &eval_vec);
-    let mut col_evals_ext = [Ext5::ZERO; 20];
-    col_evals_ext.copy_from_slice(&eval_vec);
+    let flat_evals = reader.read_ext5_vec(AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS)?;
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat_evals);
+    let mut w_cur_ext = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    for b in 0..AIR_BANKS {
+        for c in 0..AIR_NUM_COLS {
+            w_cur_ext[b][c] = flat_evals[b * AIR_NUM_COLS + c];
+        }
+    }
+    let mut w_shift_ext = [Ext5::ZERO; AIR_SHIFT_EVALS];
+    w_shift_ext.copy_from_slice(&flat_evals[AIR_BANKS * AIR_NUM_COLS..]);
 
-    let eq_tau_z = eq_eval(&tau, &z_lo);
-    let eq_rlu_z = eq_eval(&r_lu, &z_lo);
-    let air_val_ext = eval_hop4_constraints(&col_evals_ext, zeta);
-    let (lu_num_ext, lu_den_ext) = eval_logup_leaf(&col_evals_ext, alpha_lu);
+    let eq_tau_z = eq_eval(&tau_hi, &z_hi);
+    let eq_rlu_z = eq_eval(r_hi_lu, &z_hi);
+    let air_v_ext = air.eval_air_constraints(&z_hi, &w_cur_ext, &w_shift_ext, zeta);
+    let (lu_n_ext, lu_d_ext) =
+        air.eval_logup_leaves_folded(&z_hi, &r_slot, &w_cur_ext, &w_shift_ext, alpha_lu, beta_bus);
     let expected_no_mask = (Ext5::ONE - z_m)
-        * (eq_tau_z * air_val_ext
-            + (Ext5::ONE - y_m) * eq_rlu_z * (lam_num * lu_num_ext + lam_den * lu_den_ext));
+        * (eq_tau_z * air_v_ext
+            + (Ext5::ONE - y_leaf) * eq_rlu_z * (lam_num * lu_n_ext + lam_den * lu_d_ext));
     let mask_eval_air = claim_air_end - expected_no_mask;
 
-    let mut z_ext = Vec::with_capacity(params.log_n + 1);
-    z_ext.extend_from_slice(&z_lo);
-    z_ext.push(z_m);
+    // Degree-2 ZK shift-batching sumcheck (`m + 1` rounds).
+    let z_0 = ch.sample_ext5();
+    let z_1 = ch.sample_ext5();
+    let mu_a = ch.sample_ext5();
+    let mu_b = ch.sample_ext5();
+    let mu_c = ch.sample_ext5();
+    let mu_d = ch.sample_ext5();
+    let gamma_sh = ch.sample_ext5();
+
+    let offset_sh = reader.read_ext5()?;
+    ch.observe_tagged_ext5(WhirDomain::Sumcheck, offset_sh);
+
+    let eq_b = [
+        (Ext5::ONE - z_0) * (Ext5::ONE - z_1),
+        z_0 * (Ext5::ONE - z_1),
+        (Ext5::ONE - z_0) * z_1,
+        z_0 * z_1,
+    ];
+    let mut gamma_pows = [Ext5::ONE; AIR_NUM_COLS];
+    for c in 1..AIR_NUM_COLS {
+        gamma_pows[c] = gamma_pows[c - 1] * gamma_sh;
+    }
+
+    let mut claim_sh = offset_sh;
+    for c in 0..AIR_NUM_COLS {
+        let cur_c = eq_b[0] * w_cur_ext[0][c]
+            + eq_b[1] * w_cur_ext[1][c]
+            + eq_b[2] * w_cur_ext[2][c]
+            + eq_b[3] * w_cur_ext[3][c];
+        let term = if c < 8 {
+            cur_c + mu_a * w_shift_ext[c] + mu_b * w_shift_ext[16 + c]
+        } else if c < 16 {
+            cur_c + mu_c * w_shift_ext[c] + mu_d * w_shift_ext[16 + c]
+        } else {
+            cur_c
+        };
+        claim_sh += gamma_pows[c] * term;
+    }
+
+    let mut z_whir = Vec::with_capacity(params.log_n);
+    for _ in 0..params.log_n {
+        let (alpha, next_claim) = recv_sumcheck_poly(2, claim_sh, &mut reader, &mut ch)?;
+        claim_sh = next_claim;
+        z_whir.push(alpha);
+    }
+    let (z_m_sh, claim_sh_end) = recv_sumcheck_poly(2, claim_sh, &mut reader, &mut ch)?;
+    if z_m_sh == Ext5::ONE {
+        return Err(WireError::Hop4ConstraintMismatch);
+    }
+
+    let tgt_vec = reader.read_ext5_vec(AIR_NUM_COLS)?;
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &tgt_vec);
+    let mut targets_ext = [Ext5::ZERO; AIR_NUM_COLS];
+    targets_ext.copy_from_slice(&tgt_vec);
+
+    let [w_a, w_b, w_c] =
+        eval_shift_batch_weights(&z_whir, z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
+    let sum_a: Ext5 = (0..8)
+        .map(|c| gamma_pows[c] * targets_ext[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    let sum_b: Ext5 = (8..16)
+        .map(|c| gamma_pows[c] * targets_ext[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    let sum_c: Ext5 = (16..20)
+        .map(|c| gamma_pows[c] * targets_ext[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    let eq_zm_sh = (Ext5::ONE - z_m) * (Ext5::ONE - z_m_sh) + z_m * z_m_sh;
+    let mask_eval_sh = claim_sh_end - eq_zm_sh * (w_a * sum_a + w_b * sum_b + w_c * sum_c);
+
+    let mut z_air_ext = Vec::with_capacity(m_hi + 1);
+    z_air_ext.extend_from_slice(&z_hi);
+    z_air_ext.push(z_m);
+    let mut z_sh_ext = Vec::with_capacity(params.log_n + 1);
+    z_sh_ext.extend_from_slice(&z_whir);
+    z_sh_ext.push(z_m_sh);
 
     let eta = ch.sample_ext5();
-    let (msb_weights, mask_comb) = build_hop4_zk_mask_batch(
+    let (msb_weights, mask_comb) = build_air_zk_mask_batch(
         layout,
+        pub_rat,
         &gkr_records,
         &r_lu,
-        y_m,
+        y_leaf,
         lam_num,
         lam_den,
         offset_air,
-        &z_ext,
+        &z_air_ext,
         mask_eval_air,
+        offset_sh,
+        &z_sh_ext,
+        mask_eval_sh,
         eta,
     );
 
-    let rd_vec = reader.read_ext5_vec(20)?;
+    let rd_vec = reader.read_ext5_vec(AIR_NUM_COLS)?;
     ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &rd_vec);
-    let mut r_dots = [Ext5::ZERO; 20];
-    r_dots.copy_from_slice(&rd_vec);
     reader.finish()?;
+    let mut r_dots = [Ext5::ZERO; AIR_NUM_COLS];
+    r_dots.copy_from_slice(&rd_vec);
 
     Ok(OuterAirZkVerifyResult {
         root0,
-        z_lo,
-        z_m,
-        col_evals_ext,
+        z_whir,
+        z_m_sh,
+        targets_ext,
         msb_weights,
         r_dots,
         mask_comb,
@@ -1616,7 +2277,7 @@ fn run_hop4_outer_verify_zk(
 }
 
 /* ============================================================================
- * Envelope Packing & Public Hop-4 Entry Points
+ * Envelope Packing & Generic `AirSpec` Prover / Verifier Entry Points
  * ============================================================================ */
 
 /// Packs `(air_section, whir_proof)` into one length-prefixed envelope keeping
@@ -1660,222 +2321,436 @@ pub fn unpack_hop4_envelope(
     Ok((air, whir))
 }
 
-/// Proves a full 1-tree `pre`-free transparent Hop-4 AIR + GKR Rational LogUp + WHIR proof.
-pub fn prove_hop4_transparent(
-    instance: &Hop4Instance,
-    witness: &Hop4Witness,
+/// Proves a generic [`AirSpec`] witness in transparent `F9 04` mode (`panel_cols = Some(p)`
+/// enables panel-streamed Round-0 LDE + `CutTree` for bounded RAM/VRAM).
+pub fn prove_air_transparent<A: AirSpec>(
+    air: &A,
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    backend: WhirBackend,
+    panel_cols: Option<usize>,
 ) -> (Vec<u8>, Digest64, Hop4ProofStats) {
     let t0 = std::time::Instant::now();
-    let oracle = commit_base_oracle(&instance.params, &witness.cols, true);
-    let root0 = oracle.root0;
-    let outer =
-        run_hop4_outer_prove_transparent(&instance.params, &witness.cols, &root0, WhirBackend::Cpu);
-    let (whir_proof, whir_root0, _targets, whir_stats) =
-        prove_whir_precommitted(&instance.params, &witness.cols, oracle, &outer.z_point, true);
-    assert_eq!(whir_root0, root0);
-    let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
-    let stats = Hop4ProofStats {
-        total_bytes: env.len(),
-        air_sumcheck_bytes: outer.air_section.len(),
-        whir_stats,
-        prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
-        verify_ms: 0.0,
-    };
-    (env, root0, stats)
-}
-
-/// Proves a full 1-tree `pre`-free transparent Hop-4 AIR + GKR Rational LogUp + WHIR proof
-/// using the specified [`WhirBackend`].
-pub fn prove_hop4_transparent_with_backend(
-    instance: &Hop4Instance,
-    witness: &Hop4Witness,
-    backend: WhirBackend,
-) -> (Vec<u8>, Digest64, Hop4ProofStats) {
+    params.validate().expect("valid WhirParams");
     match backend {
-        WhirBackend::Cpu => prove_hop4_transparent(instance, witness),
+        WhirBackend::Cpu => {
+            let oracle = if let Some(pc) = panel_cols {
+                commit_base_oracle_paneled(
+                    params,
+                    cols,
+                    true,
+                    PanelStreamConfig::force_streamed(pc, 8usize << 30),
+                )
+            } else {
+                commit_base_oracle(params, cols, true)
+            };
+            let root0 = oracle.root0;
+            let outer = run_air_outer_prove_transparent(
+                air,
+                params,
+                cols,
+                &root0,
+                #[cfg(feature = "cuda")]
+                None,
+            );
+            let (whir_proof, whir_root0, _targets, whir_stats) =
+                prove_whir_precommitted(params, cols, oracle, &outer.z_whir, true);
+            assert_eq!(whir_root0, root0);
+            let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
+            let stats = Hop4ProofStats {
+                total_bytes: env.len(),
+                air_sumcheck_bytes: outer.air_section.len(),
+                whir_stats,
+                prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                verify_ms: 0.0,
+            };
+            (env, root0, stats)
+        }
         #[cfg(feature = "cuda")]
-        WhirBackend::Cuda => prove_hop4_transparent_cuda(instance, witness),
+        WhirBackend::Cuda => {
+            let ctx = crate::cuda::CudaContext::default();
+            let oracle = if let Some(pc) = panel_cols {
+                ctx.commit_base_oracle_paneled(params, cols, pc, true)
+                    .expect("CUDA commit_base_oracle_paneled failed")
+            } else {
+                ctx.commit_base_oracle(params, cols, true)
+                    .expect("CUDA commit_base_oracle failed")
+            };
+            let root0 = oracle.root0;
+            let outer = run_air_outer_prove_transparent(air, params, cols, &root0, Some(ctx));
+            let (whir_proof, whir_root0, _targets, whir_stats) = ctx
+                .prove_whir_precommitted(params, oracle, &outer.z_whir, true)
+                .expect("CUDA prove_whir_precommitted failed");
+            assert_eq!(whir_root0, root0);
+            let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
+            let stats = Hop4ProofStats {
+                total_bytes: env.len(),
+                air_sumcheck_bytes: outer.air_section.len(),
+                whir_stats,
+                prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                verify_ms: 0.0,
+            };
+            (env, root0, stats)
+        }
     }
 }
 
-/// Proves a full 1-tree `pre`-free transparent Hop-4 AIR + GKR Rational LogUp + WHIR proof
-/// on NVIDIA CUDA GPU, producing **100% bit-identical proof bytes** to [`prove_hop4_transparent`].
-#[cfg(feature = "cuda")]
-pub fn prove_hop4_transparent_cuda(
-    instance: &Hop4Instance,
-    witness: &Hop4Witness,
-) -> (Vec<u8>, Digest64, Hop4ProofStats) {
-    let t0 = std::time::Instant::now();
-    let ctx = crate::cuda::CudaContext::default();
-    let oracle = ctx
-        .commit_base_oracle(&instance.params, &witness.cols, true)
-        .expect("CUDA commit_base_oracle failed");
-    let root0 = oracle.root0;
-    let outer = run_hop4_outer_prove_transparent(
-        &instance.params,
-        &witness.cols,
-        &root0,
-        WhirBackend::Cuda,
-    );
-    let (whir_proof, whir_root0, _targets, whir_stats) = ctx
-        .prove_whir_precommitted(&instance.params, oracle, &outer.z_point, true)
-        .expect("CUDA prove_whir_precommitted failed");
-    assert_eq!(whir_root0, root0);
-    let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
-    let stats = Hop4ProofStats {
-        total_bytes: env.len(),
-        air_sumcheck_bytes: outer.air_section.len(),
-        whir_stats,
-        prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
-        verify_ms: 0.0,
-    };
-    (env, root0, stats)
-}
-
-/// Verifies a full 1-tree `pre`-free transparent Hop-4 AIR + GKR Rational LogUp + WHIR proof.
-pub fn verify_hop4_transparent(
-    instance: &Hop4Instance,
+/// Verifies a generic [`AirSpec`] transparent `F9 04` proof.
+pub fn verify_air_transparent<A: AirSpec>(
+    air: &A,
+    params: &WhirParams,
     proof: &[u8],
 ) -> Result<(Digest64, f64), WireError> {
     let t0 = std::time::Instant::now();
-    instance.params.validate()?;
+    params.validate()?;
     let (air_section, whir_proof) = unpack_hop4_envelope(proof, HEADER_TRANSPARENT)?;
-    let outer = run_hop4_outer_verify_transparent(&instance.params, &air_section)?;
-    let whir_root0 = verify_whir_multi(
-        &instance.params,
-        &whir_proof,
-        &outer.z_point,
-        &outer.col_evals,
-    )?;
+    let outer = parse_air_transparent_section(air, params, &air_section)?;
+    let whir_root0 = verify_whir_multi(params, &whir_proof, &outer.z_whir, &outer.targets)?;
     if whir_root0 != outer.root0 {
         return Err(WireError::MerkleMismatch);
     }
     Ok((outer.root0, t0.elapsed().as_secs_f64() * 1000.0))
 }
 
-/// Proves a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + ZK-GKR Rational LogUp +
-/// MSB-blinded WHIR-ZK proof (`P0-1.A` closed: ZERO raw witness evaluations, ZERO raw
-/// GKR `den_0` / quads / sumchecks, all `2m + 2` mask equations authenticated in `root_0`!).
-pub fn prove_hop4_zk(
-    instance: &Hop4Instance,
-    witness: &Hop4Witness,
+/// Proves a generic [`AirSpec`] witness in hiding `F9 05` ZK mode with optional deterministic
+/// `zk_seed: Option<&[u8; 32]>` (closes `audit-w3-helium` P2-1!) and optional panel streaming.
+pub fn prove_air_zk_seeded<A: AirSpec>(
+    air: &A,
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    backend: WhirBackend,
+    panel_cols: Option<usize>,
+    zk_seed: Option<&[u8; 32]>,
 ) -> (Vec<u8>, Digest64, Hop4ProofStats) {
     let t0 = std::time::Instant::now();
-    let layout = validate_hop4_zk_layout(&instance.params).expect("valid Hop-4 ZK params");
-    let oracle = commit_zk_oracle(&instance.params, &witness.cols, true);
-    let root0 = oracle.root0;
-    let outer = run_hop4_outer_prove_zk(
-        &instance.params,
-        &witness.cols,
-        &oracle.ext_cols,
-        &root0,
-        layout,
-        WhirBackend::Cpu,
-    );
-    let extra = ExtraMaskOpening {
-        msb_coord: outer.z_m,
-        msb_weights: &outer.msb_weights,
-        r_dots: &outer.r_dots,
-        mask_eval: outer.mask_comb,
-    };
-    let (whir_proof, whir_root0, _targets, _mask_target, whir_stats) =
-        prove_whir_zk_precommitted(&instance.params, oracle, &outer.z_lo, Some(extra), true);
-    assert_eq!(whir_root0, root0);
-    let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
-    let stats = Hop4ProofStats {
-        total_bytes: env.len(),
-        air_sumcheck_bytes: outer.air_section.len(),
-        whir_stats,
-        prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
-        verify_ms: 0.0,
-    };
-    (env, root0, stats)
-}
-
-/// Proves a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + ZK-GKR Rational LogUp +
-/// MSB-blinded WHIR-ZK proof using the specified [`WhirBackend`].
-pub fn prove_hop4_zk_with_backend(
-    instance: &Hop4Instance,
-    witness: &Hop4Witness,
-    backend: WhirBackend,
-) -> (Vec<u8>, Digest64, Hop4ProofStats) {
+    let layout = validate_air_zk_layout(params).expect("valid Option D2 AIR ZK params");
     match backend {
-        WhirBackend::Cpu => prove_hop4_zk(instance, witness),
+        WhirBackend::Cpu => {
+            let oracle = if let Some(pc) = panel_cols {
+                commit_zk_oracle_paneled_seeded(
+                    params,
+                    cols,
+                    true,
+                    zk_seed,
+                    PanelStreamConfig::force_streamed(pc, 8usize << 30),
+                )
+            } else {
+                commit_zk_oracle_seeded(params, cols, true, zk_seed)
+            };
+            let root0 = oracle.root0;
+            let outer = run_air_outer_prove_zk(
+                air,
+                params,
+                cols,
+                &oracle.ext_cols,
+                &root0,
+                &layout,
+                #[cfg(feature = "cuda")]
+                None,
+            );
+            let extra = ExtraMaskOpening {
+                msb_coord: outer.z_m_sh,
+                msb_weights: &outer.msb_weights,
+                r_dots: &outer.r_dots,
+                mask_eval: outer.mask_comb,
+            };
+            let (whir_proof, whir_root0, _targets, _mask_target, whir_stats) =
+                prove_whir_zk_precommitted(params, oracle, &outer.z_whir, Some(extra), true);
+            assert_eq!(whir_root0, root0);
+            let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
+            let stats = Hop4ProofStats {
+                total_bytes: env.len(),
+                air_sumcheck_bytes: outer.air_section.len(),
+                whir_stats,
+                prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                verify_ms: 0.0,
+            };
+            (env, root0, stats)
+        }
         #[cfg(feature = "cuda")]
-        WhirBackend::Cuda => prove_hop4_zk_cuda(instance, witness),
+        WhirBackend::Cuda => {
+            let ctx = crate::cuda::CudaContext::default();
+            let oracle = if let Some(pc) = panel_cols {
+                ctx.commit_zk_oracle_paneled_seeded(params, cols, pc, true, zk_seed)
+                    .expect("CUDA commit_zk_oracle_paneled_seeded failed")
+            } else {
+                ctx.commit_zk_oracle_seeded(params, cols, true, zk_seed)
+                    .expect("CUDA commit_zk_oracle_seeded failed")
+            };
+            let root0 = oracle.root0;
+            let outer =
+                run_air_outer_prove_zk(air, params, cols, &oracle.ext_cols, &root0, &layout, Some(ctx));
+            let extra = ExtraMaskOpening {
+                msb_coord: outer.z_m_sh,
+                msb_weights: &outer.msb_weights,
+                r_dots: &outer.r_dots,
+                mask_eval: outer.mask_comb,
+            };
+            let (whir_proof, whir_root0, _targets, _mask_target, whir_stats) = ctx
+                .prove_whir_zk_precommitted(params, oracle, &outer.z_whir, Some(extra), true)
+                .expect("CUDA prove_whir_zk_precommitted failed");
+            assert_eq!(whir_root0, root0);
+            let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
+            let stats = Hop4ProofStats {
+                total_bytes: env.len(),
+                air_sumcheck_bytes: outer.air_section.len(),
+                whir_stats,
+                prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                verify_ms: 0.0,
+            };
+            (env, root0, stats)
+        }
     }
 }
 
-/// Proves a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + ZK-GKR Rational LogUp +
-/// MSB-blinded WHIR-ZK proof on NVIDIA CUDA GPU, preserving every `P0-1.A`
-/// zero-plaintext-witness-leakage invariant and `< 500 KiB` ZK proof format.
-#[cfg(feature = "cuda")]
-pub fn prove_hop4_zk_cuda(
-    instance: &Hop4Instance,
-    witness: &Hop4Witness,
+/// Proves a generic [`AirSpec`] witness in hiding `F9 05` ZK mode using fresh OS CSPRNG entropy.
+pub fn prove_air_zk<A: AirSpec>(
+    air: &A,
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    backend: WhirBackend,
+    panel_cols: Option<usize>,
 ) -> (Vec<u8>, Digest64, Hop4ProofStats) {
-    let t0 = std::time::Instant::now();
-    let layout = validate_hop4_zk_layout(&instance.params).expect("valid Hop-4 ZK params");
-    let ctx = crate::cuda::CudaContext::default();
-    let oracle = ctx
-        .commit_zk_oracle(&instance.params, &witness.cols, true)
-        .expect("CUDA commit_zk_oracle failed");
-    let root0 = oracle.root0;
-    let outer = run_hop4_outer_prove_zk(
-        &instance.params,
-        &witness.cols,
-        &oracle.ext_cols,
-        &root0,
-        layout,
-        WhirBackend::Cuda,
-    );
-    let extra = ExtraMaskOpening {
-        msb_coord: outer.z_m,
-        msb_weights: &outer.msb_weights,
-        r_dots: &outer.r_dots,
-        mask_eval: outer.mask_comb,
-    };
-    let (whir_proof, whir_root0, _targets, _mask_target, whir_stats) = ctx
-        .prove_whir_zk_precommitted(&instance.params, oracle, &outer.z_lo, Some(extra), true)
-        .expect("CUDA prove_whir_zk_precommitted failed");
-    assert_eq!(whir_root0, root0);
-    let env = pack_hop4_envelope(&outer.air_section, &whir_proof);
-    let stats = Hop4ProofStats {
-        total_bytes: env.len(),
-        air_sumcheck_bytes: outer.air_section.len(),
-        whir_stats,
-        prove_ms: t0.elapsed().as_secs_f64() * 1000.0,
-        verify_ms: 0.0,
-    };
-    (env, root0, stats)
+    prove_air_zk_seeded(air, params, cols, backend, panel_cols, None)
 }
 
-/// Verifies a full 1-tree `pre`-free hiding `v7-zk` Hop-4 AIR + ZK-GKR Rational LogUp +
-/// MSB-blinded WHIR-ZK proof (cryptographically verifying BOTH blinded `col_evals_ext`
-/// and all `2m + 2` batched ZK-GKR/AIR mask equations against `root_0`!).
-pub fn verify_hop4_zk(
-    instance: &Hop4Instance,
+/// Verifies a generic [`AirSpec`] hiding `F9 05` ZK proof.
+pub fn verify_air_zk<A: AirSpec>(
+    air: &A,
+    params: &WhirParams,
     proof: &[u8],
 ) -> Result<(Digest64, f64), WireError> {
     let t0 = std::time::Instant::now();
-    let layout = validate_hop4_zk_layout(&instance.params)?;
+    let layout = validate_air_zk_layout(params)?;
     let (air_section, whir_proof) = unpack_hop4_envelope(proof, HEADER_ZK)?;
-    let outer = run_hop4_outer_verify_zk(&instance.params, &air_section, layout)?;
+    let outer = run_air_outer_verify_zk(air, params, &air_section, &layout)?;
     let extra = ExtraMaskOpening {
-        msb_coord: outer.z_m,
+        msb_coord: outer.z_m_sh,
         msb_weights: &outer.msb_weights,
         r_dots: &outer.r_dots,
         mask_eval: outer.mask_comb,
     };
     let (whir_root0, _mask_target) = verify_whir_zk_with_weight(
-        &instance.params,
+        params,
         &whir_proof,
-        &outer.z_lo,
-        &outer.col_evals_ext,
+        &outer.z_whir,
+        &outer.targets_ext,
         Some(extra),
     )?;
     if whir_root0 != outer.root0 {
         return Err(WireError::MerkleMismatch);
     }
     Ok((outer.root0, t0.elapsed().as_secs_f64() * 1000.0))
+}
+
+/* ============================================================================
+ * Synthetic Toy Witness (STRICTLY `#[cfg(test)]` ONLY!)
+ * ============================================================================ */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gadgets::{ChipTraceBuilder, CoreChipAir, DOM_WHIR_TX_INIT, digest64_to_pub_io_tuples};
+
+    /// Synthetic toy `AirSpec` kept strictly under `#[cfg(test)]` for fast unit-testing
+    /// of the `4`-ary GKR + degree-5 outer AIR + degree-2 shift-batching + `ExtraMaskOpening` engine.
+    struct ToyBankedAir;
+
+    impl ToyBankedAir {
+        fn generate_valid_cols(log_n: usize, seed: u64) -> Vec<Vec<Val>> {
+            let n = 1usize << log_n;
+            let mut cols: Vec<Vec<Val>> = (0..AIR_NUM_COLS).map(|_| vec![Val::ZERO; n]).collect();
+            for i in 0..n {
+                let x = i as u64;
+                for k in 0..4usize {
+                    let ak = Val::from_u64(x.wrapping_mul(17 + k as u64).wrapping_add(3 + seed));
+                    let bk = Val::from_u64(x.wrapping_mul(31 + k as u64).wrapping_add(7 + seed));
+                    let dk = Val::from_u64(x.wrapping_mul(13 + k as u64).wrapping_add(11 + seed));
+                    cols[k][i] = ak;
+                    cols[4 + k][i] = bk;
+                    cols[12 + k][i] = dk;
+                    cols[8 + k][i] = ak * bk + dk;
+                }
+                let qi = cols[0][i];
+                cols[16][i] = qi;
+                cols[17][i ^ 4] = qi; // Permutation across macro-rows!
+                cols[18][i] = Val::ONE;
+                cols[19][i] = qi + cols[12][i];
+            }
+            cols
+        }
+    }
+
+    impl AirSpec for ToyBankedAir {
+        fn pub_io_bytes(&self) -> Vec<u8> {
+            b"toy-banked-test".to_vec()
+        }
+
+        fn pub_io_bus_tuples(&self) -> Vec<[Val; 6]> {
+            Vec::new()
+        }
+
+        fn eval_air_constraints(
+            &self,
+            _z_hi: &[Ext5],
+            w_cur: &[[Ext5; AIR_NUM_COLS]; AIR_BANKS],
+            _w_shift: &[Ext5; AIR_SHIFT_EVALS],
+            zeta: Ext5,
+        ) -> Ext5 {
+            let mut acc = Ext5::ZERO;
+            let mut zp = Ext5::ONE;
+            for bank in w_cur.iter() {
+                for i in 0..4usize {
+                    let gate = bank[8 + i] - (bank[i] * bank[4 + i] + bank[12 + i]);
+                    acc += zp * gate;
+                    zp *= zeta;
+                }
+                acc += zp * (bank[18] - Ext5::ONE);
+                zp *= zeta;
+                acc += zp * (bank[19] - (bank[16] + bank[12]));
+                zp *= zeta;
+            }
+            acc
+        }
+
+        fn eval_logup_leaves_folded(
+            &self,
+            _z_hi: &[Ext5],
+            r_slot: &[Ext5; 4],
+            w_cur: &[[Ext5; AIR_NUM_COLS]; AIR_BANKS],
+            _w_shift: &[Ext5; AIR_SHIFT_EVALS],
+            alpha_lu: Ext5,
+            _beta_bus: Ext5,
+        ) -> (Ext5, Ext5) {
+            let eq4 = crate::gadgets::eq4_table(r_slot);
+            let mut num = Ext5::ZERO;
+            let mut den = Ext5::ZERO;
+            for slot in 0..LOGUP_LEAVES_PER_MACRO {
+                let (ns, ds) = if slot < 4 {
+                    let dq = alpha_lu - w_cur[slot][16];
+                    let dt = alpha_lu - w_cur[slot][17];
+                    (dt - w_cur[slot][18] * dq, dq * dt)
+                } else {
+                    (Ext5::ZERO, Ext5::ONE)
+                };
+                num += eq4[slot] * ns;
+                den += eq4[slot] * ds;
+            }
+            (num, den)
+        }
+
+        fn eval_macro_row_16_leaves_base(
+            &self,
+            _g: usize,
+            _m_hi: usize,
+            w_cur: &[[Val; AIR_NUM_COLS]; AIR_BANKS],
+            _w_shift: &[Val; AIR_SHIFT_EVALS],
+            alpha_lu: Ext5,
+            _beta_bus: Ext5,
+        ) -> ([Ext5; LOGUP_LEAVES_PER_MACRO], [Ext5; LOGUP_LEAVES_PER_MACRO]) {
+            let mut ns = [Ext5::ZERO; LOGUP_LEAVES_PER_MACRO];
+            let mut ds = [Ext5::ONE; LOGUP_LEAVES_PER_MACRO];
+            for slot in 0..4usize {
+                let dq = alpha_lu - ext5_from_base(w_cur[slot][16]);
+                let dt = alpha_lu - ext5_from_base(w_cur[slot][17]);
+                ns[slot] = dt - ext5_from_base(w_cur[slot][18]) * dq;
+                ds[slot] = dq * dt;
+            }
+            (ns, ds)
+        }
+    }
+
+    #[test]
+    fn mask_layout_matches_spec_982_at_m22() {
+        let layout = AirZkMaskLayout::new(22);
+        assert_eq!(layout.schedule.len(), 12);
+        assert_eq!(layout.total_slots(), 982);
+        validate_air_zk_layout(&WhirParams::hop4_v7_j_zk(32)).unwrap();
+        validate_air_zk_layout(&WhirParams::hop4_cdhz25_zk(34)).unwrap();
+    }
+
+    #[test]
+    fn toy_banked_4ary_gkr_transparent_and_zk_seeded_roundtrip() {
+        let params = WhirParams {
+            log_n: 11,
+            num_cols: 20,
+            initial_log_inv_rate: 3,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 2,
+            ood_samples: 2,
+            query_pow_bits: 4,
+            queries: vec![12, 8, 6],
+        };
+        let air = ToyBankedAir;
+        let cols = ToyBankedAir::generate_valid_cols(11, 42);
+
+        let (tp, tr, _) = prove_air_transparent(&air, &params, &cols, WhirBackend::Cpu, Some(4));
+        assert_eq!(verify_air_transparent(&air, &params, &tp).unwrap().0, tr);
+
+        let seed = [0x5Au8; 32];
+        let (zp1, zr1, _) =
+            prove_air_zk_seeded(&air, &params, &cols, WhirBackend::Cpu, Some(5), Some(&seed));
+        let (zp2, zr2, _) =
+            prove_air_zk_seeded(&air, &params, &cols, WhirBackend::Cpu, None, Some(&seed));
+        assert_eq!(zr1, zr2, "panel-streamed ZK root0 must match monolithic");
+        assert_eq!(zp1, zp2, "seeded ZK proof must be 100% bit-identical");
+        assert_eq!(verify_air_zk(&air, &params, &zp1).unwrap().0, zr1);
+
+        // Negative control: corrupt AIR gate and LogUp multiset!
+        let mut bad_cols = cols.clone();
+        bad_cols[8][5] += Val::ONE;
+        let (bp, _, _) = prove_air_zk_seeded(&air, &params, &bad_cols, WhirBackend::Cpu, None, Some(&seed));
+        assert!(verify_air_zk(&air, &params, &bp).is_err());
+
+        let mut bad_lu = cols;
+        bad_lu[17][0] += Val::ONE;
+        bad_lu[17][4] -= Val::ONE;
+        let (blp, _, _) = prove_air_zk_seeded(&air, &params, &bad_lu, WhirBackend::Cpu, None, Some(&seed));
+        assert!(verify_air_zk(&air, &params, &blp).is_err());
+    }
+
+    #[test]
+    fn core_chip_air_blake2b_and_ext5_end_to_end_zk_unit() {
+        let mut tb = ChipTraceBuilder::new(15);
+        let msg = b"ix/0.6.0/option-d2-core-chip-kat";
+        let (h_dig, dig) = tb.push_blake2b_hash_canonical(DOM_WHIR_TX_INIT, msg);
+        assert_eq!(dig, WhirDomain::TxInit.hash_digest64(msg));
+        tb.push_pub_io_digest(0, &dig, Some(h_dig), None);
+        let a = ext5_from_coeffs([Val::new(3), Val::new(5), Val::new(7), Val::new(11), Val::new(13)]);
+        let b = ext5_from_coeffs([Val::new(17), Val::new(19), Val::new(23), Val::new(29), Val::new(31)]);
+        let ra = tb.push_ext5_from_witness(a);
+        let rb = tb.push_ext5_from_witness(b);
+        let prod = tb.push_ext5_mul((ra, a), (rb, b));
+        assert_eq!(prod.1, a * b);
+        let _inv = tb.push_ext5_inv(prod);
+        let cols = tb.finalize();
+
+        let tuples = digest64_to_pub_io_tuples(0, &dig).to_vec();
+        let air = CoreChipAir::new(msg.to_vec(), tuples);
+        let params = WhirParams {
+            log_n: 15,
+            num_cols: 20,
+            initial_log_inv_rate: 3,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 3,
+            ood_samples: 2,
+            query_pow_bits: 0,
+            queries: vec![8, 6, 4, 4],
+        };
+        let (tp, tr, _) = prove_air_transparent(&air, &params, &cols, WhirBackend::Cpu, Some(4));
+        assert_eq!(verify_air_transparent(&air, &params, &tp).unwrap().0, tr);
+
+        let seed = [0xA5u8; 32];
+        let (zp, zr, _) =
+            prove_air_zk_seeded(&air, &params, &cols, WhirBackend::Cpu, Some(5), Some(&seed));
+        assert_eq!(verify_air_zk(&air, &params, &zp).unwrap().0, zr);
+
+        // Wrong public digest MUST fail verification!
+        let mut wrong_dig = dig;
+        wrong_dig[0] ^= 1;
+        let wrong_air = CoreChipAir::new(msg.to_vec(), digest64_to_pub_io_tuples(0, &wrong_dig).to_vec());
+        assert!(verify_air_zk(&wrong_air, &params, &zp).is_err());
+    }
 }

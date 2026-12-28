@@ -249,4 +249,111 @@ WHIR_HD void eval_hop4_gkr_layer_pair(
     }
 }
 
+// ============================================================================
+// Option D2 (`WHIR-in-WHIR`) Shared Host+Device Building Blocks
+// ============================================================================
+
+// Evaluates the `4`-ary rational-addition GKR gate (degree `4` in `(n[0..3], d[0..3])`):
+// `(n0*d1*d2*d3 + n1*d0*d2*d3 + n2*d0*d1*d3 + n3*d0*d1*d2) + lam * (d0*d1*d2*d3)`,
+// matching `hop4_air::gate_4ary` bit-for-bit.
+WHIR_HD Ext5 gate_4ary_ext5(const Ext5 n[4], const Ext5 d[4], Ext5 lam) {
+    const Ext5 d01 = ext5_mul(d[0], d[1]);
+    const Ext5 d23 = ext5_mul(d[2], d[3]);
+    const Ext5 num01 = ext5_add(ext5_mul(n[0], d[1]), ext5_mul(n[1], d[0]));
+    const Ext5 num23 = ext5_add(ext5_mul(n[2], d[3]), ext5_mul(n[3], d[2]));
+    const Ext5 num = ext5_add(ext5_mul(num01, d23), ext5_mul(num23, d01));
+    const Ext5 den = ext5_mul(d01, d23);
+    return ext5_add(num, ext5_mul(lam, den));
+}
+
+// Evaluates one pair `p` of the Option D2 degree-5 `4`-ary GKR sumcheck at `t = 0..5`,
+// matching `hop4_air::eval_gkr_4ary_round` bit-for-bit.
+WHIR_HD void eval_gkr_4ary_pair(
+    Ext5 eq0, Ext5 eq1,
+    const Ext5 n0[4], const Ext5 n1[4],
+    const Ext5 d0[4], const Ext5 d1[4],
+    Ext5 lam,
+    Ext5 acc_out[6]) {
+    const Ext5 deq = ext5_sub(eq1, eq0);
+    Ext5 dn[4], dd[4], nt[4], dt[4];
+    for (int c = 0; c < 4; ++c) {
+        dn[c] = ext5_sub(n1[c], n0[c]);
+        dd[c] = ext5_sub(d1[c], d0[c]);
+        nt[c] = n0[c];
+        dt[c] = d0[c];
+    }
+    Ext5 eqt = eq0;
+    for (int t = 0; t < 6; ++t) {
+        acc_out[t] = ext5_mul(eqt, gate_4ary_ext5(nt, dt, lam));
+        if (t < 5) {
+            eqt = ext5_add(eqt, deq);
+            for (int c = 0; c < 4; ++c) {
+                nt[c] = ext5_add(nt[c], dn[c]);
+                dt[c] = ext5_add(dt[c], dd[c]);
+            }
+        }
+    }
+}
+
+// Exact Option D2 `Blake2b512Chip` predecessor macro-row routing `(pi_a, pi_b, pi_c, pi_d)`
+// for macro-row `g = 4 * h + L` (`h >= 1`), matching `sumcheck::blake2b_pred_macro_rows`.
+WHIR_HD bool blake2b_pred_macro_rows_cu(
+    size_t g,
+    size_t& pa, size_t& pb, size_t& pc, size_t& pd) {
+    const size_t h = g >> 2;
+    if (h == 0U) {
+        return false;
+    }
+    const size_t l = g & 3U;
+    const size_t base = (h - 1U) << 2;
+    pa = base | l;
+    pc = base | (l ^ 2U);
+    if ((h & 1U) == 0U) {
+        pb = base | ((l + 1U) & 3U);
+        pd = base | ((l + 3U) & 3U);
+    } else {
+        pb = base | ((l + 3U) & 3U);
+        pd = base | ((l + 1U) & 3U);
+    }
+    return true;
+}
+
+// Evaluates one Option D2 `Ext5ArithChip` FMA residual `out - (d + a * b)` in `Fp[X]/(X^5 - 3)`
+// (5 basis coordinates, matching `gadgets::eval_core_air_constraints` section 4 bit-for-bit).
+WHIR_HD void eval_ext5_fma_residual(
+    const Ext5 a[5], const Ext5 b[5], const Ext5 d[5], const Ext5 o[5],
+    Ext5 res_out[5]) {
+    const Ext5 three = ext5_from_base(3ULL);
+    const Ext5 r0 = ext5_add(
+        ext5_add(d[0], ext5_mul(a[0], b[0])),
+        ext5_mul(three, ext5_add(
+            ext5_add(ext5_mul(a[1], b[4]), ext5_mul(a[2], b[3])),
+            ext5_add(ext5_mul(a[3], b[2]), ext5_mul(a[4], b[1])))));
+    const Ext5 r1 = ext5_add(
+        ext5_add(d[1], ext5_add(ext5_mul(a[0], b[1]), ext5_mul(a[1], b[0]))),
+        ext5_mul(three, ext5_add(
+            ext5_mul(a[2], b[4]),
+            ext5_add(ext5_mul(a[3], b[3]), ext5_mul(a[4], b[2])))));
+    const Ext5 r2 = ext5_add(
+        ext5_add(d[2], ext5_add(
+            ext5_mul(a[0], b[2]),
+            ext5_add(ext5_mul(a[1], b[1]), ext5_mul(a[2], b[0])))),
+        ext5_mul(three, ext5_add(ext5_mul(a[3], b[4]), ext5_mul(a[4], b[3]))));
+    const Ext5 r3 = ext5_add(
+        ext5_add(d[3], ext5_add(
+            ext5_add(ext5_mul(a[0], b[3]), ext5_mul(a[1], b[2])),
+            ext5_add(ext5_mul(a[2], b[1]), ext5_mul(a[3], b[0])))),
+        ext5_mul(three, ext5_mul(a[4], b[4])));
+    const Ext5 r4 = ext5_add(
+        d[4],
+        ext5_add(
+            ext5_add(ext5_mul(a[0], b[4]), ext5_mul(a[1], b[3])),
+            ext5_add(ext5_mul(a[2], b[2]), ext5_add(ext5_mul(a[3], b[1]), ext5_mul(a[4], b[0])))));
+    res_out[0] = ext5_sub(o[0], r0);
+    res_out[1] = ext5_sub(o[1], r1);
+    res_out[2] = ext5_sub(o[2], r2);
+    res_out[3] = ext5_sub(o[3], r3);
+    res_out[4] = ext5_sub(o[4], r4);
+}
+
 } // namespace whir_cuda

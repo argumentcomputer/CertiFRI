@@ -1,7 +1,8 @@
 //! Emits small-domain transparent & `v7-zk` KAT vectors matching BOTH:
 //! 1. Multi-column (`C = 2`): `Cryptix.CertiWHIR.verifyTransparentMulti` and `verifyZkMulti`
 //! 2. Single-target (`C = 1`): `Cryptix.CertiWHIR.verifyTransparent` and `verifyZk`
-//! bit-for-bit (`P0-1.1` strict FS order, `P0-1.2` MSB blinding, `P1-1.1` single-`TxInit`).
+//!
+//! Bit-for-bit (`P0-1.1` strict FS order, `P0-1.2` MSB blinding, `P1-1.1` single-`TxInit`).
 //!
 //! Parameters: `logN = 8, b0 = 3, k = 2, shrink = 1, fln = 4, ood = 2, qpow = 4, queries = [6, 4]`.
 

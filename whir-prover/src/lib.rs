@@ -1,30 +1,33 @@
-//! `whir-prover`: standalone Protocol `v7` / `v7-zk` WHIR prover & verifier over
-//! `GoldilocksExt5 = Fp[X]/(X^5 - 3)` and RFC 7693 `BLAKE2b-512`.
+//! `whir-prover`: standalone Protocol `v7` / `v7-zk` WHIR & Option D2 (`WHIR-in-WHIR`)
+//! prover & verifier over `GoldilocksExt5 = Fp[X]/(X^5 - 3)` and RFC 7693 `BLAKE2b-512`.
 //!
 //! Includes:
-//! - Exact `BLAKE2b-512` 16-byte `personal` domain tags (`ix/whir/*`) matching
+//! - Exact `BLAKE2b-512` 16-byte `personal` domain tags (`ix/whir/*` & `ix/v7/*`) matching
 //!   `Cryptix/CertiFRI/P3/V7Transcript.lean` and `Cryptix.CertiWHIR`.
 //! - Two-cursor wire framing (`[0xF9, 0x04, 0x00, 0x06]` transparent and
-//!   `[0xF9, 0x05, 0x00, 0x06]` hiding `v7-whir-128-zk`).
-//! - Pruned binary `BLAKE2b-512` Merkle trees (`cap_height = 0`) with a
-//!   `leanVM`-style `CutTree` prover memory optimization producing byte-identical
-//!   proofs.
-//! - Odd-characteristic multilinear folding `(1 - α) * a + α * b`, `k = 3`
-//!   (8-ary leaf packing), `domain_shrink = 1`, `fln = 8`, `ood_samples = 2`,
-//!   and parallel `rayon` `qpow = 28` grinding.
-//! - ZOOK (`ePrint 2026/391`) zero-knowledge mode with `64 B` keyed
-//!   `BLAKE2b-512` leaf salts, strict Fiat-Shamir ordering (`maskTarget` absorbed
-//!   before `zookRho` and `batchGamma`), and unconditional MSB witness blinding
-//!   (`P_ext(X) = P_col(X) + X^N P_rnd(X)`).
-//! - 1-tree `pre`-free Hop-4 sumcheck-for-AIR + genuine GKR Rational LogUp (`hop4_air`).
-//! - Optional NVIDIA CUDA backend (`--features cuda`, zero `nvcc` dependency by default)
-//!   accelerating coset NTT, salted `BLAKE2b-512` Merkle commitment, `Fp^5` sumcheck/folding,
-//!   and `WHIR_POW` grinding with 100% bit-identical proof output.
+//!   `[0xF9, 0x05, 0x00, 0x06]` hiding `v7-whir-128-zk`) plus `141 B` `WhirEnvelopeHeaderV2`
+//!   (strict `< 512,000 B`, rejecting `v1` stubs fail-closed).
+//! - Pruned binary `BLAKE2b-512` Merkle trees (`cap_height = 0`) with column-panel +
+//!   sub-coset streamed Round-0 LDE & `CutTree` (`cut = 4`) keeping peak RAM/VRAM bounded
+//!   even on `400–640 GiB` LDEs while producing 100% bit-identical proofs.
+//! - ZOOK (`ePrint 2026/391`) zero-knowledge mode with caller-supplied deterministic
+//!   `zk_seed: Option<&[u8; 32]>` (closes `audit-w3-helium` P2-1!) or OS CSPRNG entropy,
+//!   `64 B` keyed `BLAKE2b-512` leaf salts, strict Fiat-Shamir ordering, and unconditional
+//!   MSB witness blinding (`P_ext(X) = P_col(X) + X^N P_rnd(X)`).
+//! - Generic `AirSpec` trait, `4`-ary GKR Rational LogUp (`L_gkr = m + 2`, `16` leaves/macro-row),
+//!   degree-5 banked outer AIR, and degree-2 shift-batching sumcheck (`hop4_air`), shared
+//!   `Blake2b512Chip` + algebraic `ByteXorLut(2^16)` + `Carry4Lut(81)` + `Ext5ArithChip` (`gadgets`),
+//!   real fixed-VK `Hop 3` `BatchVerifierV7` AIR (`hop3_v7_aggr_air`), and real `Hop 4`
+//!   `verifyTransparentMulti` AIR (`hop4_whir_ver_air`).
+//! - Optional NVIDIA CUDA backend (`--features cuda`, zero `nvcc` dependency by default).
 
 #[cfg(feature = "cuda")]
 pub mod cuda;
 pub mod field_ext5;
+pub mod gadgets;
+pub mod hop3_v7_aggr_air;
 pub mod hop4_air;
+pub mod hop4_whir_ver_air;
 pub mod merkle;
 pub mod sumcheck;
 pub mod transcript;
@@ -83,27 +86,40 @@ pub use cuda::{
     cuda_available, device_count, device_memory_info,
 };
 pub use field_ext5::{Digest64, Ext5, Val};
-#[cfg(feature = "cuda")]
-pub use hop4_air::{prove_hop4_transparent_cuda, prove_hop4_zk_cuda};
+pub use gadgets::{AirSpec, ChipTraceBuilder, CoreChipAir};
+pub use hop3_v7_aggr_air::{
+    FixedV7VkSpec, Hop3V7AggrAir, V7BatchProof, V7MerklePath, V7ShardProof,
+    compute_hop3_vk_digest64, prove_hop3_transparent, v7_claim_digest64, verify_hop3_transparent,
+};
 pub use hop4_air::{
-    Hop4Instance, Hop4ProofStats, Hop4Witness, prove_hop4_transparent,
-    prove_hop4_transparent_with_backend, prove_hop4_zk, prove_hop4_zk_with_backend,
-    verify_hop4_transparent, verify_hop4_zk,
+    AirTransparentVerifyResult, AirZkMaskLayout, Hop4ProofStats, build_air_init_seed,
+    pack_hop4_envelope, parse_air_transparent_section, prove_air_transparent, prove_air_zk,
+    prove_air_zk_seeded, unpack_hop4_envelope, validate_air_zk_layout, validate_hop4_zk_params,
+    verify_air_transparent, verify_air_zk,
+};
+pub use hop4_whir_ver_air::{
+    Hop4WhirVerAir, hop3_params_for_tier, hop4_params_for_preset, prove_hop4_bound_transparent,
+    prove_hop4_bound_zk_seeded, verify_hop4_bound_envelope,
 };
 pub use transcript::WhirDomain;
 #[cfg(feature = "cuda")]
 pub use whir::prove_whir_cuda;
 pub use whir::{
-    CommittedBaseOracle, WhirParams, WhirProofStats, commit_base_oracle, prove_whir,
-    prove_whir_multi, prove_whir_precommitted, prove_whir_with_backend, verify_whir,
-    verify_whir_multi,
+    CommittedBaseOracle, PanelStreamConfig, WhirParams, WhirProofStats, commit_base_oracle,
+    commit_base_oracle_paneled, prove_whir, prove_whir_multi, prove_whir_precommitted,
+    prove_whir_with_backend, verify_whir, verify_whir_multi,
 };
-pub use wire::{HEADER_TRANSPARENT, HEADER_ZK, IX_VERSION, WireError};
+pub use wire::{
+    EXT_DEGREE_FP5, HEADER_TRANSPARENT, HEADER_ZK, Hop3Tier, IX_VERSION,
+    WHIR_ENVELOPE_HEADER_LEN, WHIR_ENVELOPE_VERSION_V2, WHIR_MAX_ENVELOPE_BYTES,
+    WhirEnvelopeHeaderV2, WhirEnvelopePreset, WireError,
+};
 #[cfg(feature = "cuda")]
-pub use zook::prove_whir_zk_cuda;
+pub use zook::{prove_whir_zk_cuda, prove_whir_zk_cuda_seeded};
 pub use zook::{
-    CommittedZkOracle, ExtraMaskOpening, commit_zk_oracle, eval_msb_sparse_weight,
-    msb_blind_column, msb_blind_column_with_rand, prove_whir_zk, prove_whir_zk_multi,
-    prove_whir_zk_precommitted, prove_whir_zk_with_backend, verify_whir_zk, verify_whir_zk_multi,
-    verify_whir_zk_with_weight,
+    CommittedZkOracle, ExtraMaskOpening, commit_zk_oracle, commit_zk_oracle_paneled_seeded,
+    commit_zk_oracle_seeded, eval_msb_sparse_weight, msb_blind_column, msb_blind_column_seeded,
+    msb_blind_column_with_rand, prove_whir_zk, prove_whir_zk_multi, prove_whir_zk_precommitted,
+    prove_whir_zk_seeded, prove_whir_zk_with_backend, prove_whir_zk_with_backend_seeded,
+    verify_whir_zk, verify_whir_zk_multi, verify_whir_zk_with_weight,
 };

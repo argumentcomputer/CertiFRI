@@ -22,6 +22,8 @@
 //!    Both `prove_whir_zk` (`num_cols >= 1`) and `prove_whir_zk_multi` share the exact
 //!    unified `Cryptix.CertiWHIR.verifyZkMulti` / `verifyZk` wire layout.
 
+use std::collections::BTreeMap;
+
 use p3_field::PrimeCharacteristicRing;
 use p3_matrix::dense::RowMajorMatrix;
 use rayon::prelude::*;
@@ -31,28 +33,32 @@ use crate::field_ext5::{
     Digest64, EXT5_BYTES, Ext5, VAL_BYTES, Val, ext5_from_base, ext5_from_coeffs, horner_eval,
     val_from_le_bytes,
 };
-use crate::merkle::{MerkleTree, random_salt_seed, verify_pruned_opening};
+use crate::merkle::{
+    MerkleTree, ZK_SUBSEED_KIND_COL, derive_zk_subseed, random_salt_seed, salt_seed_for_round,
+    verify_pruned_opening,
+};
 use crate::sumcheck::{
     add_pow_weight_table, eq_eval, eq_table, mle_eval, pow_weight_eval, prove_sumcheck_rounds,
     verify_sumcheck_rounds,
 };
 use crate::transcript::{WhirChallenger, WhirDomain, build_whir_multi_init_seed};
 use crate::whir::{
-    WhirParams, WhirProofStats, coset_base_point, decode_ext5_leaf, encode_base_columns,
-    encode_ext5_poly, fold_coset_ext5, write_base_leaf_payload, write_ext5_leaf_payload,
+    PanelStreamConfig, WhirParams, WhirProofStats, build_paneled_base_merkle_tree,
+    coset_base_point, decode_ext5_leaf, encode_base_columns, encode_ext5_poly, fold_coset_ext5,
+    recompute_base_leaves_from_coeffs, write_base_leaf_payload, write_ext5_leaf_payload,
 };
 use crate::wire::{HEADER_ZK, ProofReader, ProofWriter, WireError, ZK_LEAF_SALT_BYTES};
 
 /// Number of extra base-field columns holding the `Fp^5` ZOOK masking polynomial `g_ext`.
 pub const ZOOK_MASK_BASE_COLS: usize = 5;
 
-/// Generates uniform OS CSPRNG Goldilocks elements via keyed `BLAKE2b-512`
-/// counter mode with exact rejection sampling (zero modulo bias).
-pub fn csprng_val_vec(count: usize) -> Vec<Val> {
+/// Generates uniform Goldilocks elements via keyed `BLAKE2b-512` counter mode
+/// with exact rejection sampling (zero modulo bias) from an explicit 256-bit `seed`
+/// (`whir-d2-interface-spec.md` §6, closes `audit-w3-helium` P2-1).
+pub fn csprng_val_vec_with_seed(count: usize, seed: &[u8; 32]) -> Vec<Val> {
     if count == 0 {
         return Vec::new();
     }
-    let seed = random_salt_seed();
     const CHUNK: usize = 4096;
     let mut out = vec![Val::ZERO; count];
     out.par_chunks_mut(CHUNK)
@@ -60,7 +66,7 @@ pub fn csprng_val_vec(count: usize) -> Vec<Val> {
         .for_each(|(ci, dst)| {
             let mut p = blake2b_simd::Params::new();
             p.hash_length(64)
-                .key(&seed)
+                .key(seed)
                 .personal(b"ix/v7zk/csprng\0\0");
             let ci_le = (ci as u64).to_le_bytes();
             let mut ctr = 0u64;
@@ -90,6 +96,16 @@ pub fn csprng_val_vec(count: usize) -> Vec<Val> {
     out
 }
 
+/// Generates uniform OS CSPRNG Goldilocks elements via keyed `BLAKE2b-512`
+/// counter mode with exact rejection sampling (zero modulo bias).
+pub fn csprng_val_vec(count: usize) -> Vec<Val> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let seed = random_salt_seed();
+    csprng_val_vec_with_seed(count, &seed)
+}
+
 /// Applies MSB witness blinding (`P_ext(X) = P_col(X) + X^N P_rnd(X)`) with an
 /// explicit randomizer slice `rnd` (length `col.len()`):
 /// `ext[0..N] = col[0..N]` (MSB `b_m = 0`), `ext[N..2*N] = rnd[0..N]` (MSB `b_m = 1`).
@@ -102,6 +118,24 @@ pub fn msb_blind_column_with_rand(col: &[Val], rnd: &[Val]) -> Vec<Val> {
 }
 
 /// Applies MSB witness blinding (`P_ext(X) = P_col(X) + X^N P_rnd(X)`) using
+/// deterministic `BLAKE2b-512` CSPRNG when `zk_seed` is `Some(seed)`, or OS CSPRNG
+/// when `None`.
+pub fn msb_blind_column_seeded(
+    col: &[Val],
+    zk_seed: Option<&[u8; 32]>,
+    col_idx: usize,
+) -> Vec<Val> {
+    let rnd = match zk_seed {
+        Some(seed) => {
+            let sub = derive_zk_subseed(seed, ZK_SUBSEED_KIND_COL, col_idx as u64);
+            csprng_val_vec_with_seed(col.len(), &sub)
+        }
+        None => csprng_val_vec(col.len()),
+    };
+    msb_blind_column_with_rand(col, &rnd)
+}
+
+/// Applies MSB witness blinding (`P_ext(X) = P_col(X) + X^N P_rnd(X)`) using
 /// uniform OS CSPRNG randomness (`P0-1.2` fix).
 ///
 /// On the Round-0 coset `7 * <omega_D>`, `x^N != 0` everywhere, so any `t <= N`
@@ -110,8 +144,7 @@ pub fn msb_blind_column_with_rand(col: &[Val], rnd: &[Val]) -> Vec<Val> {
 /// on non-zero Fiat-Shamir challenges such as `zook_rho != 0`, unconditional
 /// `tvDist <= (m + 3)/p^5 ≈ 2^-315`, matching `WhirZk.lean`'s `hρ : ρ ≠ 0`).
 pub fn msb_blind_column(col: &[Val]) -> Vec<Val> {
-    let rnd = csprng_val_vec(col.len());
-    msb_blind_column_with_rand(col, &rnd)
+    msb_blind_column_seeded(col, None, 0)
 }
 
 /// Decodes a Round-0 ZK leaf payload of `(num_cols + 5) * 2^k * 8 B` and combines:
@@ -131,23 +164,23 @@ pub fn decode_and_combine_zk_base_leaf(
     let mut combined = vec![Ext5::ZERO; lane_len];
     let mut gamma_pow = Ext5::ONE;
     for c in 0..num_cols {
-        for u in 0..lane_len {
+        for (u, dst) in combined.iter_mut().enumerate().take(lane_len) {
             let off = (c * lane_len + u) * VAL_BYTES;
             let bytes: [u8; 8] = payload[off..off + 8].try_into().unwrap();
             let v = val_from_le_bytes(&bytes)?;
-            combined[u] += gamma_pow * ext5_from_base(v);
+            *dst += gamma_pow * ext5_from_base(v);
         }
         gamma_pow *= gamma;
     }
-    for u in 0..lane_len {
+    for (u, dst) in combined.iter_mut().enumerate().take(lane_len) {
         let mut coeffs = [Val::ZERO; 5];
-        for b in 0..5 {
+        for (b, cslot) in coeffs.iter_mut().enumerate() {
             let c = num_cols + b;
             let off = (c * lane_len + u) * VAL_BYTES;
             let bytes: [u8; 8] = payload[off..off + 8].try_into().unwrap();
-            coeffs[b] = val_from_le_bytes(&bytes)?;
+            *cslot = val_from_le_bytes(&bytes)?;
         }
-        combined[u] += zook_rho * ext5_from_coeffs(coeffs);
+        *dst += zook_rho * ext5_from_coeffs(coeffs);
     }
     Ok(combined)
 }
@@ -163,13 +196,16 @@ struct GluedClaim {
 /// `5` base columns encoding the uniform `Fp^5` masking polynomial `g_ext`),
 /// reused by `hop4_air` so `root_0` is committed BEFORE sampling AIR/LogUp
 /// challenges AND authenticates the outer AIR ZOOK mask `g_air` stored in
-/// `g_ext[N .. N + 1 + 3*m]`.
+/// `g_ext[N .. N + total_slots]`.
 pub struct CommittedZkOracle {
     /// Length `C + 5`, each column of length `2 * N = 2^(log_n + 1)`.
     pub ext_cols: Vec<Vec<Val>>,
-    pub lde0: RowMajorMatrix<Val>,
+    pub lde0: Option<RowMajorMatrix<Val>>,
     pub tree0: MerkleTree,
     pub root0: Digest64,
+    pub panel_cols: usize,
+    /// Optional caller-supplied deterministic seed forwarded to Round >= 1 leaf salts.
+    pub zk_seed: Option<[u8; 32]>,
 }
 
 impl CommittedZkOracle {
@@ -186,11 +222,70 @@ impl CommittedZkOracle {
     }
 }
 
-/// Builds a Round-0 MSB-blinded `C + 5` salted Merkle oracle (`64 B` leaf salts).
+/// Builds MSB-blinded `ext_cols` (`C` witness columns + `5` mask columns) deterministically
+/// from `zk_seed` when `Some(seed)` or from OS CSPRNG when `None`.
+pub(crate) fn build_zk_ext_cols(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    zk_seed: Option<&[u8; 32]>,
+) -> Vec<Vec<Val>> {
+    let p_ext = params.zk_ext_params();
+    let n_ext = 1usize << p_ext.log_n;
+    let mut ext_cols: Vec<Vec<Val>> = Vec::with_capacity(params.num_cols + ZOOK_MASK_BASE_COLS);
+    for (c, col) in cols.iter().enumerate() {
+        ext_cols.push(msb_blind_column_seeded(col, zk_seed, c));
+    }
+    for m_idx in 0..ZOOK_MASK_BASE_COLS {
+        let mask_col = match zk_seed {
+            Some(seed) => {
+                let sub =
+                    derive_zk_subseed(seed, ZK_SUBSEED_KIND_COL, (params.num_cols + m_idx) as u64);
+                csprng_val_vec_with_seed(n_ext, &sub)
+            }
+            None => csprng_val_vec(n_ext),
+        };
+        ext_cols.push(mask_col);
+    }
+    ext_cols
+}
+
+/// Builds a Round-0 MSB-blinded `C + 5` salted Merkle oracle (`64 B` leaf salts)
+/// using OS CSPRNG entropy.
 pub fn commit_zk_oracle(
     params: &WhirParams,
     cols: &[Vec<Val>],
     use_cut_tree: bool,
+) -> CommittedZkOracle {
+    commit_zk_oracle_paneled_seeded(params, cols, use_cut_tree, None, PanelStreamConfig::default())
+}
+
+/// Builds a Round-0 MSB-blinded `C + 5` salted Merkle oracle (`64 B` leaf salts),
+/// using deterministic `BLAKE2b-512` CSPRNG + leaf-salt derivation when `zk_seed` is
+/// `Some(seed)` and OS CSPRNG when `None` (closes `audit-w3-helium` P2-1).
+pub fn commit_zk_oracle_seeded(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    use_cut_tree: bool,
+    zk_seed: Option<&[u8; 32]>,
+) -> CommittedZkOracle {
+    commit_zk_oracle_paneled_seeded(
+        params,
+        cols,
+        use_cut_tree,
+        zk_seed,
+        PanelStreamConfig::default(),
+    )
+}
+
+/// Builds a Round-0 MSB-blinded `C + 5` salted Merkle oracle with explicit [`PanelStreamConfig`]
+/// and optional deterministic `zk_seed`. Produces **100% bit-identical** `root0` and proofs
+/// whether resident or panel-streamed mode is selected.
+pub fn commit_zk_oracle_paneled_seeded(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    use_cut_tree: bool,
+    zk_seed: Option<&[u8; 32]>,
+    cfg: PanelStreamConfig,
 ) -> CommittedZkOracle {
     params.validate_zk().expect("valid ZK WhirParams");
     assert_eq!(cols.len(), params.num_cols);
@@ -199,20 +294,40 @@ pub fn commit_zk_oracle(
         assert_eq!(col.len(), n_base);
     }
     let p_ext = params.zk_ext_params();
-    let n_ext = 1usize << p_ext.log_n;
     let k = p_ext.folding_factor;
 
-    let mut ext_cols: Vec<Vec<Val>> = Vec::with_capacity(params.num_cols + ZOOK_MASK_BASE_COLS);
-    for col in cols {
-        ext_cols.push(msb_blind_column(col));
-    }
-    for _ in 0..ZOOK_MASK_BASE_COLS {
-        ext_cols.push(csprng_val_vec(n_ext));
+    let ext_cols = build_zk_ext_cols(params, cols, zk_seed);
+    let salt_seed0 = salt_seed_for_round(zk_seed, 0);
+    let domain_len = 1usize << p_ext.log_domain_at_round(0);
+    let total_cols = params.num_cols + ZOOK_MASK_BASE_COLS;
+    let lde_bytes = total_cols
+        .saturating_mul(domain_len)
+        .saturating_mul(VAL_BYTES);
+    let can_stream = p_ext.log_n >= k;
+
+    if can_stream && lde_bytes > cfg.resident_threshold_bytes {
+        let tree0 = build_paneled_base_merkle_tree(
+            &ext_cols,
+            p_ext.log_n,
+            p_ext.initial_log_inv_rate,
+            k,
+            use_cut_tree,
+            Some(salt_seed0),
+            cfg,
+        );
+        let root0 = tree0.root();
+        return CommittedZkOracle {
+            ext_cols,
+            lde0: None,
+            tree0,
+            root0,
+            panel_cols: cfg.panel_cols,
+            zk_seed: zk_seed.copied(),
+        };
     }
 
     let lde0 = encode_base_columns(&ext_cols, p_ext.log_n, p_ext.initial_log_inv_rate);
     let log_leaves0 = p_ext.log_leaves_at_round(0);
-    let salt_seed0 = random_salt_seed();
     let tree0 = if use_cut_tree {
         MerkleTree::build_cut(1usize << log_leaves0, Some(salt_seed0), |idx, buf| {
             write_base_leaf_payload(&lde0, idx, k, buf);
@@ -225,9 +340,11 @@ pub fn commit_zk_oracle(
     let root0 = tree0.root();
     CommittedZkOracle {
         ext_cols,
-        lde0,
+        lde0: Some(lde0),
         tree0,
         root0,
+        panel_cols: cfg.panel_cols,
+        zk_seed: zk_seed.copied(),
     }
 }
 
@@ -403,7 +520,15 @@ pub fn prove_whir_zk_precommitted(
             acc + zook_rho * oracle.mask_coeff(params.num_cols, i)
         })
         .collect();
-    drop(oracle.ext_cols);
+    let zk_seed = oracle.zk_seed;
+    let panel_cols0 = oracle.panel_cols;
+    // Keep `ext_cols` only until Round 0 query opening when `lde0` is panel-streamed (`None`).
+    let mut ext_cols_for_r0 = if oracle.lde0.is_none() {
+        Some(oracle.ext_cols)
+    } else {
+        drop(oracle.ext_cols);
+        None
+    };
 
     let mut stats = WhirProofStats::default();
 
@@ -422,7 +547,7 @@ pub fn prove_whir_zk_precommitted(
         cr_pow *= comb_rand;
     }
 
-    let mut cur_base_lde: Option<RowMajorMatrix<Val>> = Some(oracle.lde0);
+    let mut cur_base_lde: Option<RowMajorMatrix<Val>> = oracle.lde0;
     let mut cur_ext_lde: Option<RowMajorMatrix<Val>> = None;
     let mut cur_tree = oracle.tree0;
 
@@ -438,7 +563,7 @@ pub fn prove_whir_zk_precommitted(
             let next_b = p_ext.log_inv_rate_at_round(r + 1);
             let next_log_leaves = p_ext.log_leaves_at_round(r + 1);
             let next_lde = encode_ext5_poly(&h, next_m, next_b);
-            let salt_seed_r = random_salt_seed();
+            let salt_seed_r = salt_seed_for_round(zk_seed.as_ref(), r + 1);
             let next_tree = if use_cut_tree {
                 MerkleTree::build_cut(1usize << next_log_leaves, Some(salt_seed_r), |idx, buf| {
                     write_ext5_leaf_payload(&next_lde, idx, k, buf);
@@ -471,11 +596,28 @@ pub fn prove_whir_zk_precommitted(
         }
         let queries = ch.sample_indices(log_leaves, p_ext.queries[r]);
 
+        let mut r0_recomputed: Option<BTreeMap<usize, Vec<u8>>> = None;
         let (opening_bytes, sib_count) = if r == 0 {
-            let lde = cur_base_lde.as_ref().unwrap();
-            cur_tree.open_pruned(&queries, |idx, buf| {
-                write_base_leaf_payload(lde, idx, k, buf);
-            })
+            if let Some(lde) = cur_base_lde.as_ref() {
+                cur_tree.open_pruned(&queries, |idx, buf| {
+                    write_base_leaf_payload(lde, idx, k, buf);
+                })
+            } else {
+                let touched = cur_tree.touched_leaves(&queries);
+                let map = recompute_base_leaves_from_coeffs(
+                    ext_cols_for_r0.as_ref().expect("ext_cols retained for streamed Round-0"),
+                    p_ext.log_n,
+                    p_ext.initial_log_inv_rate,
+                    k,
+                    &touched,
+                    panel_cols0,
+                );
+                let res = cur_tree.open_pruned(&queries, |idx, buf| {
+                    buf.extend_from_slice(&map[&idx]);
+                });
+                r0_recomputed = Some(map);
+                res
+            }
         } else {
             let lde = cur_ext_lde.as_ref().unwrap();
             cur_tree.open_pruned(&queries, |idx, buf| {
@@ -500,10 +642,16 @@ pub fn prove_whir_zk_precommitted(
         for &q in &queries {
             let x_base = coset_base_point(q, log_leaves, log_domain);
             let lane_vals = if r == 0 {
-                let lde = cur_base_lde.as_ref().unwrap();
-                let mut buf = Vec::new();
-                write_base_leaf_payload(lde, q, k, &mut buf);
-                decode_and_combine_zk_base_leaf(&buf, p_ext.num_cols, k, gamma, zook_rho).unwrap()
+                if let Some(lde) = cur_base_lde.as_ref() {
+                    let mut buf = Vec::new();
+                    write_base_leaf_payload(lde, q, k, &mut buf);
+                    decode_and_combine_zk_base_leaf(&buf, p_ext.num_cols, k, gamma, zook_rho)
+                        .unwrap()
+                } else {
+                    let buf = &r0_recomputed.as_ref().unwrap()[&q];
+                    decode_and_combine_zk_base_leaf(buf, p_ext.num_cols, k, gamma, zook_rho)
+                        .unwrap()
+                }
             } else {
                 let lde = cur_ext_lde.as_ref().unwrap();
                 let mut buf = Vec::new();
@@ -513,6 +661,9 @@ pub fn prove_whir_zk_precommitted(
             let (fv, y) = fold_coset_ext5(lane_vals, x_base, &alphas);
             folded_vals.push(fv);
             ys.push(y);
+        }
+        if r == 0 {
+            ext_cols_for_r0 = None;
         }
 
         if let Some((next_tree, next_lde, ood_pts, ood_vals)) = next_step {
@@ -759,6 +910,26 @@ pub fn verify_whir_zk_with_weight(
 
 /// Proves a hiding `v7-whir-128-zk` proof (`[0xF9, 0x05, 0x00, 0x06]`) matching
 /// `Cryptix.CertiWHIR.verifyZk` (`num_cols == 1`) and `verifyZkMulti` **bit-for-bit**
+/// (MSB witness blinding, strict ZOOK FS order, `64 B` leaf salts, single-`TxInit`),
+/// using deterministic `BLAKE2b-512` CSPRNG + leaf salts when `zk_seed` is `Some(seed)`
+/// and OS CSPRNG when `None` (closes `audit-w3-helium` P2-1).
+pub fn prove_whir_zk_seeded(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+    zk_seed: Option<&[u8; 32]>,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
+    let t0 = std::time::Instant::now();
+    let oracle = commit_zk_oracle_seeded(params, cols, use_cut_tree, zk_seed);
+    let (proof, root0, targets, mask_target, mut stats) =
+        prove_whir_zk_precommitted(params, oracle, eval_point, None, use_cut_tree);
+    stats.prove_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    (proof, root0, targets, mask_target, stats)
+}
+
+/// Proves a hiding `v7-whir-128-zk` proof (`[0xF9, 0x05, 0x00, 0x06]`) matching
+/// `Cryptix.CertiWHIR.verifyZk` (`num_cols == 1`) and `verifyZkMulti` **bit-for-bit**
 /// (MSB witness blinding, strict ZOOK FS order, `64 B` leaf salts, single-`TxInit`).
 pub fn prove_whir_zk(
     params: &WhirParams,
@@ -766,12 +937,23 @@ pub fn prove_whir_zk(
     eval_point: &[Ext5],
     use_cut_tree: bool,
 ) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
-    let t0 = std::time::Instant::now();
-    let oracle = commit_zk_oracle(params, cols, use_cut_tree);
-    let (proof, root0, targets, mask_target, mut stats) =
-        prove_whir_zk_precommitted(params, oracle, eval_point, None, use_cut_tree);
-    stats.prove_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    (proof, root0, targets, mask_target, stats)
+    prove_whir_zk_seeded(params, cols, eval_point, use_cut_tree, None)
+}
+
+/// Proves a hiding `v7-whir-128-zk` proof using the specified [`WhirBackend`] and optional `zk_seed`.
+pub fn prove_whir_zk_with_backend_seeded(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+    backend: WhirBackend,
+    zk_seed: Option<&[u8; 32]>,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
+    match backend {
+        WhirBackend::Cpu => prove_whir_zk_seeded(params, cols, eval_point, use_cut_tree, zk_seed),
+        #[cfg(feature = "cuda")]
+        WhirBackend::Cuda => prove_whir_zk_cuda_seeded(params, cols, eval_point, use_cut_tree, zk_seed),
+    }
 }
 
 /// Proves a hiding `v7-whir-128-zk` proof using the specified [`WhirBackend`].
@@ -782,11 +964,21 @@ pub fn prove_whir_zk_with_backend(
     use_cut_tree: bool,
     backend: WhirBackend,
 ) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
-    match backend {
-        WhirBackend::Cpu => prove_whir_zk(params, cols, eval_point, use_cut_tree),
-        #[cfg(feature = "cuda")]
-        WhirBackend::Cuda => prove_whir_zk_cuda(params, cols, eval_point, use_cut_tree),
-    }
+    prove_whir_zk_with_backend_seeded(params, cols, eval_point, use_cut_tree, backend, None)
+}
+
+/// Proves a hiding `v7-whir-128-zk` proof on NVIDIA CUDA GPU with optional deterministic `zk_seed`.
+#[cfg(feature = "cuda")]
+pub fn prove_whir_zk_cuda_seeded(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    eval_point: &[Ext5],
+    use_cut_tree: bool,
+    zk_seed: Option<&[u8; 32]>,
+) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
+    crate::cuda::CudaContext::default()
+        .prove_whir_zk_seeded(params, cols, eval_point, use_cut_tree, zk_seed)
+        .expect("CUDA prove_whir_zk_seeded failed")
 }
 
 /// Proves a hiding `v7-whir-128-zk` proof on NVIDIA CUDA GPU, preserving MSB
@@ -799,9 +991,7 @@ pub fn prove_whir_zk_cuda(
     eval_point: &[Ext5],
     use_cut_tree: bool,
 ) -> (Vec<u8>, Digest64, Vec<Ext5>, Ext5, WhirProofStats) {
-    crate::cuda::CudaContext::default()
-        .prove_whir_zk(params, cols, eval_point, use_cut_tree)
-        .expect("CUDA prove_whir_zk failed")
+    prove_whir_zk_cuda_seeded(params, cols, eval_point, use_cut_tree, None)
 }
 
 /// Proves a hiding multi-column `v7-whir-128-zk` proof matching

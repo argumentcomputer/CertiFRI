@@ -8,6 +8,8 @@
 //! `verifyTransparent` wire format and single-`TxInit` `WhirChallenger::new`
 //! transcript schedule (`P1-1.1` bit-for-bit Rust↔Lean parity).
 
+use std::collections::BTreeMap;
+
 use p3_dft::{Radix2DitParallel, TwoAdicSubgroupDft};
 use p3_field::{BasedVectorSpace, Field, PrimeCharacteristicRing, TwoAdicField};
 use p3_matrix::Matrix;
@@ -18,10 +20,11 @@ use rayon::prelude::*;
 
 use crate::WhirBackend;
 use crate::field_ext5::{
-    Digest64, EXT5_BYTES, Ext5, GOLDILOCKS_GENERATOR, VAL_BYTES, Val, ext5_from_base,
-    ext5_from_le_bytes, horner_eval, two_adic_root, val_from_le_bytes, val_to_le_bytes,
+    DIGEST64_BYTES, Digest64, EXT5_BYTES, Ext5, GOLDILOCKS_GENERATOR, VAL_BYTES, Val,
+    bytes_to_digest64, ext5_from_base, ext5_from_le_bytes, horner_eval, two_adic_root,
+    val_from_le_bytes, val_to_le_bytes,
 };
-use crate::merkle::{MerkleTree, verify_pruned_opening};
+use crate::merkle::{MerkleTree, derive_zk_leaf_salt, hash_node, verify_pruned_opening};
 use crate::sumcheck::{
     add_pow_weight_table, eq_table, mle_eval, pow_weight_eval, prove_sumcheck_rounds,
     verify_sumcheck_rounds,
@@ -123,6 +126,168 @@ impl WhirParams {
         }
     }
 
+    /// Option D2 `Hop 4` `v7-J` ZOOK MSB ZK 128-bit PQ preset (`F9 05`, `~488.4 KiB < 512,000 B`):
+    /// `m = 22` (`m_ext = 23`), `C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 32`,
+    /// `numRounds = 5`, `d0 = 31` (`400 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[63, 48, 40, 35, 31]` (`Cryptix.CertiWHIR.hop4V7JCert .zk`).
+    pub fn hop4_v7_j_zk(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 22,
+            num_cols: 20,
+            initial_log_inv_rate: 8,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 7,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![63, 48, 40, 35, 31],
+        }
+    }
+
+    /// Option D2 `Hop 4` `CDHZ25` ZOOK MSB ZK 128-bit PQ preset (`F9 05`, `~495.1 KiB < 512,000 B` at `qpow = 34`):
+    /// `m = 22` (`m_ext = 23`), `C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 34`,
+    /// `numRounds = 5`, `d0 = 31` (`400 GiB` panel-streamed LDE).
+    /// Synced with `Cryptix.CertiWHIR.hop4Cdhz25Cert .zk`.
+    pub fn hop4_cdhz25_zk(query_pow_bits: usize) -> Self {
+        let queries = if query_pow_bits >= 34 {
+            vec![64, 49, 41, 35, 31]
+        } else {
+            vec![65, 50, 42, 36, 32]
+        };
+        Self {
+            log_n: 22,
+            num_cols: 20,
+            initial_log_inv_rate: 8,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 7,
+            ood_samples: 2,
+            query_pow_bits,
+            queries,
+        }
+    }
+
+    /// Option D2 `Hop 4` `v7-J` transparent 128-bit PQ preset (`F9 04`, `~437.0 KiB < 512,000 B`):
+    /// `m = 22, C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 28`,
+    /// `numRounds = 5`, `d0 = 30` (`160 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[64, 49, 41, 35, 31]`.
+    pub fn hop4_v7_j_transparent(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 22,
+            num_cols: 20,
+            initial_log_inv_rate: 8,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 7,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![64, 49, 41, 35, 31],
+        }
+    }
+
+    /// Option D2 `Hop 4` `CDHZ25` transparent 128-bit PQ preset (`F9 04`, `~448.7 KiB < 512,000 B`):
+    /// `m = 22, C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 28`,
+    /// `numRounds = 5`, `d0 = 30` (`160 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[66, 51, 42, 36, 32]`.
+    pub fn hop4_cdhz25_transparent(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 22,
+            num_cols: 20,
+            initial_log_inv_rate: 8,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 7,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![66, 51, 42, 36, 32],
+        }
+    }
+
+    /// Option D2 `Hop 3` `v7-J` transparent `S = 1` fast-path preset (`F9 04`):
+    /// `m = 24, C = 20, b0 = 5, k = 3, s = 1, fln = 9, ood = 2, qpow = 28`,
+    /// `numRounds = 5`, `d0 = 29` (`336M` cells, `80 GiB` LDE).
+    /// Kernel-certified queries `[100, 69, 54, 44, 37]` (`~7,601` BLAKE2b comps).
+    pub fn hop3_v7_j_1sh(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 24,
+            num_cols: 20,
+            initial_log_inv_rate: 5,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 9,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![100, 69, 54, 44, 37],
+        }
+    }
+
+    /// Option D2 `Hop 3` `v7-J` transparent `S <= 5` preset (`F9 04`, covers `Init-32` & `Mathlib-128`):
+    /// `m = 26, C = 20, b0 = 5, k = 3, s = 1, fln = 8, ood = 2, qpow = 28`,
+    /// `numRounds = 6`, `d0 = 31` (`1.34B` cells, `320 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[101, 69, 54, 44, 38, 33]` (`~8,874` BLAKE2b comps).
+    pub fn hop3_v7_j_5sh(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 26,
+            num_cols: 20,
+            initial_log_inv_rate: 5,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 8,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![101, 69, 54, 44, 38, 33],
+        }
+    }
+
+    /// Option D2 `Hop 3` `v7-J` transparent `S <= 8` preset (`F9 04`, `b0 = 5, d0 = 32`):
+    /// `m = 27, C = 20, b0 = 5, k = 3, s = 1, fln = 9, ood = 2, qpow = 28`,
+    /// `numRounds = 6`, `d0 = 32` (`2.68B` cells, `640 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[103, 70, 54, 45, 38, 34]` (`~9,421` BLAKE2b comps).
+    pub fn hop3_v7_j_8sh(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 27,
+            num_cols: 20,
+            initial_log_inv_rate: 5,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 9,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![103, 70, 54, 45, 38, 34],
+        }
+    }
+
+    /// Option D2 `Hop 3` `v7-J` transparent `S <= 8` `b0 = 4` preset (`F9 04`, `d0 = 31`, `320 GiB` LDE):
+    /// `m = 27, C = 20, b0 = 4, k = 3, s = 1, fln = 9, ood = 2`, `numRounds = 6`.
+    /// Kernel-certified queries `[128, 81, 61, 49, 41, 35]`.
+    pub fn hop3_v7_j_8sh_b4(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 27,
+            num_cols: 20,
+            initial_log_inv_rate: 4,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 9,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![128, 81, 61, 49, 41, 35],
+        }
+    }
+
+    /// Canonical little-endian seed header bytes matching `Cryptix.CertiWHIR.WhirParams.encodeSeedHeader`.
+    pub fn encode_seed_header(&self, header4: [u8; 4], zk_salt_bytes: usize) -> Vec<u8> {
+        let scalars = self.init_seed_scalars(zk_salt_bytes);
+        let mut out = Vec::with_capacity(4 + (scalars.len() + self.queries.len()) * 8);
+        out.extend_from_slice(&header4);
+        for s in scalars {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+        for &q in &self.queries {
+            out.extend_from_slice(&(q as u64).to_le_bytes());
+        }
+        out
+    }
+
     /// Small unit-test configuration (`log_n = 10, C = 4, b0 = 3, k = 3, fln = 4, ood = 2`).
     pub fn small_test(query_pow_bits: usize) -> Self {
         Self {
@@ -180,7 +345,7 @@ impl WhirParams {
         if self.num_cols == 0 || self.folding_factor == 0 || self.queries.is_empty() {
             return Err(WireError::InvalidParams("empty cols/folding/queries"));
         }
-        if self.queries.iter().any(|&q| q == 0) {
+        if self.queries.contains(&0) {
             return Err(WireError::InvalidParams("zero query count"));
         }
         if self.query_pow_bits >= 64 {
@@ -398,11 +563,11 @@ pub fn decode_and_combine_base_leaf(
     let mut combined = vec![Ext5::ZERO; lane_len];
     let mut gamma_pow = Ext5::ONE;
     for c in 0..num_cols {
-        for u in 0..lane_len {
+        for (u, dst) in combined.iter_mut().enumerate().take(lane_len) {
             let off = (c * lane_len + u) * VAL_BYTES;
             let bytes: [u8; 8] = payload[off..off + 8].try_into().unwrap();
             let v = val_from_le_bytes(&bytes)?;
-            combined[u] += gamma_pow * ext5_from_base(v);
+            *dst += gamma_pow * ext5_from_base(v);
         }
         gamma_pow *= gamma;
     }
@@ -450,23 +615,340 @@ struct GluedClaim {
     y: Ext5,
 }
 
-/// Pre-committed transparent Round-0 witness state (reused by `hop4_air` so
-/// `root_0` is committed BEFORE sampling AIR/LogUp challenges!).
-pub struct CommittedBaseOracle {
-    pub lde0: RowMajorMatrix<Val>,
-    pub tree0: MerkleTree,
-    pub root0: Digest64,
+/// Configuration for column-panel + sub-coset streamed Round-0 LDE + `CutTree`
+/// commitment (`whir-d2-interface-spec.md`, keeping peak RAM/VRAM bounded while
+/// producing **100% bit-identical** Merkle roots and pruned openings to monolithic LDE).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PanelStreamConfig {
+    /// Number of columns evaluated per NTT panel (typically `2..=5`, e.g. `4` for `C = 20`,
+    /// `5` for `C + 5 = 25`). Clamped to `1..=num_cols`.
+    pub panel_cols: usize,
+    /// Maximum working bytes allocated for a single `(panel_cols × chunk_q × N)` LDE panel.
+    pub max_panel_bytes: usize,
+    /// Threshold (in bytes) above which automatic Round-0 commit switches from monolithic
+    /// resident LDE to panel-streamed mode with on-the-fly query leaf recomputation.
+    pub resident_threshold_bytes: usize,
 }
 
-/// Commits `cols` into Round-0 RS LDE + binary `BLAKE2b-512` Merkle tree.
+impl Default for PanelStreamConfig {
+    fn default() -> Self {
+        Self {
+            panel_cols: 4,
+            // Default host panel cap: 8 GiB per panel (fits <= 16 GiB total RAM alongside CutTree).
+            max_panel_bytes: 8usize << 30,
+            // Keep LDE resident only when <= 2 GiB on CPU; stream larger LDEs (80–640 GiB!).
+            resident_threshold_bytes: 2usize << 30,
+        }
+    }
+}
+
+impl PanelStreamConfig {
+    /// Constructs a custom panel-streaming config (useful for testing streaming parity on small domains).
+    pub const fn new(panel_cols: usize, max_panel_bytes: usize, resident_threshold_bytes: usize) -> Self {
+        Self {
+            panel_cols,
+            max_panel_bytes,
+            resident_threshold_bytes,
+        }
+    }
+
+    /// Forces panel-streamed mode regardless of domain size (for parity testing and bounded RAM).
+    pub const fn force_streamed(panel_cols: usize, max_panel_bytes: usize) -> Self {
+        Self {
+            panel_cols,
+            max_panel_bytes,
+            resident_threshold_bytes: 0,
+        }
+    }
+}
+
+/// Evaluates `panel_cols` base-field columns on a single bit-reversed blowup sub-coset
+/// `q ∈ 0..2^log_inv_rate`, producing row-major `[N][panel_cols]` bit-identical to rows
+/// `q*N .. (q+1)*N` of [`encode_base_columns`].
+pub fn encode_base_subcoset_panel(
+    panel_cols: &[Vec<Val>],
+    log_n: usize,
+    log_inv_rate: usize,
+    subcoset_q: usize,
+) -> RowMajorMatrix<Val> {
+    let n = 1usize << log_n;
+    let width = panel_cols.len();
+    assert!(width > 0);
+    let log_domain = log_n + log_inv_rate;
+    let omega_d = two_adic_root(log_domain);
+    let br_q = if log_inv_rate == 0 {
+        0u64
+    } else {
+        reverse_bits_len(subcoset_q, log_inv_rate) as u64
+    };
+    let shift_q = Val::new(GOLDILOCKS_GENERATOR) * omega_d.exp_u64(br_q);
+
+    let mut mat = vec![Val::ZERO; n * width];
+    mat.par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(r, dst)| {
+            for (c, col) in panel_cols.iter().enumerate() {
+                dst[c] = col[r];
+            }
+        });
+    let dft = Radix2DitParallel::<Val>::default();
+    dft.coset_dft_batch(RowMajorMatrix::new(mat, width), shift_q)
+        .bit_reverse_rows()
+        .to_row_major_matrix()
+}
+
+/// Builds a Round-0 `CutTree` (`cut = 4` for `depth >= 6`) over `cols` using bounded-memory
+/// column-panel + sub-coset streaming (5–10 panels of `2..=5` columns), producing a
+/// [`MerkleTree`] **100% bit-identical** to monolithic [`encode_base_columns`] + [`MerkleTree::build_cut`].
+pub fn build_paneled_base_merkle_tree(
+    cols: &[Vec<Val>],
+    log_n: usize,
+    log_inv_rate: usize,
+    k: usize,
+    use_cut_tree: bool,
+    salt_seed: Option<[u8; 32]>,
+    cfg: PanelStreamConfig,
+) -> MerkleTree {
+    let num_cols = cols.len();
+    assert!(num_cols > 0);
+    let n = 1usize << log_n;
+    for col in cols {
+        assert_eq!(col.len(), n);
+    }
+    let log_domain = log_n + log_inv_rate;
+    assert!(log_domain >= k && log_n >= k, "panel streaming requires log_n >= k");
+    let log_leaves = log_domain - k;
+    let num_leaves = 1usize << log_leaves;
+    let cut = if use_cut_tree {
+        MerkleTree::default_cut_for(num_leaves)
+    } else {
+        0
+    };
+    let group_size = 1usize << cut;
+    let lane_len = 1usize << k;
+    let total_q = 1usize << log_inv_rate;
+    let panel_w = cfg.panel_cols.clamp(1, num_cols);
+
+    // Choose power-of-2 sub-cosets per chunk so `chunk_rows >= 2^(k + cut)` and
+    // `panel_w * chunk_rows * 8 <= max_panel_bytes`.
+    let min_rows = 1usize << (k + cut);
+    let mut min_q = 1usize;
+    while min_q * n < min_rows && min_q < total_q {
+        min_q <<= 1;
+    }
+    let mut chunk_q = total_q;
+    while chunk_q > min_q
+        && panel_w
+            .saturating_mul(chunk_q)
+            .saturating_mul(n)
+            .saturating_mul(VAL_BYTES)
+            > cfg.max_panel_bytes
+    {
+        chunk_q >>= 1;
+    }
+
+    let leaves_per_q = n >> k;
+    let chunk_leaves = chunk_q * leaves_per_q;
+    let leaf_dom = if salt_seed.is_some() {
+        WhirDomain::ZkLeaf
+    } else {
+        WhirDomain::Leaf
+    };
+    let cut_width = num_leaves >> cut;
+    let mut cut_nodes = vec![[0u64; 8]; cut_width];
+
+    for q_start in (0..total_q).step_by(chunk_q) {
+        let leaf_base = q_start * leaves_per_q;
+        let mut states: Vec<blake2b_simd::State> =
+            (0..chunk_leaves).map(|_| leaf_dom.state()).collect();
+
+        // Stream across column panels (`panel_w` columns at a time), hashing exact
+        // `write_base_leaf_payload` byte order (`col` outer, `lane u = 0..2^k` inner)!
+        let mut c_start = 0usize;
+        while c_start < num_cols {
+            let c_end = (c_start + panel_w).min(num_cols);
+            let cur_w = c_end - c_start;
+            let panel_slice = &cols[c_start..c_end];
+
+            for q_off in 0..chunk_q {
+                let sub_lde = encode_base_subcoset_panel(
+                    panel_slice,
+                    log_n,
+                    log_inv_rate,
+                    q_start + q_off,
+                );
+                let local_leaf_off = q_off * leaves_per_q;
+                states[local_leaf_off..local_leaf_off + leaves_per_q]
+                    .par_iter_mut()
+                    .enumerate()
+                    .for_each(|(l, st)| {
+                        let base_row = l * lane_len;
+                        let mut buf = Vec::with_capacity(cur_w * lane_len * VAL_BYTES);
+                        for c in 0..cur_w {
+                            for u in 0..lane_len {
+                                let v = sub_lde.values[(base_row + u) * cur_w + c];
+                                buf.extend_from_slice(&val_to_le_bytes(v));
+                            }
+                        }
+                        st.update(&buf);
+                    });
+            }
+            c_start = c_end;
+        }
+
+        // Finalize leaves (appending 64 B salt in ZK mode) & climb `cut` levels locally.
+        let chunk_groups = chunk_leaves >> cut;
+        let dst_group_base = leaf_base >> cut;
+        cut_nodes[dst_group_base..dst_group_base + chunk_groups]
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(g, dst)| {
+                let mut scratch = vec![[0u64; 8]; group_size];
+                let local_base = g << cut;
+                for (i, slot) in scratch.iter_mut().enumerate().take(group_size) {
+                    let local_idx = local_base + i;
+                    let global_idx = leaf_base + local_idx;
+                    let mut st = states[local_idx].clone();
+                    if let Some(seed) = &salt_seed {
+                        let salt = derive_zk_leaf_salt(seed, num_leaves, global_idx);
+                        st.update(&salt);
+                    }
+                    let h = st.finalize();
+                    let mut out = [0u8; DIGEST64_BYTES];
+                    out.copy_from_slice(h.as_bytes());
+                    *slot = bytes_to_digest64(&out);
+                }
+                let mut m = group_size;
+                while m > 1 {
+                    for i in 0..(m / 2) {
+                        scratch[i] = hash_node(&scratch[2 * i], &scratch[2 * i + 1]);
+                    }
+                    m /= 2;
+                }
+                *dst = scratch[0];
+            });
+    }
+
+    MerkleTree::from_cut_level_nodes(num_leaves, cut, cut_nodes, salt_seed)
+}
+
+/// Recomputes exact Round-0 leaf payload bytes for `touched_leaves` directly from
+/// polynomial coefficients `cols` using panel-streamed sub-coset NTTs (touching ONLY
+/// the sub-cosets referenced by `touched_leaves`, matching [`write_base_leaf_payload`]
+/// bit-for-bit!).
+pub fn recompute_base_leaves_from_coeffs(
+    cols: &[Vec<Val>],
+    log_n: usize,
+    log_inv_rate: usize,
+    k: usize,
+    touched_leaves: &[usize],
+    panel_cols: usize,
+) -> BTreeMap<usize, Vec<u8>> {
+    let num_cols = cols.len();
+    let n = 1usize << log_n;
+    let lane_len = 1usize << k;
+    let leaves_per_q = n >> k;
+    let payload_bytes = num_cols * lane_len * VAL_BYTES;
+    let panel_w = panel_cols.clamp(1, num_cols);
+
+    // Group touched leaves by sub-coset `q = leaf_idx / leaves_per_q`.
+    let mut by_q: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &leaf_idx in touched_leaves {
+        by_q.entry(leaf_idx / leaves_per_q).or_default().push(leaf_idx);
+    }
+
+    let mut leaf_map: BTreeMap<usize, Vec<u8>> = touched_leaves
+        .iter()
+        .map(|&idx| (idx, Vec::with_capacity(payload_bytes)))
+        .collect();
+
+    for (q, q_leaves) in by_q {
+        let mut c_start = 0usize;
+        while c_start < num_cols {
+            let c_end = (c_start + panel_w).min(num_cols);
+            let cur_w = c_end - c_start;
+            let sub_lde =
+                encode_base_subcoset_panel(&cols[c_start..c_end], log_n, log_inv_rate, q);
+            for &leaf_idx in &q_leaves {
+                let local_leaf = leaf_idx - q * leaves_per_q;
+                let base_row = local_leaf * lane_len;
+                let buf = leaf_map.get_mut(&leaf_idx).unwrap();
+                for c in 0..cur_w {
+                    for u in 0..lane_len {
+                        let v = sub_lde.values[(base_row + u) * cur_w + c];
+                        buf.extend_from_slice(&val_to_le_bytes(v));
+                    }
+                }
+            }
+            c_start = c_end;
+        }
+    }
+
+    leaf_map
+}
+
+/// Pre-committed transparent Round-0 witness state (reused by `hop4_air` so
+/// `root_0` is committed BEFORE sampling AIR/LogUp challenges!).
+///
+/// When `lde0` is `Some(mat)`, query openings slice directly from `mat`; when
+/// `lde0` is `None` (panel-streamed mode for `80–640 GiB` LDEs), touched leaves
+/// are recomputed on the fly from `cols` via [`recompute_base_leaves_from_coeffs`].
+pub struct CommittedBaseOracle {
+    pub lde0: Option<RowMajorMatrix<Val>>,
+    pub tree0: MerkleTree,
+    pub root0: Digest64,
+    pub panel_cols: usize,
+}
+
+/// Commits `cols` into Round-0 RS LDE + binary `BLAKE2b-512` Merkle tree using
+/// automatic panel-streaming when the full LDE exceeds [`PanelStreamConfig::default`]'s
+/// resident threshold.
 pub fn commit_base_oracle(
     params: &WhirParams,
     cols: &[Vec<Val>],
     use_cut_tree: bool,
 ) -> CommittedBaseOracle {
+    commit_base_oracle_paneled(params, cols, use_cut_tree, PanelStreamConfig::default())
+}
+
+/// Commits `cols` into Round-0 RS LDE + binary `BLAKE2b-512` `CutTree` with an explicit
+/// [`PanelStreamConfig`]. Produces **100% bit-identical** `root0` and proofs regardless
+/// of whether resident or panel-streamed mode is selected.
+pub fn commit_base_oracle_paneled(
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    use_cut_tree: bool,
+    cfg: PanelStreamConfig,
+) -> CommittedBaseOracle {
     params.validate().expect("valid WhirParams");
     assert_eq!(cols.len(), params.num_cols);
     let k = params.folding_factor;
+    let domain_len = 1usize << params.log_domain_at_round(0);
+    let lde_bytes = params
+        .num_cols
+        .saturating_mul(domain_len)
+        .saturating_mul(VAL_BYTES);
+    let can_stream = params.log_n >= k;
+
+    if can_stream && lde_bytes > cfg.resident_threshold_bytes {
+        let tree0 = build_paneled_base_merkle_tree(
+            cols,
+            params.log_n,
+            params.initial_log_inv_rate,
+            k,
+            use_cut_tree,
+            None,
+            cfg,
+        );
+        let root0 = tree0.root();
+        return CommittedBaseOracle {
+            lde0: None,
+            tree0,
+            root0,
+            panel_cols: cfg.panel_cols,
+        };
+    }
+
     let lde0 = encode_base_columns(cols, params.log_n, params.initial_log_inv_rate);
     let log_leaves0 = params.log_leaves_at_round(0);
     let num_leaves0 = 1usize << log_leaves0;
@@ -480,7 +962,12 @@ pub fn commit_base_oracle(
         })
     };
     let root0 = tree0.root();
-    CommittedBaseOracle { lde0, tree0, root0 }
+    CommittedBaseOracle {
+        lde0: Some(lde0),
+        tree0,
+        root0,
+        panel_cols: cfg.panel_cols,
+    }
 }
 
 /// Generates a transparent `v7-whir-128` proof (`[0xF9, 0x04, 0x00, 0x06]`) matching
@@ -567,7 +1054,8 @@ pub fn prove_whir_precommitted(
         cr_pow *= comb_rand;
     }
 
-    let mut cur_base_lde: Option<RowMajorMatrix<Val>> = Some(oracle.lde0);
+    let mut cur_base_lde: Option<RowMajorMatrix<Val>> = oracle.lde0;
+    let panel_cols0 = oracle.panel_cols;
     let mut cur_ext_lde: Option<RowMajorMatrix<Val>> = None;
     let mut cur_tree = oracle.tree0;
 
@@ -615,11 +1103,28 @@ pub fn prove_whir_precommitted(
         }
         let queries = ch.sample_indices(log_leaves, params.queries[r]);
 
+        let mut r0_recomputed: Option<BTreeMap<usize, Vec<u8>>> = None;
         let (opening_bytes, sib_count) = if r == 0 {
-            let lde = cur_base_lde.as_ref().unwrap();
-            cur_tree.open_pruned(&queries, |idx, buf| {
-                write_base_leaf_payload(lde, idx, k, buf);
-            })
+            if let Some(lde) = cur_base_lde.as_ref() {
+                cur_tree.open_pruned(&queries, |idx, buf| {
+                    write_base_leaf_payload(lde, idx, k, buf);
+                })
+            } else {
+                let touched = cur_tree.touched_leaves(&queries);
+                let map = recompute_base_leaves_from_coeffs(
+                    cols,
+                    params.log_n,
+                    params.initial_log_inv_rate,
+                    k,
+                    &touched,
+                    panel_cols0,
+                );
+                let res = cur_tree.open_pruned(&queries, |idx, buf| {
+                    buf.extend_from_slice(&map[&idx]);
+                });
+                r0_recomputed = Some(map);
+                res
+            }
         } else {
             let lde = cur_ext_lde.as_ref().unwrap();
             cur_tree.open_pruned(&queries, |idx, buf| {
@@ -644,10 +1149,14 @@ pub fn prove_whir_precommitted(
         for &q in &queries {
             let x_base = coset_base_point(q, log_leaves, log_domain);
             let lane_vals = if r == 0 {
-                let lde = cur_base_lde.as_ref().unwrap();
-                let mut buf = Vec::new();
-                write_base_leaf_payload(lde, q, k, &mut buf);
-                decode_and_combine_base_leaf(&buf, params.num_cols, k, gamma).unwrap()
+                if let Some(lde) = cur_base_lde.as_ref() {
+                    let mut buf = Vec::new();
+                    write_base_leaf_payload(lde, q, k, &mut buf);
+                    decode_and_combine_base_leaf(&buf, params.num_cols, k, gamma).unwrap()
+                } else {
+                    let buf = &r0_recomputed.as_ref().unwrap()[&q];
+                    decode_and_combine_base_leaf(buf, params.num_cols, k, gamma).unwrap()
+                }
             } else {
                 let lde = cur_ext_lde.as_ref().unwrap();
                 let mut buf = Vec::new();

@@ -805,4 +805,470 @@ theorem err_seven_eighths_plus_xof5 :
     rw [← add_div, ← add_div]; exact div_le_div_of_nonneg_right (by norm_num) hT
   exact (add_le_add le_rfl (add_le_add le_rfl h1)).trans h2
 
+/-! ## 5. Generalized `R`-Round QROM Context (`R ∈ {4, 5, 6}`) & `(7 / 8) / 2 ^ 259` Bounds -/
+
+/-- Generalized QROM soundness context supporting ANY `numRounds ∈ {4, 5, 6}` (in fact any
+`2 ≤ numRounds ≤ 6` with `C = 20, k = 3, ood = 2, fln ≤ 9`) certified at `(7 / 8) / 2 ^ 259`. -/
+structure WhirQromGenCtx where
+  p : WhirParams
+  rcs : List WhirMCA.WhirRoundCert
+  evalPointArr : Array GoldilocksExt5
+  targetsArr : Array GoldilocksExt5
+
+namespace WhirQromGenCtx
+
+def pAct (ctx : WhirQromGenCtx) : WhirParams :=
+  match ctx.p.mode with
+  | .transparent => ctx.p
+  | .zk => ctx.p.zkExtParams
+
+def numRounds (ctx : WhirQromGenCtx) : ℕ := ctx.p.numRounds
+
+def fln (ctx : WhirQromGenCtx) : ℕ := ctx.pAct.logFinalPolyLen
+
+def rcAt (ctx : WhirQromGenCtx) (k : ℕ) : WhirMCA.WhirRoundCert :=
+  ctx.rcs.getD k ⟨⟨1, 1, 1, 1⟩, 1, 1⟩
+
+/-- Number of hypercube variables entering Round `k` (`fln + 3 * (numRounds - k)`). -/
+def mAt (ctx : WhirQromGenCtx) (k : ℕ) : ℕ :=
+  ctx.fln + 3 * (ctx.numRounds - k)
+
+def m0 (ctx : WhirQromGenCtx) : ℕ := ctx.mAt 0
+def m1 (ctx : WhirQromGenCtx) : ℕ := ctx.mAt 1
+
+def logDomAt (ctx : WhirQromGenCtx) (k : ℕ) : ℕ := ctx.pAct.roundDomain k
+def logLeavesAt (ctx : WhirQromGenCtx) (k : ℕ) : ℕ := ctx.pAct.roundLeaves k
+def logDom0 (ctx : WhirQromGenCtx) : ℕ := ctx.pAct.roundDomain 0
+def logLeaves0 (ctx : WhirQromGenCtx) : ℕ := ctx.pAct.roundLeaves 0
+
+def evalPt (ctx : WhirQromGenCtx) : Fin ctx.m0 → Fp5Model :=
+  match ctx.p.mode with
+  | .transparent => arrayToFinExt5 ctx.m0 ctx.evalPointArr
+  | .zk => fun i =>
+      if i.val < ctx.p.logNumRows then GoldilocksExt5.toModel ctx.evalPointArr[i.val]! else 0
+
+def targets (ctx : WhirQromGenCtx) : Fin 20 → Fp5Model :=
+  arrayToFinExt5 20 ctx.targetsArr
+
+/-- Parameter and certificate consistency requirements for any `R ∈ {2..6}` WHIR ladder
+certified at `(7 / 8) / 2 ^ 259` per-round RBR error. -/
+structure OK (ctx : WhirQromGenCtx) : Prop where
+  numCols20 : ctx.p.numCols = 20
+  foldK3 : ctx.p.foldingFactor = 3
+  ood2 : ctx.p.oodSamples = 2
+  numRoundsGe2 : 2 ≤ ctx.numRounds
+  numRoundsLe6 : ctx.numRounds ≤ 6
+  rcsLen : ctx.rcs.length = ctx.numRounds
+  shapeOk : ctx.p.shapeValid = true
+  flnPos : 1 ≤ ctx.fln
+  flnLe9 : ctx.fln ≤ 9
+  m0EqAct : ctx.m0 = ctx.pAct.logNumRows
+  qEq : ∀ k < ctx.numRounds, ctx.pAct.queries[k]? = some (ctx.rcAt k).numQueries
+  qPos : ∀ k < ctx.numRounds, 0 < (ctx.rcAt k).numQueries
+  qBound : ∀ k < ctx.numRounds, (ctx.rcAt k).numQueries + 60 ≤ 192
+  qpowPos : ∀ k < ctx.numRounds, 0 < (ctx.rcAt k).qpow
+  qpowLt : ∀ k < ctx.numRounds, (ctx.rcAt k).qpow < 64
+  qpowEq : ∀ k < ctx.numRounds, ctx.pAct.queryPowBits = (ctx.rcAt k).qpow
+  domEq : ∀ k < ctx.numRounds, ctx.logDomAt k = ctx.logLeavesAt k + 3
+  domLe32 : ∀ k < ctx.numRounds, ctx.logDomAt k ≤ 32
+  nEq : ∀ k < ctx.numRounds, (ctx.rcAt k).cert.n = 2 ^ ctx.logDomAt k
+  dEq : ∀ k < ctx.numRounds, (ctx.rcAt k).cert.d = 2 ^ ctx.mAt k
+  κGe3 : ∀ k < ctx.numRounds, 3 ≤ (ctx.rcAt k).cert.κ
+  qTotalBound :
+    (Finset.range ctx.numRounds).sum (fun k =>
+      (ctx.rcAt k).numQueries * (2 * ctx.pAct.roundLeaves k + 2)) ≤ 31000
+  step0Ok259 : (ctx.rcAt 0).step0OK259
+  rcQromOk : ∀ k < ctx.numRounds, (ctx.rcAt k).QromOK
+  sub1Ok259 : ∀ k < ctx.numRounds, (ctx.rcAt k).subFoldOK259 1
+  sub2Ok259 : ∀ k < ctx.numRounds, (ctx.rcAt k).subFoldOK259 2
+  sub3Ok259 : ∀ k < ctx.numRounds, (ctx.rcAt k).subFoldOK259 3
+  oodShiftOk259 : ∀ k < ctx.numRounds, (ctx.rcAt k).oodShiftOK259
+
+theorem OK.m0_eq_trans {ctx : WhirQromGenCtx} (h : ctx.OK) (ht : ctx.p.mode = .transparent) :
+    ctx.m0 = ctx.p.logNumRows := by
+  have hm := h.m0EqAct; unfold pAct at hm; rw [ht] at hm; exact hm
+
+theorem OK.m0_eq_zk {ctx : WhirQromGenCtx} (h : ctx.OK) (hz : ctx.p.mode = .zk) :
+    ctx.m0 = ctx.p.logNumRows + 1 := by
+  have hm := h.m0EqAct; unfold pAct at hm; rw [hz] at hm; exact hm
+
+theorem OK.mAt_step {ctx : WhirQromGenCtx} {k : ℕ} (hk : k < ctx.numRounds) :
+    ctx.mAt k = ctx.mAt (k + 1) + 3 := by
+  unfold mAt; omega
+
+theorem OK.mAt_end (ctx : WhirQromGenCtx) : ctx.mAt ctx.numRounds = ctx.fln := by
+  unfold mAt; simp
+
+theorem OK.domAt_card {ctx : WhirQromGenCtx} (h : ctx.OK) {k : ℕ} (hk : k < ctx.numRounds) :
+    (cosetDom0 (ctx.logDomAt k) (ctx.logLeavesAt k)).card = (ctx.rcAt k).cert.n := by
+  rw [cosetDom0_card (h.domEq k hk) (h.domLe32 k hk), h.nEq k hk]
+
+theorem OK.dDiv8 {ctx : WhirQromGenCtx} (h : ctx.OK) {k : ℕ} (hk : k + 1 < ctx.numRounds) :
+    (ctx.rcAt k).cert.d = 8 * (ctx.rcAt (k + 1)).cert.d := by
+  rw [h.dEq k (by omega), h.dEq (k + 1) hk, OK.mAt_step (by omega), pow_add]; ring
+
+theorem OK.dFinDiv8 {ctx : WhirQromGenCtx} (h : ctx.OK) :
+    (ctx.rcAt (ctx.numRounds - 1)).cert.d = 8 * 2 ^ ctx.fln := by
+  have hlt : ctx.numRounds - 1 < ctx.numRounds := by have := h.numRoundsGe2; omega
+  rw [h.dEq (ctx.numRounds - 1) hlt]
+  have hm : ctx.mAt (ctx.numRounds - 1) = ctx.fln + 3 := by
+    unfold mAt; have := h.numRoundsGe2; omega
+  rw [hm, pow_add]; ring
+
+theorem OK.pAct_numRounds {ctx : WhirQromGenCtx} : ctx.pAct.numRounds = ctx.numRounds := by
+  unfold pAct numRounds; cases ctx.p.mode <;> rfl
+
+end WhirQromGenCtx
+
+/-- `QromOK` variant of `fractionLE_colMcaBad_or_claim` (does not require unused `sh = 0` `lineMcaNum`). -/
+theorem fractionLE_colMcaBad_or_claim_259 {m0 : ℕ} (rc : WhirMCA.WhirRoundCert)
+    (hrc : rc.QromOK) (m : ℕ) (D : Finset Fp5Model) (hD : D.card = rc.cert.n)
+    (u : Fin m → Fp5Model → Fp5Model) (evalPt : Fin m0 → Fp5Model) (targs : Fin m → Fp5Model) :
+    FractionLE (fun β : Fp5Model =>
+        colMcaBad D rc.cert.d rc.cert.thrLo m u β ∨
+        colClaimBad D rc.cert.d rc.cert.thrLo m u evalPt targs β)
+      (((rc.colMcaNum m + (m - 1) * johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo : ℕ) : ℝ) /
+        (Fintype.card Fp5Model : ℝ)) := by
+  have hJ : D.card * (rc.cert.d - 1) < rc.cert.thrLo ^ 2 := by rw [hD]; exact hrc.2.1
+  obtain ⟨bad, hbad_card, hbad⟩ := whir_curve_mca_fp5 D rc.cert.d rc.cert.thrLo m hJ u
+  rw [hD] at hbad_card
+  have hMca : FractionLE (colMcaBad D rc.cert.d rc.cert.thrLo m u)
+      ((rc.colMcaNum m : ℝ) / (Fintype.card Fp5Model : ℝ)) := by
+    refine ⟨bad, ?_, ?_⟩
+    · have hpos : (0 : ℝ) < Fintype.card Fp5Model := Nat.cast_pos.mpr Fintype.card_pos
+      rw [div_mul_cancel₀ _ hpos.ne']; exact_mod_cast hbad_card
+    · rintro β ⟨p, hp, B, hBD, hBA, hagree, hno⟩
+      by_contra hnot; exact hno (hbad β hnot p hp B hBD hBA hagree)
+  let L := tupleJohnsonList D rc.cert.d rc.cert.thrLo m u
+  have hLcard : L.card ≤ johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo := by
+    rw [← hD]; exact tupleJohnsonList_card_le hJ u
+  let Q : (Fin m → Fp5Model[X]) → Fp5Model[X] := fun v =>
+    polyOfCoeffs (fun k : Fin m => Multilinear.mleEval (polyTable m0 (v k)) evalPt - targs k)
+  have hCl : FractionLE (colClaimBad D rc.cert.d rc.cert.thrLo m u evalPt targs)
+      ((((m - 1) * johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo : ℕ) : ℝ) /
+        (Fintype.card Fp5Model : ℝ)) := by
+    have hu := fractionLE_poly_roots_union L Q (m - 1) (fun v _ => natDegree_polyOfCoeffs_le _)
+    refine (hu.mono_left ?_).mono_right ?_
+    · rintro β ⟨v, hvL, ⟨k, hk⟩, hsum⟩
+      refine ⟨v, hvL, polyOfCoeffs_ne_zero_of_exists ⟨k, sub_ne_zero.mpr hk⟩, ?_⟩
+      rw [polyOfCoeffs_eval]
+      have : ∑ j : Fin m, (Multilinear.mleEval (polyTable m0 (v j)) evalPt - targs j) * β ^ j.val =
+          (∑ j : Fin m, β ^ j.val * Multilinear.mleEval (polyTable m0 (v j)) evalPt) -
+            ∑ j : Fin m, β ^ j.val * targs j := by
+        rw [← Finset.sum_sub_distrib]
+        refine Finset.sum_congr rfl fun j _ => by ring
+      rw [this, hsum, sub_self]
+    · gcongr
+  refine (hMca.or hCl).mono_right ?_
+  rw [← add_div, Nat.cast_add]
+
+set_option maxRecDepth 4000 in
+/-- Terminal sumcheck singleton-polynomial `scStepBad` bound `≤ (7 / 8) / 2 ^ 259`. -/
+theorem fractionLE_termScStepBad_259 {m : ℕ} (P : Fp5Model[X])
+    (polyOf : Fp5Model[X] → (Fin (m + 1) → Bool) → Fp5Model)
+    (w : (Fin (m + 1) → Bool) → Fp5Model) (claim c0 c2 : Fp5Model) :
+    FractionLE (scStepBad {P} polyOf w claim c0 c2) ((7 / 8 : ℝ) / (2 : ℝ) ^ 259) := by
+  refine (fractionLE_termScStepBad P polyOf w claim c0 c2).mono_right ?_
+  have h261 : (2 : ℝ) ^ 261 = 4 * (2 : ℝ) ^ 259 := by
+    rw [show (261 : ℕ) = 2 + 259 by decide, pow_add]; norm_num
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 259 := pow_pos (by norm_num) 259
+  rw [h261]
+  generalize (2 : ℝ) ^ 259 = T at hT ⊢
+  rw [div_le_div_iff₀ (by positivity) hT]
+  linarith
+
+/-- Combined sub-fold line-MCA + sumcheck-step bound `≤ (7 / 8) / 2 ^ 259` (`rc.subFoldOK259 s`). -/
+theorem fractionLE_subFold_and_sc_259 {m : ℕ} (rc : WhirMCA.WhirRoundCert) (s : ℕ)
+    (hsub : rc.subFoldOK259 s) (D' : Finset Fp5Model) (hD' : D'.card = rc.cert.n / 2 ^ s)
+    (u₀ u₁ : Fp5Model → Fp5Model)
+    (L₀ : Finset Fp5Model[X]) (hL₀ : L₀.card ≤ johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo)
+    (polyOf : Fp5Model[X] → (Fin (m + 1) → Bool) → Fp5Model)
+    (w : (Fin (m + 1) → Bool) → Fp5Model) (claim c0 c2 : Fp5Model) :
+    FractionLE (fun α : Fp5Model =>
+        lineFoldMcaBad D' (rc.cert.d / 2 ^ s) ((rc.cert.thrLo + 2 ^ s - 1) / 2 ^ s) u₀ u₁ α ∨
+        scStepBad L₀ polyOf w claim c0 c2 α)
+      ((7 / 8 : ℝ) / (2 : ℝ) ^ 259) := by
+  have hJ : D'.card * (rc.cert.d / 2 ^ s - 1) < ((rc.cert.thrLo + 2 ^ s - 1) / 2 ^ s) ^ 2 := by
+    rw [hD']; exact hsub.1
+  obtain ⟨bad, hbad_card, hbad⟩ :=
+    whir_line_fold_mca_fp5 D' (rc.cert.d / 2 ^ s) ((rc.cert.thrLo + 2 ^ s - 1) / 2 ^ s) hJ u₀ u₁
+  rw [hD'] at hbad_card
+  have hbad_le : bad.card ≤ rc.subLineMcaNum s := by
+    unfold WhirRoundCert.subLineMcaNum
+    calc bad.card
+        ≤ CurveListCAProof.curveListThreshold (rc.cert.n / 2 ^ s) (rc.cert.d / 2 ^ s)
+              ((rc.cert.thrLo + 2 ^ s - 1) / 2 ^ s) 2 +
+            johnsonListBound (rc.cert.n / 2 ^ s) (rc.cert.d / 2 ^ s)
+              ((rc.cert.thrLo + 2 ^ s - 1) / 2 ^ s) *
+              (rc.cert.n / 2 ^ s - (rc.cert.thrLo + 2 ^ s - 1) / 2 ^ s) := hbad_card
+      _ ≤ _ := Nat.add_le_add_left (Nat.mul_le_mul_right _ (by omega)) _
+  have hLine : FractionLE
+      (lineFoldMcaBad D' (rc.cert.d / 2 ^ s) ((rc.cert.thrLo + 2 ^ s - 1) / 2 ^ s) u₀ u₁)
+      ((rc.subLineMcaNum s : ℝ) / (Fintype.card Fp5Model : ℝ)) := by
+    refine ⟨bad, ?_, ?_⟩
+    · have hpos : (0 : ℝ) < Fintype.card Fp5Model := Nat.cast_pos.mpr Fintype.card_pos
+      rw [div_mul_cancel₀ _ hpos.ne']; exact_mod_cast hbad_le
+    · rintro α ⟨Q, hQ, B', hB'D, hB'A, hAg, hNo⟩
+      by_contra hnot; exact hNo (hbad α hnot Q hQ B' hB'D hB'A hAg)
+  have hSc := fractionLE_scStepBad L₀ hL₀ polyOf w claim c0 c2
+  refine (hLine.or hSc).mono_right ?_
+  rw [← add_div, ← Nat.cast_add]
+  exact rc.subFold_err_le_259 hsub
+
+/-- `shiftBatchBad` bound `≤ (1 / 32) / 2 ^ 259` (`rcNext.oodShiftOK259`). -/
+theorem fractionLE_shiftBatchBad_259 {m1 q0 : ℕ} (hq200 : q0 + 3 ≤ 200)
+    (rc1 : WhirMCA.WhirRoundCert) (hrc1 : rc1.oodShiftOK259)
+    (L₁ : Finset Fp5Model[X]) (hL₁ : L₁.card ≤ johnsonListBound rc1.cert.n rc1.cert.d rc1.cert.thrLo)
+    (wt3 : (Fin m1 → Bool) → Fp5Model)
+    (claim1 ood1Pt0 ood1Val0 ood1Pt1 ood1Val1 : Fp5Model)
+    (qPts qVals : Fin q0 → Fp5Model) :
+    FractionLE (shiftBatchBad L₁ wt3 claim1 ood1Pt0 ood1Val0 ood1Pt1 ood1Val1 qPts qVals)
+      ((1 / 32 : ℝ) / (2 : ℝ) ^ 259) := by
+  let coeffs (P₁ : Fp5Model[X]) : Fin (q0 + 3) → Fp5Model := fun i =>
+    if h0 : i.val = 0 then claim1 - whirClaimSum wt3 (polyTable m1 P₁)
+    else if h1 : i.val = 1 then ood1Val0 - P₁.eval ood1Pt0
+    else if h2 : i.val = 2 then ood1Val1 - P₁.eval ood1Pt1
+    else qVals ⟨i.val - 3, by omega⟩ - P₁.eval (qPts ⟨i.val - 3, by omega⟩)
+  let Q (P₁ : Fp5Model[X]) : Fp5Model[X] := polyOfCoeffs (coeffs P₁)
+  have hu := fractionLE_poly_roots_union L₁ Q 200 fun P₁ _ =>
+    (natDegree_polyOfCoeffs_le _).trans (by omega)
+  refine (hu.mono_left ?_).mono_right ?_
+  · rintro sr ⟨P₁, hP₁L, hne, hsum⟩
+    refine ⟨P₁, hP₁L, ?_, ?_⟩
+    · apply polyOfCoeffs_ne_zero_of_exists
+      rcases hne with h0 | h1 | h2 | ⟨j, hj⟩
+      · exact ⟨⟨0, by omega⟩, by simp [coeffs, sub_ne_zero.mpr h0]⟩
+      · exact ⟨⟨1, by omega⟩, by simp [coeffs, sub_ne_zero.mpr h1]⟩
+      · exact ⟨⟨2, by omega⟩, by simp [coeffs, sub_ne_zero.mpr h2]⟩
+      · refine ⟨⟨3 + j.val, by omega⟩, ?_⟩
+        have h3 : ¬ (3 + j.val = 0) := by omega
+        have h4 : ¬ (3 + j.val = 1) := by omega
+        have h5 : ¬ (3 + j.val = 2) := by omega
+        simp only [coeffs, h3, h4, h5, ↓reduceDIte, Nat.add_sub_cancel_left]
+        exact sub_ne_zero.mpr hj
+    · rw [polyOfCoeffs_eval]
+      have hsplit : ∑ i : Fin (q0 + 3), coeffs P₁ i * sr ^ i.val =
+          (claim1 - whirClaimSum wt3 (polyTable m1 P₁)) +
+          sr * (ood1Val0 - P₁.eval ood1Pt0) +
+          sr ^ 2 * (ood1Val1 - P₁.eval ood1Pt1) +
+          ∑ j : Fin q0, sr ^ (3 + j.val) * (qVals j - P₁.eval (qPts j)) := by
+        have hsucc3 : ∀ (f : Fin (q0 + 3) → Fp5Model),
+            ∑ i : Fin (q0 + 3), f i =
+              f ⟨0, by omega⟩ + f ⟨1, by omega⟩ + f ⟨2, by omega⟩ +
+              ∑ j : Fin q0, f ⟨3 + j.val, by omega⟩ := fun f => by
+          let e : Fin (3 + q0) ≃ Fin (q0 + 3) := finCongr (by omega)
+          rw [← Equiv.sum_comp e, Fin.sum_univ_add, Fin.sum_univ_three]
+          have h0 : f (e (Fin.castAdd q0 0)) = f ⟨0, by omega⟩ := congrArg f (Fin.ext rfl)
+          have h1 : f (e (Fin.castAdd q0 1)) = f ⟨1, by omega⟩ := congrArg f (Fin.ext rfl)
+          have h2 : f (e (Fin.castAdd q0 2)) = f ⟨2, by omega⟩ := congrArg f (Fin.ext rfl)
+          have hrest : ∑ i : Fin q0, f (e (Fin.natAdd 3 i)) =
+              ∑ j : Fin q0, f ⟨3 + j.val, by omega⟩ :=
+            Finset.sum_congr rfl fun j _ => congrArg f (Fin.ext rfl)
+          rw [h0, h1, h2, hrest]
+        rw [hsucc3]
+        simp only [coeffs, ↓reduceDIte, pow_zero, mul_one, pow_one,
+          show ¬ (1 = 0) by omega, show ¬ (2 = 0) by omega, show ¬ (2 = 1) by omega]
+        congr 1
+        · ring
+        · refine Finset.sum_congr rfl fun j _ => ?_
+          have h3 : ¬ (3 + j.val = 0) := by omega
+          have h4 : ¬ (3 + j.val = 1) := by omega
+          have h5 : ¬ (3 + j.val = 2) := by omega
+          simp only [h3, h4, h5, ↓reduceDIte, Nat.add_sub_cancel_left, mul_comm]
+      rw [hsplit, hsum]
+  · calc (((200 * L₁.card : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ))
+        ≤ (((200 * johnsonListBound rc1.cert.n rc1.cert.d rc1.cert.thrLo : ℕ) : ℝ) /
+            (Fintype.card Fp5Model : ℝ)) := by gcongr
+      _ ≤ (1 / 32 : ℝ) / (2 : ℝ) ^ 259 := rc1.shift_err_le_1_32_259 hrc1
+
+theorem err_xof5_le_1_32_259 :
+    (5 : ℝ) / (2 : ℝ) ^ 384 ≤ (1 / 32 : ℝ) / (2 : ℝ) ^ 259 :=
+  div_two_pow_le_div (k := 125) (by omega)
+    (le_trans (by norm_num : (32 : ℝ) * 5 ≤ (2 : ℝ) ^ 8)
+      (pow_le_pow_right₀ (by norm_num) (by omega))) (by norm_num)
+
+theorem err_xof10_le_1_32_259 :
+    (10 : ℝ) / (2 : ℝ) ^ 384 ≤ (1 / 32 : ℝ) / (2 : ℝ) ^ 259 :=
+  div_two_pow_le_div (k := 125) (by omega)
+    (le_trans (by norm_num : (32 : ℝ) * 10 ≤ (2 : ℝ) ^ 9)
+      (pow_le_pow_right₀ (by norm_num) (by omega))) (by norm_num)
+
+theorem err_20_288_le_1_32_259 :
+    (20 : ℝ) / (2 : ℝ) ^ 288 ≤ (1 / 32 : ℝ) / (2 : ℝ) ^ 259 :=
+  div_two_pow_le_div (k := 29) (by omega)
+    (le_trans (by norm_num : (32 : ℝ) * 20 ≤ (2 : ℝ) ^ 10)
+      (pow_le_pow_right₀ (by norm_num) (by omega))) (by norm_num)
+
+theorem err_seven_eighths_plus_xof5_259 :
+    (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + 5 / (2 : ℝ) ^ 384 ≤ (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+  have h1 := err_xof5_le_1_32_259
+  have hT : (0 : ℝ) ≤ (2 : ℝ) ^ 259 := pow_nonneg (by norm_num) 259
+  have h2 : (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + (1 / 32 : ℝ) / (2 : ℝ) ^ 259 ≤
+      (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+    rw [← add_div]; exact div_le_div_of_nonneg_right (by norm_num) hT
+  exact (add_le_add le_rfl h1).trans h2
+
+theorem err_seven_eighths_plus_xof10_288_259 :
+    (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + 10 / (2 : ℝ) ^ 384 + 20 / (2 : ℝ) ^ 288 ≤
+      (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+  have h1 := err_xof10_le_1_32_259
+  have h2 := err_20_288_le_1_32_259
+  have hT : (0 : ℝ) ≤ (2 : ℝ) ^ 259 := pow_nonneg (by norm_num) 259
+  have h3 : (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + (1 / 32 : ℝ) / (2 : ℝ) ^ 259 +
+      (1 / 32 : ℝ) / (2 : ℝ) ^ 259 ≤ (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+    rw [← add_div, ← add_div]; exact div_le_div_of_nonneg_right (by norm_num) hT
+  exact (add_le_add (add_le_add le_rfl h1) h2).trans h3
+
+theorem err_seven_eighths_plus_shift_xof5_259 :
+    (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + ((1 / 32 : ℝ) / (2 : ℝ) ^ 259 + 5 / (2 : ℝ) ^ 384) ≤
+      (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+  have h1 := err_xof5_le_1_32_259
+  have hT : (0 : ℝ) ≤ (2 : ℝ) ^ 259 := pow_nonneg (by norm_num) 259
+  have h2 : (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + ((1 / 32 : ℝ) / (2 : ℝ) ^ 259 +
+      (1 / 32 : ℝ) / (2 : ℝ) ^ 259) ≤ (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+    rw [← add_div, ← add_div]; exact div_le_div_of_nonneg_right (by norm_num) hT
+  exact (add_le_add le_rfl (add_le_add le_rfl h1)).trans h2
+
+/-- 3-step backwards coset-fold reconstruction consuming `subFoldOK259` (only needs `d' ≤ A'`). -/
+theorem whir_three_fold_reconstruct_259 {rc0 : WhirMCA.WhirRoundCert}
+    {logDom logLeaves : ℕ} (hdom : logDom = logLeaves + 3) (h32 : logDom ≤ 32)
+    (hκ3 : 3 ≤ rc0.cert.κ)
+    (hs1 : rc0.subFoldOK259 1) (hs2 : rc0.subFoldOK259 2) (hs3 : rc0.subFoldOK259 3)
+    (w₀ : Fp5Model → Fp5Model) (α0 α1 α2 : Fp5Model)
+    {P₁ : Fp5Model[X]} (hP₁ : P₁.degree < (rc0.cert.d / 8 : ℕ))
+    {B_leaf : Finset (Fin (2 ^ logLeaves))} (hBcard : rc0.cert.thrLo ≤ 8 * B_leaf.card)
+    (hagree3 : ∀ idx ∈ B_leaf,
+      foldWordStep α2 (foldWordStep α1 (foldWordStep α0 w₀ (cosetRep1 logDom logLeaves))
+        (cosetRep2 logDom logLeaves)) (cosetRep3 logDom logLeaves)
+        (cosetDom3Pt logDom logLeaves idx) = P₁.eval (cosetDom3Pt logDom logLeaves idx)) :
+    let w₁ := foldWordStep α0 w₀ (cosetRep1 logDom logLeaves)
+    let w₂ := foldWordStep α1 w₁ (cosetRep2 logDom logLeaves)
+    lineFoldMcaBad (cosetDom1 logDom logLeaves) (rc0.cert.d / 2) ((rc0.cert.thrLo + 1) / 2)
+      (evenWord w₀ (cosetRep1 logDom logLeaves)) (oddWord w₀ (cosetRep1 logDom logLeaves)) α0 ∨
+    lineFoldMcaBad (cosetDom2 logDom logLeaves) (rc0.cert.d / 4) ((rc0.cert.thrLo + 3) / 4)
+      (evenWord w₁ (cosetRep2 logDom logLeaves)) (oddWord w₁ (cosetRep2 logDom logLeaves)) α1 ∨
+    lineFoldMcaBad (cosetDom3 logDom logLeaves) (rc0.cert.d / 8) ((rc0.cert.thrLo + 7) / 8)
+      (evenWord w₂ (cosetRep3 logDom logLeaves)) (oddWord w₂ (cosetRep3 logDom logLeaves)) α2 ∨
+    ∃ (P₀ : Fp5Model[X]) (B₀ : Finset Fp5Model),
+      P₀.degree < rc0.cert.d ∧ B₀ ⊆ cosetDom0 logDom logLeaves ∧ rc0.cert.thrLo ≤ B₀.card ∧
+      (∀ x ∈ B₀, w₀ x = P₀.eval x) ∧
+      foldPoly α2 (foldPoly α1 (foldPoly α0 P₀)) = P₁ := by
+  intro w₁ w₂
+  have hd_div8 : 8 ∣ rc0.cert.d := by
+    unfold WhirCert.d
+    obtain ⟨m, hm⟩ := Nat.exists_eq_add_of_le hκ3
+    rw [hm, pow_add]; exact ⟨2 ^ m, by ring⟩
+  have hd4 : 2 * (rc0.cert.d / 8) = rc0.cert.d / 4 := by obtain ⟨t, ht⟩ := hd_div8; omega
+  have hd2 : 2 * (rc0.cert.d / 4) = rc0.cert.d / 2 := by obtain ⟨t, ht⟩ := hd_div8; omega
+  have hd1 : 2 * (rc0.cert.d / 2) = rc0.cert.d := by obtain ⟨t, ht⟩ := hd_div8; omega
+  let B3 : Finset Fp5Model := B_leaf.image (cosetDom3Pt logDom logLeaves)
+  have hB3_sub : B3 ⊆ cosetDom3 logDom logLeaves := by
+    intro y hy; rcases Finset.mem_image.mp hy with ⟨i, _, rfl⟩
+    exact Finset.mem_image.mpr ⟨i, Finset.mem_univ _, rfl⟩
+  have hB3_card : B3.card = B_leaf.card := Finset.card_image_of_injective _ (cosetDom3Pt_inj hdom h32)
+  have hB3_ge : (rc0.cert.thrLo + 7) / 8 ≤ B3.card := by rw [hB3_card]; omega
+  have hsq3 : ∀ y ∈ cosetDom3 logDom logLeaves, (cosetRep3 logDom logLeaves y) ^ 2 = y := by
+    intro y hy; rcases Finset.mem_image.mp hy with ⟨idx, _, rfl⟩
+    rw [cosetRep3_apply hdom h32 idx]; rfl
+  have hnz3 : ∀ y ∈ cosetDom3 logDom logLeaves, cosetRep3 logDom logLeaves y ≠ 0 := by
+    intro y hy; rcases Finset.mem_image.mp hy with ⟨idx, _, rfl⟩
+    rw [cosetRep3_apply hdom h32 idx]; exact cosetDom2Pt_ne_zero hdom h32 idx 0
+  have hA3 : rc0.cert.d / 8 ≤ (rc0.cert.thrLo + 7) / 8 := by
+    have h := hs3.2.1; change rc0.cert.d / 8 ≤ (rc0.cert.thrLo + 8 - 1) / 8 at h
+    have heq : rc0.cert.thrLo + 8 - 1 = rc0.cert.thrLo + 7 := by omega
+    rwa [heq] at h
+  rcases whir_line_fold_reconstruct hA3 hsq3 hnz3 w₂ α2 hP₁ hB3_sub hB3_ge
+      (fun y hy => by rcases Finset.mem_image.mp hy with ⟨i, hi, rfl⟩; exact hagree3 i hi) with
+    hbad3 | ⟨P_mid2, hPm2Deg, hPm2Ag, hPm2Fold⟩
+  · exact Or.inr (Or.inr (Or.inl ⟨P₁, hP₁, B3, hB3_sub, hB3_ge,
+      fun y hy => by rcases Finset.mem_image.mp hy with ⟨i, hi, rfl⟩; exact hagree3 i hi, hbad3⟩))
+  · rw [hd4] at hPm2Deg
+    let B2 : Finset Fp5Model := (B_leaf ×ˢ (Finset.univ : Finset (Fin 2))).image
+      fun p => cosetDom2Pt logDom logLeaves p.1 p.2
+    have hB2_sub : B2 ⊆ cosetDom2 logDom logLeaves := by
+      intro y hy; rcases Finset.mem_image.mp hy with ⟨p, _, rfl⟩
+      exact Finset.mem_image.mpr ⟨p, Finset.mem_univ _, rfl⟩
+    have hB2_card : B2.card = 2 * B_leaf.card := by
+      rw [Finset.card_image_of_injective _ (cosetDom2Pt_inj hdom h32), Finset.card_product,
+        Finset.card_univ, Fintype.card_fin, mul_comm]
+    have hB2_ge : (rc0.cert.thrLo + 3) / 4 ≤ B2.card := by rw [hB2_card]; omega
+    have hB2_ag : ∀ y ∈ B2, w₂ y = P_mid2.eval y := by
+      intro y hy; rcases Finset.mem_image.mp hy with ⟨⟨idx, k⟩, hp, rfl⟩
+      have hi : idx ∈ B_leaf := (Finset.mem_product.mp hp).1
+      obtain ⟨h0, h1⟩ := hPm2Ag _ (Finset.mem_image.mpr ⟨idx, hi, rfl⟩)
+      rw [cosetRep3_apply hdom h32 idx] at h0 h1
+      by_cases hk0 : k.val = 0
+      · have hk : k = 0 := Fin.ext hk0; rw [hk]; exact h0
+      · have hk : k = 1 := Fin.ext (by omega); rw [hk, cosetDom2Pt_one_eq_neg]; exact h1
+    have hsq2 : ∀ y ∈ cosetDom2 logDom logLeaves, (cosetRep2 logDom logLeaves y) ^ 2 = y := by
+      intro y hy; rcases Finset.mem_image.mp hy with ⟨⟨idx, k⟩, _, rfl⟩
+      rw [cosetRep2_apply hdom h32 idx k]; rfl
+    have hnz2 : ∀ y ∈ cosetDom2 logDom logLeaves, cosetRep2 logDom logLeaves y ≠ 0 := by
+      intro y hy; rcases Finset.mem_image.mp hy with ⟨⟨idx, k⟩, _, rfl⟩
+      rw [cosetRep2_apply hdom h32 idx k]; exact cosetDom1Pt_ne_zero hdom h32 idx _
+    have hA2 : rc0.cert.d / 4 ≤ (rc0.cert.thrLo + 3) / 4 := by
+      have h := hs2.2.1; change rc0.cert.d / 4 ≤ (rc0.cert.thrLo + 4 - 1) / 4 at h
+      have heq : rc0.cert.thrLo + 4 - 1 = rc0.cert.thrLo + 3 := by omega
+      rwa [heq] at h
+    rcases whir_line_fold_reconstruct hA2 hsq2 hnz2 w₁ α1 hPm2Deg hB2_sub hB2_ge hB2_ag with
+      hbad2 | ⟨P_mid1, hPm1Deg, hPm1Ag, hPm1Fold⟩
+    · exact Or.inr (Or.inl ⟨P_mid2, hPm2Deg, B2, hB2_sub, hB2_ge, hB2_ag, hbad2⟩)
+    · rw [hd2] at hPm1Deg
+      let B1 : Finset Fp5Model := (B_leaf ×ˢ (Finset.univ : Finset (Fin 4))).image
+        fun p => cosetDom1Pt logDom logLeaves p.1 p.2
+      have hB1_sub : B1 ⊆ cosetDom1 logDom logLeaves := by
+        intro y hy; rcases Finset.mem_image.mp hy with ⟨p, _, rfl⟩
+        exact Finset.mem_image.mpr ⟨p, Finset.mem_univ _, rfl⟩
+      have hB1_card : B1.card = 4 * B_leaf.card := by
+        rw [Finset.card_image_of_injective _ (cosetDom1Pt_inj hdom h32), Finset.card_product,
+          Finset.card_univ, Fintype.card_fin, mul_comm]
+      have hB1_ge : (rc0.cert.thrLo + 1) / 2 ≤ B1.card := by rw [hB1_card]; omega
+      have hB1_ag : ∀ y ∈ B1, w₁ y = P_mid1.eval y := by
+        intro y hy; rcases Finset.mem_image.mp hy with ⟨⟨idx, j⟩, hp, rfl⟩
+        have hi : idx ∈ B_leaf := (Finset.mem_product.mp hp).1
+        let k : Fin 2 := ⟨j.val / 2, by omega⟩
+        obtain ⟨h0, h1⟩ := hPm1Ag _
+          (Finset.mem_image.mpr ⟨(idx, k), Finset.mem_product.mpr ⟨hi, Finset.mem_univ _⟩, rfl⟩)
+        rw [cosetRep2_apply hdom h32 idx k] at h0 h1
+        by_cases hpar : j.val % 2 = 0
+        · have hj : j = ⟨2 * k.val, by omega⟩ := Fin.ext (by dsimp [k]; omega); rw [hj]; exact h0
+        · have hj : j = ⟨2 * k.val + 1, by omega⟩ := Fin.ext (by dsimp [k]; omega)
+          rw [hj, cosetDom1Pt_odd_eq_neg]; exact h1
+      have hsq1 : ∀ y ∈ cosetDom1 logDom logLeaves, (cosetRep1 logDom logLeaves y) ^ 2 = y := by
+        intro y hy; rcases Finset.mem_image.mp hy with ⟨⟨idx, j⟩, _, rfl⟩
+        rw [cosetRep1_apply hdom h32 idx j]; rfl
+      have hnz1 : ∀ y ∈ cosetDom1 logDom logLeaves, cosetRep1 logDom logLeaves y ≠ 0 := by
+        intro y hy; rcases Finset.mem_image.mp hy with ⟨⟨idx, j⟩, _, rfl⟩
+        rw [cosetRep1_apply hdom h32 idx j]; exact cosetDom0Pt_ne_zero hdom h32 idx _
+      have hA1 : rc0.cert.d / 2 ≤ (rc0.cert.thrLo + 1) / 2 := by
+        have h := hs1.2.1; change rc0.cert.d / 2 ≤ (rc0.cert.thrLo + 2 - 1) / 2 at h
+        have heq : rc0.cert.thrLo + 2 - 1 = rc0.cert.thrLo + 1 := by omega
+        rwa [heq] at h
+      rcases whir_line_fold_reconstruct hA1 hsq1 hnz1 w₀ α0 hPm1Deg hB1_sub hB1_ge hB1_ag with
+        hbad1 | ⟨P₀, hP₀Deg, hP₀Ag, hP₀Fold⟩
+      · exact Or.inl ⟨P_mid1, hPm1Deg, B1, hB1_sub, hB1_ge, hB1_ag, hbad1⟩
+      · rw [hd1] at hP₀Deg
+        let B₀ : Finset Fp5Model := (B_leaf ×ˢ (Finset.univ : Finset (Fin 8))).image
+          fun p => cosetDom0Pt logDom logLeaves p.1 p.2
+        have hB₀_sub : B₀ ⊆ cosetDom0 logDom logLeaves := by
+          intro x hx; rcases Finset.mem_image.mp hx with ⟨p, _, rfl⟩
+          exact Finset.mem_image.mpr ⟨p, Finset.mem_univ _, rfl⟩
+        have hB₀_card : B₀.card = 8 * B_leaf.card := by
+          rw [Finset.card_image_of_injective _ (cosetDom0Pt_inj hdom h32), Finset.card_product,
+            Finset.card_univ, Fintype.card_fin, mul_comm]
+        have hB₀_ag : ∀ x ∈ B₀, w₀ x = P₀.eval x := by
+          intro x hx; rcases Finset.mem_image.mp hx with ⟨⟨idx, u⟩, hp, rfl⟩
+          have hi : idx ∈ B_leaf := (Finset.mem_product.mp hp).1
+          let j : Fin 4 := ⟨u.val / 2, by omega⟩
+          obtain ⟨h0, h1⟩ := hP₀Ag _
+            (Finset.mem_image.mpr ⟨(idx, j), Finset.mem_product.mpr ⟨hi, Finset.mem_univ _⟩, rfl⟩)
+          rw [cosetRep1_apply hdom h32 idx j] at h0 h1
+          by_cases hpar : u.val % 2 = 0
+          · have hu : u = ⟨2 * j.val, by omega⟩ := Fin.ext (by dsimp [j]; omega); rw [hu]; exact h0
+          · have hu : u = ⟨2 * j.val + 1, by omega⟩ := Fin.ext (by dsimp [j]; omega)
+            rw [hu, cosetDom0Pt_odd_eq_neg]; exact h1
+        refine Or.inr (Or.inr (Or.inr ⟨P₀, B₀, hP₀Deg, hB₀_sub, by rw [hB₀_card]; exact hBcard,
+          hB₀_ag, ?_⟩))
+        rw [hP₀Fold, hPm1Fold, hPm2Fold]
+
 end Cryptix.CertiWHIR.Qrom

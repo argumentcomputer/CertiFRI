@@ -1197,13 +1197,13 @@ theorem coeff_polyOfArrayExt5 (coeffs : Array GoldilocksExt5) (k : ℕ) :
   rw [finsetSum_coeff]
   simp_rw [coeff_C_mul_X_pow]
   by_cases hk : k < coeffs.size
-  · rw [dif_pos hk, Finset.sum_eq_single ⟨k, hk⟩]
+  · rw [dite_eq_left hk, Finset.sum_eq_single ⟨k, hk⟩]
     · simp
     · intro i _ hi
       have hne : k ≠ i.val := fun h => hi (Fin.ext h.symm)
       simp [hne]
     · intro h; exact absurd (Finset.mem_univ _) h
-  · rw [dif_neg hk]
+  · rw [dite_eq_right hk]
     refine Finset.sum_eq_zero fun i _ => ?_
     have hne : k ≠ i.val := fun h => hk (h ▸ i.isLt)
     simp [hne]
@@ -1240,7 +1240,7 @@ theorem list_forIn_yield_eq_foldlM {m : Type → Type} [Monad m] [LawfulMonad m]
     simp only [List.forIn_cons, List.foldlM_cons, bind_assoc]
     congr 1
     funext b'
-    simp [ih b']
+    simp
 
 theorem list_forIn_id_yield_eq_foldl {α β : Type} (xs : List α) (init : β) (g : α → β → β) :
     (forIn (m := Id) xs init (fun a b => pure (ForInStep.yield (g a b)))).run =
@@ -1248,7 +1248,7 @@ theorem list_forIn_id_yield_eq_foldl {α β : Type} (xs : List α) (init : β) (
   induction xs generalizing init with
   | nil => rfl
   | cons a tl ih =>
-    simpa [List.forIn_cons, List.foldl_cons] using ih (g a init)
+    simp [List.foldl_cons]
 
 /-- Exact refinement of `Cryptix.CertiWHIR.powersExt5`: size is `len` and entry `i` refines `α^i`. -/
 theorem powersExt5_refines (α : GoldilocksExt5) (len : Nat) :
@@ -1350,7 +1350,7 @@ theorem option_forIn_range_yield_eq_foldl {β : Type} (n : Nat) (init : β) (f :
   induction (List.range n) generalizing init with
   | nil => rfl
   | cons a tl ih =>
-    simp only [List.forIn_cons, Option.pure_def, Option.bind_some, List.foldl_cons]
+    simp only [List.forIn_cons, Option.pure_def, List.foldl_cons]
     exact ih (f a init)
 
 /-- Exact refinement of the executable batched-target accumulation loop in `Verify.lean` and
@@ -1481,8 +1481,8 @@ theorem whirClaimSum_univariateWeightPoly {m : ℕ} (z : Fp5Model) {P : Fp5Model
           refine Finset.sum_congr rfl fun i _ => by simp
     _ = P.eval z := by
           congr 1
-          rw [Polynomial.ext_iff]
-          intro k
+          rw [AddMonoidAlgebra.ext_iff]
+          refine Finsupp.ext fun k => ?_
           rw [finsetSum_coeff]
           simp_rw [coeff_C_mul_X_pow]
           by_cases hk : k < 2 ^ m
@@ -1646,7 +1646,7 @@ theorem foldEvalStep_exec_refines {m : ℕ} {evals next : Array GoldilocksExt5} 
     | zero => simp
     | succ n ih =>
       rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
-      simp [fstep, ih]
+      simp [fstep]
   have hloopGet : ∀ (n : Nat) (hn : n ≤ 2 ^ m) (j : Nat) (hj : j < n),
       GoldilocksExt5.toModel (((List.range n).foldl fstep (Array.mkEmpty (evals.size / 2)))[j]'(by
         rw [hloopSz n]; exact hj)) =
@@ -1744,7 +1744,7 @@ theorem mleEval_exec_refines {evals pt : Array GoldilocksExt5} {v : GoldilocksEx
           cases hstep : Cryptix.CertiWHIR.foldEvalStep cur α with
           | none => simp [hstep, failure] at hf
           | some next =>
-            simp only [hstep, Option.pure_def, Option.bind_some] at hf
+            simp only [hstep, Option.pure_def] at hf
             obtain ⟨hnext, htab⟩ := foldEvalStep_exec_refines (m := tl.length) (by simpa using hcur) hstep
             obtain ⟨hfin, hval⟩ := ih next fin hnext hf
             refine ⟨hfin, ?_⟩
@@ -1873,8 +1873,8 @@ theorem degree_polyUnfold_lt (d : ℕ) (v₀ v₁ : Fp5Model[X]) :
 
 theorem polyEven_polyUnfold (d : ℕ) {v₀ v₁ : Fp5Model[X]} (hv₀ : v₀.degree < d) :
     polyEven d (polyUnfold d v₀ v₁) = v₀ := by
-  rw [Polynomial.ext_iff]
-  intro k
+  rw [AddMonoidAlgebra.ext_iff]
+  refine Finsupp.ext fun k => ?_
   rw [coeff_polyEven]
   by_cases hk : k < d
   · rw [ite_eq_left hk, coeff_polyUnfold]
@@ -1886,8 +1886,8 @@ theorem polyEven_polyUnfold (d : ℕ) {v₀ v₁ : Fp5Model[X]} (hv₀ : v₀.de
 
 theorem polyOdd_polyUnfold (d : ℕ) {v₀ v₁ : Fp5Model[X]} (hv₁ : v₁.degree < d) :
     polyOdd d (polyUnfold d v₀ v₁) = v₁ := by
-  rw [Polynomial.ext_iff]
-  intro k
+  rw [AddMonoidAlgebra.ext_iff]
+  refine Finsupp.ext fun k => ?_
   rw [coeff_polyOdd]
   by_cases hk : k < d
   · rw [ite_eq_left hk, coeff_polyUnfold]
@@ -1903,8 +1903,8 @@ theorem eval_polyUnfold (d : ℕ) {v₀ v₁ : Fp5Model[X]}
   have hsum : ∀ p : Fp5Model[X], p.degree < d →
       p.eval (y ^ 2) = ∑ i : Fin d, p.coeff i.val * (y ^ 2) ^ i.val := fun p hp => by
     have heq : p = ∑ i : Fin d, Polynomial.C (p.coeff i.val) * Polynomial.X ^ i.val := by
-      rw [Polynomial.ext_iff]
-      intro k
+      rw [AddMonoidAlgebra.ext_iff]
+      refine Finsupp.ext fun k => ?_
       rw [finsetSum_coeff]
       simp_rw [coeff_C_mul_X_pow]
       by_cases hk : k < d
@@ -1929,7 +1929,7 @@ theorem eval_polyUnfold (d : ℕ) {v₀ v₁ : Fp5Model[X]}
 theorem whir_line_fold_reconstruct {d A : ℕ} (hdA : d ≤ A)
     {Dsq : Finset Fp5Model} {u u₀ u₁ : Fp5Model → Fp5Model} {α : Fp5Model}
     {Q : Fp5Model[X]} (hQ : Q.degree < d)
-    {B : Finset Fp5Model} (hBD : B ⊆ Dsq) (hBA : A ≤ B.card)
+    {B : Finset Fp5Model} (_hBD : B ⊆ Dsq) (hBA : A ≤ B.card)
     (hagree : ∀ z ∈ B, (1 - α) * u₀ z + α * u₁ z = Q.eval z)
     (hex : ∃ v₀ v₁ : Fp5Model[X], v₀.degree < d ∧ v₁.degree < d ∧
       ∀ z ∈ B, u₀ z = v₀.eval z ∧ u₁ z = v₁.eval z) :
@@ -4566,5 +4566,223 @@ theorem verifyWhirCoreWith_full4_extract {H : WhirHashOracle} {p : WhirParams}
             hbaseW := hbaseRef, htermW := htermW, hresEval := hresEval, hcheck := hchkEq }, trivial⟩
         obtain ⟨r0, r1, r2, r3, td, _⟩ := hcast (Nat.zero_add p.foldingFactor) hal0Sz hsz01
         exact ⟨r0, r1, r2, r3, td, trivial⟩
+
+/-! ## 8. Generalized `R`-Round Extraction (`R ≥ 2`) & Option D2 Cert-Match Lemmas -/
+
+/-- Named inductive chain of `rem` consecutive intermediate WHIR rounds starting at round index `r`,
+avoiding giant nested tuple chains for `R ∈ {4, 5, 6}`! -/
+inductive WhirInterChain (H : WhirHashOracle) (p : WhirParams)
+    (batchGamma : GoldilocksExt5) (zookRhoOpt : Option GoldilocksExt5)
+    (qAt : ℕ → ℕ) :
+    (r rem : ℕ) → TwoCursor → V7Challenger → GoldilocksExt5 → Digest64 →
+    Array GoldilocksExt5 → Array GluedClaim →
+    TwoCursor → V7Challenger → GoldilocksExt5 → Digest64 →
+    Array GoldilocksExt5 → Array GluedClaim → Type where
+  | nil {r cur ch claim root allFolds glued} :
+      WhirInterChain H p batchGamma zookRhoOpt qAt r 0
+        cur ch claim root allFolds glued cur ch claim root allFolds glued
+  | cons {r rem cur ch claim root allFolds glued curEnd chEnd claimEnd rootEnd foldsEnd gluedEnd}
+      (rd : WhirInterRoundData H p r cur ch claim root batchGamma zookRhoOpt (qAt r)
+        (allFolds.size + p.foldingFactor))
+      (rest : WhirInterChain H p batchGamma zookRhoOpt qAt (r + 1) rem
+        rd.c5 rd.t6 rd.claimOut rd.nextRoot (allFolds ++ rd.roundAlphas) (glued ++ rd.gluedAdded)
+        curEnd chEnd claimEnd rootEnd foldsEnd gluedEnd) :
+      WhirInterChain H p batchGamma zookRhoOpt qAt r (rem + 1)
+        cur ch claim root allFolds glued curEnd chEnd claimEnd rootEnd foldsEnd gluedEnd
+
+/-- Named full-core execution witness for ANY `R = p.numRounds ≥ 2` WHIR rounds + terminal sumcheck. -/
+structure WhirCoreExtractGen (H : WhirHashOracle) (p : WhirParams)
+    (curInit : TwoCursor) (chInit : V7Challenger) (evalPoint : Array GoldilocksExt5)
+    (claimInit : GoldilocksExt5) (root0 : Digest64) (batchGamma : GoldilocksExt5)
+    (baseOodSamples : Array (GoldilocksExt5 × GoldilocksExt5)) (combRand : GoldilocksExt5)
+    (zookRhoOpt : Option GoldilocksExt5) (qAt : ℕ → ℕ) where
+  curMid : TwoCursor
+  chMid : V7Challenger
+  claimMid : GoldilocksExt5
+  rootMid : Digest64
+  foldsMid : Array GoldilocksExt5
+  gluedMid : Array GluedClaim
+  inter : WhirInterChain H p batchGamma zookRhoOpt qAt 0 (p.numRounds - 1)
+    curInit chInit claimInit root0 #[] #[] curMid chMid claimMid rootMid foldsMid gluedMid
+  rdFin : WhirFinalRoundData H p (p.numRounds - 1) curMid chMid claimMid rootMid (qAt (p.numRounds - 1))
+  td : WhirTermData H p rdFin.c5 rdFin.t5 evalPoint rdFin.claimOut baseOodSamples combRand
+    (foldsMid ++ rdFin.roundAlphas) gluedMid rdFin.residual
+
+private theorem list_range_eq_range'_append {n : ℕ} (hn : 1 ≤ n) :
+    List.range n = List.range' 0 (n - 1) ++ [n - 1] := by
+  have h1 : n = (n - 1) + 1 := by omega
+  conv_lhs => rw [h1, List.range_succ]
+  congr 1
+  exact List.range_eq_range'
+
+private theorem whirCore_forIn_peel {H : WhirHashOracle} {p : WhirParams}
+    {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5} {qAt : ℕ → ℕ}
+    {body : ℕ → TwoCursor × V7Challenger × GoldilocksExt5 × Digest64 ×
+      Array GoldilocksExt5 × Array GluedClaim × Array GoldilocksExt5 →
+      Option (ForInStep (TwoCursor × V7Challenger × GoldilocksExt5 × Digest64 ×
+        Array GoldilocksExt5 × Array GluedClaim × Array GoldilocksExt5))}
+    (hStepInter : ∀ r cur ch claim root allFolds glued res stepOut,
+      r + 1 ≠ p.numRounds → r < p.numRounds →
+      body r (cur, ch, claim, root, allFolds, glued, res) = some stepOut →
+      ∃ rd : WhirInterRoundData H p r cur ch claim root batchGamma zookRhoOpt (qAt r)
+          (allFolds.size + p.foldingFactor),
+        stepOut = .yield (rd.c5, rd.t6, rd.claimOut, rd.nextRoot,
+          allFolds ++ rd.roundAlphas, glued ++ rd.gluedAdded, res))
+    (hStepFin : ∀ cur ch claim root allFolds glued res stepOut,
+      body (p.numRounds - 1) (cur, ch, claim, root, allFolds, glued, res) = some stepOut →
+      ∃ rdFin : WhirFinalRoundData H p (p.numRounds - 1) cur ch claim root (qAt (p.numRounds - 1)),
+        stepOut = .yield (rdFin.c5, rdFin.t5, rdFin.claimOut, root,
+          allFolds ++ rdFin.roundAlphas, glued, rdFin.residual))
+    {stAfter : TwoCursor × V7Challenger × GoldilocksExt5 × Digest64 ×
+      Array GoldilocksExt5 × Array GluedClaim × Array GoldilocksExt5} :
+    ∀ (rem r : ℕ) (cur : TwoCursor) (ch : V7Challenger) (claim : GoldilocksExt5)
+      (root : Digest64) (allFolds : Array GoldilocksExt5) (glued : Array GluedClaim)
+      (res : Array GoldilocksExt5),
+      r + rem = p.numRounds - 1 →
+      forIn (m := Option) (List.range' r rem ++ [p.numRounds - 1])
+        (cur, ch, claim, root, allFolds, glued, res) body = some stAfter →
+      ∃ (curMid : TwoCursor) (chMid : V7Challenger) (claimMid : GoldilocksExt5) (rootMid : Digest64)
+        (foldsMid : Array GoldilocksExt5) (gluedMid : Array GluedClaim),
+        Nonempty (WhirInterChain H p batchGamma zookRhoOpt qAt r rem
+          cur ch claim root allFolds glued curMid chMid claimMid rootMid foldsMid gluedMid) ∧
+        ∃ (rdFin : WhirFinalRoundData H p (p.numRounds - 1) curMid chMid claimMid rootMid
+            (qAt (p.numRounds - 1))),
+          stAfter = (rdFin.c5, rdFin.t5, rdFin.claimOut, rootMid,
+            foldsMid ++ rdFin.roundAlphas, gluedMid, rdFin.residual) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro r cur ch claim root allFolds glued res _ hfor
+    simp only [List.range'_zero, List.nil_append, List.forIn_cons, List.forIn_nil] at hfor
+    rcases Option.bind_eq_some_iff.mp hfor with ⟨stepOut, hstep, hret⟩
+    obtain ⟨rdFin, rfl⟩ := hStepFin cur ch claim root allFolds glued res stepOut hstep
+    simp only [Option.pure_def, Option.some.injEq] at hret
+    exact ⟨cur, ch, claim, root, allFolds, glued, ⟨.nil⟩, rdFin, hret.symm⟩
+  | succ rem ih =>
+    intro r cur ch claim root allFolds glued res hsum hfor
+    simp only [List.range'_succ, List.cons_append, List.forIn_cons] at hfor
+    rcases Option.bind_eq_some_iff.mp hfor with ⟨stepOut, hstep, hrest⟩
+    obtain ⟨rd, rfl⟩ := hStepInter r cur ch claim root allFolds glued res stepOut
+      (by omega) (by omega) hstep
+    obtain ⟨curMid, chMid, claimMid, rootMid, foldsMid, gluedMid, ⟨chain⟩, rdFin, hst⟩ :=
+      ih (r + 1) rd.c5 rd.t6 rd.claimOut rd.nextRoot (allFolds ++ rd.roundAlphas)
+        (glued ++ rd.gluedAdded) res (by omega) hrest
+    exact ⟨curMid, chMid, claimMid, rootMid, foldsMid, gluedMid, ⟨.cons rd chain⟩, rdFin, hst⟩
+
+/-- **Generalized `R`-Round + Terminal Sumcheck Extraction (`verifyWhirCoreWith_fullR_extract`):**
+Works uniformly for ANY `p.numRounds ≥ 2` (in particular `R ∈ {4, 5, 6}`) with ZERO tuple blowup! -/
+theorem verifyWhirCoreWith_fullR_extract {H : WhirHashOracle} {p : WhirParams}
+    {curInit : TwoCursor} {chInit : V7Challenger} {evalPoint : Array GoldilocksExt5}
+    {claimInit : GoldilocksExt5} {root0 : Digest64} {batchGamma : GoldilocksExt5}
+    {baseOodSamples : Array (GoldilocksExt5 × GoldilocksExt5)} {combRand : GoldilocksExt5}
+    {zookRhoOpt : Option GoldilocksExt5} {qAt : ℕ → ℕ}
+    (hge2 : 2 ≤ p.numRounds)
+    (hq : ∀ r < p.numRounds, p.queries[r]? = some (qAt r))
+    (hacc : Cryptix.CertiWHIR.verifyWhirCoreWith H p curInit chInit evalPoint claimInit root0
+      batchGamma baseOodSamples combRand zookRhoOpt = true) :
+    Nonempty (WhirCoreExtractGen H p curInit chInit evalPoint claimInit root0 batchGamma
+      baseOodSamples combRand zookRhoOpt qAt) := by
+  unfold Cryptix.CertiWHIR.verifyWhirCoreWith at hacc
+  rw [Option.isSome_iff_exists] at hacc
+  obtain ⟨_, hrun⟩ := hacc
+  rcases Option.bind_eq_some_iff.mp hrun with ⟨stAfter, hforRounds, hterm⟩
+  rw [range_zero_forIn_eq_list, list_range_eq_range'_append (by omega)] at hforRounds
+  obtain ⟨curMid, chMid, claimMid, rootMid, foldsMid, gluedMid, ⟨inter⟩, rdFin, hstAfter⟩ :=
+    whirCore_forIn_peel
+      (fun r _ _ _ _ _ _ _ _ hne hlt hstep =>
+        whirCore_interRound_step_extract (beq_false_of_ne hne) (hq r hlt) hstep)
+      (fun _ _ _ _ _ _ _ _ hstep =>
+        whirCore_finalRound_step_extract
+          (beq_false_of_ne (by omega : p.numRounds - 1 ≠ 0))
+          (beq_iff_eq.mpr (by omega))
+          (hq (p.numRounds - 1) (by omega)) hstep)
+      (p.numRounds - 1) 0 curInit chInit claimInit root0 #[] #[] #[] (by omega) hforRounds
+  subst hstAfter
+  -- Peel Terminal Sumcheck & Final Evaluation Check
+  rcases Option.bind_eq_some_iff.mp hterm with ⟨⟨cFin, tFin, claimFin, tail⟩, hscFin, hterm⟩
+  by_cases hfinB : (!cFin.finish) = true
+  · simp [hfinB, failure] at hterm
+  · have hfinT : cFin.finish = true := by
+      have hf := Bool.eq_false_iff.mpr hfinB; simp at hf; exact hf
+    simp only [hfinT, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hterm
+    by_cases hszB : (((foldsMid ++ rdFin.roundAlphas) ++ tail).size != evalPoint.size) = true
+    · rw [ite_eq_left hszB] at hterm; cases hterm
+    · have hfullSz : ((foldsMid ++ rdFin.roundAlphas) ++ tail).size = evalPoint.size :=
+        bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hszB)
+      rw [ite_eq_right hszB] at hterm
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨baseW0, heqW, hterm⟩
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨baseW, hbaseLoop, hterm⟩
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨termW, htermW, hterm⟩
+      rcases Option.bind_eq_some_iff.mp hterm with ⟨resEval, hresEval, hterm⟩
+      by_cases hchkB : (claimFin != termW.mul resEval) = true
+      · rw [ite_eq_left hchkB] at hterm; cases hterm
+      · have hchkEq : claimFin = termW.mul resEval :=
+          bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hchkB)
+        rw [option_forIn_range_yield_eq_foldl, Option.some.injEq] at hbaseLoop
+        have hbaseRef : GoldilocksExt5.toModel baseW =
+            GoldilocksExt5.toModel baseW0 +
+              ∑ i : Fin baseOodSamples.size,
+                (GoldilocksExt5.toModel combRand) ^ (1 + i.val) *
+                  GoldilocksExt5.toModel
+                    (univariateWeightEval baseOodSamples[i.val].1
+                      ((foldsMid ++ rdFin.roundAlphas) ++ tail)) := by
+          rw [← hbaseLoop]
+          exact baseW_fold_refines baseW0 combRand baseOodSamples _
+        exact ⟨{
+          curMid := curMid, chMid := chMid, claimMid := claimMid, rootMid := rootMid,
+          foldsMid := foldsMid, gluedMid := gluedMid, inter := inter, rdFin := rdFin,
+          td := {
+            cFin := cFin, tFin := tFin, claimFin := claimFin, tail := tail,
+            baseW0 := baseW0, baseW := baseW, termW := termW, resEval := resEval,
+            hsc := hscFin, hfin := hfinT, hfullSz := hfullSz, heq := heqW,
+            hbaseW := hbaseRef, htermW := htermW, hresEval := hresEval, hcheck := hchkEq } }⟩
+
+/-- Option D2 executable cert-to-MCA exact match lemmas (`checkOK = true ∧ FullQrom259OK`). -/
+theorem hop4V7JCert_exec_matches (mode : WhirMode) :
+    let exec := Cryptix.CertiWHIR.hop4V7JCert mode
+    let mca := match mode with
+      | .zk => hop4V7JZkWhirLadder
+      | .transparent => hop4V7JTransWhirLadder
+    toMcaLadderCert exec = mca ∧ exec.checkOK = true ∧ mca.FullQrom259OK := by
+  cases mode with
+  | zk => exact ⟨rfl, Cryptix.CertiWHIR.hop4V7JCert_zk_ok, hop4V7JZkWhirLadder_fullQrom259_ok⟩
+  | transparent =>
+    exact ⟨rfl, Cryptix.CertiWHIR.hop4V7JCert_transparent_ok, hop4V7JTransWhirLadder_fullQrom259_ok⟩
+
+theorem hop4Cdhz25Cert_exec_matches (mode : WhirMode) :
+    let exec := Cryptix.CertiWHIR.hop4Cdhz25Cert mode
+    let mca := match mode with
+      | .zk => hop4Cdhz25ZkWhirLadder
+      | .transparent => hop4Cdhz25TransWhirLadder
+    toMcaLadderCert exec = mca ∧ exec.checkOK = true ∧ mca.FullQrom259OK := by
+  cases mode with
+  | zk => exact ⟨rfl, Cryptix.CertiWHIR.hop4Cdhz25Cert_zk_ok, hop4Cdhz25ZkWhirLadder_fullQrom259_ok⟩
+  | transparent =>
+    exact ⟨rfl, Cryptix.CertiWHIR.hop4Cdhz25Cert_transparent_ok, hop4Cdhz25TransWhirLadder_fullQrom259_ok⟩
+
+theorem hop3V7J1ShCert_exec_matches :
+    toMcaLadderCert Cryptix.CertiWHIR.hop3V7J1ShCert = hop3V7J1ShWhirLadder ∧
+    Cryptix.CertiWHIR.hop3V7J1ShCert.checkOK = true ∧ hop3V7J1ShWhirLadder.FullQrom259OK :=
+  ⟨rfl, Cryptix.CertiWHIR.hop3V7J1ShCert_ok, hop3V7J1ShWhirLadder_fullQrom259_ok⟩
+
+theorem hop3V7J5ShCert_exec_matches :
+    toMcaLadderCert Cryptix.CertiWHIR.hop3V7J5ShCert = hop3V7J5ShWhirLadder ∧
+    Cryptix.CertiWHIR.hop3V7J5ShCert.checkOK = true ∧ hop3V7J5ShWhirLadder.FullQrom259OK :=
+  ⟨rfl, Cryptix.CertiWHIR.hop3V7J5ShCert_ok, hop3V7J5ShWhirLadder_fullQrom259_ok⟩
+
+theorem hop3V7J5ShB4Cert_exec_matches :
+    toMcaLadderCert Cryptix.CertiWHIR.hop3V7J5ShB4Cert = hop3V7J5ShB4WhirLadder ∧
+    Cryptix.CertiWHIR.hop3V7J5ShB4Cert.checkOK = true ∧ hop3V7J5ShB4WhirLadder.FullQrom259OK :=
+  ⟨rfl, Cryptix.CertiWHIR.hop3V7J5ShB4Cert_ok, hop3V7J5ShB4WhirLadder_fullQrom259_ok⟩
+
+theorem hop3V7J8ShCert_exec_matches :
+    toMcaLadderCert Cryptix.CertiWHIR.hop3V7J8ShCert = hop3V7J8ShWhirLadder ∧
+    Cryptix.CertiWHIR.hop3V7J8ShCert.checkOK = true ∧ hop3V7J8ShWhirLadder.FullQrom259OK :=
+  ⟨rfl, Cryptix.CertiWHIR.hop3V7J8ShCert_ok, hop3V7J8ShWhirLadder_fullQrom259_ok⟩
+
+theorem hop3V7J8ShB4Cert_exec_matches :
+    toMcaLadderCert Cryptix.CertiWHIR.hop3V7J8ShB4Cert = hop3V7J8ShB4WhirLadder ∧
+    Cryptix.CertiWHIR.hop3V7J8ShB4Cert.checkOK = true ∧ hop3V7J8ShB4WhirLadder.FullQrom259OK :=
+  ⟨rfl, Cryptix.CertiWHIR.hop3V7J8ShB4Cert_ok, hop3V7J8ShB4WhirLadder_fullQrom259_ok⟩
 
 end Cryptix.CertiWHIR.Exec.Refines

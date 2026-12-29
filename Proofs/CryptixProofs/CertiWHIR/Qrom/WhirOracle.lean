@@ -1193,12 +1193,11 @@ theorem absorbParentYOfDb_eq_of_noCol {D : WhirQromX → Option WhirQromY}
 ever unfolding 12-round RFC 7693 `BLAKE2b-512`; every verifier query hits `D x = some y`). -/
 def whirFallbackDigest : Digest64 := V7Challenger.zeroDigest
 
-/-- **Unified hash-only executable `WhirHashOracle` backed by `D : WhirQromX → Option WhirQromY`:**
-every `.compress` and `.hash` call (including `V7Challenger` XOF squeezes across ALL 4 WHIR rounds
-and terminal sumcheck — coupled with their `.whirAbsorb` parent on `isWhirAbsSqzRound` and with
-their `.whirPow` parent on `isWhirPowRound ∈ {8, 14, 20, 25}`) reads directly from the SAME
-`.compress`/`.hash` database `D` inspected by `WhirDbBad`! -/
-noncomputable def whirOracleOfDb (D : WhirQromX → Option WhirQromY) : WhirHashOracle where
+/-- Parameterized hash-only `WhirHashOracle` backed by `D : WhirQromX → Option WhirQromY` and
+round-schedule predicates `(isPow, isAbs)`. Used by both `whirOracleOfDb` (`R = 4`) and
+`whirOracleOfDbFor R` (`R ∈ {4, 5, 6}`). -/
+noncomputable def whirOracleOfPreds (isPow isAbs : UInt64 → Bool)
+    (D : WhirQromX → Option WhirQromY) : WhirHashOracle where
   compressPair dom l r :=
     match D (.compress dom l r) with
     | some y => y 0
@@ -1208,14 +1207,14 @@ noncomputable def whirOracleOfDb (D : WhirQromX → Option WhirQromY) : WhirHash
       match decodeSqueezeMsg bs with
       | some (r, st, ctr) =>
         if hctr : ctr.toNat < 24 then
-          if isWhirPowRound r then
+          if isPow r then
             match powParentOfDb D r st with
             | some yPow => yPow ⟨ctr.toNat + 1, by omega⟩
             | none =>
               match D (squeezeBaseKey r st) with
               | some y => y ⟨ctr.toNat, by omega⟩
               | none => whirFallbackDigest
-          else if isWhirAbsSqzRound r then
+          else if isAbs r then
             match absorbParentYOfDb D r st with
             | some yAbs => yAbs ⟨ctr.toNat + 1, by omega⟩
             | none =>
@@ -1235,6 +1234,14 @@ noncomputable def whirOracleOfDb (D : WhirQromX → Option WhirQromY) : WhirHash
         | none => whirFallbackDigest)
       (fun _ => whirFallbackDigest)
 
+/-- **Unified hash-only executable `WhirHashOracle` backed by `D : WhirQromX → Option WhirQromY`:**
+every `.compress` and `.hash` call (including `V7Challenger` XOF squeezes across ALL 4 WHIR rounds
+and terminal sumcheck — coupled with their `.whirAbsorb` parent on `isWhirAbsSqzRound` and with
+their `.whirPow` parent on `isWhirPowRound ∈ {8, 14, 20, 25}`) reads directly from the SAME
+`.compress`/`.hash` database `D` inspected by `WhirDbBad`! -/
+noncomputable def whirOracleOfDb (D : WhirQromX → Option WhirQromY) : WhirHashOracle :=
+  whirOracleOfPreds isWhirPowRound isWhirAbsSqzRound D
+
 theorem whirOracleOfDb_compressPair_some {D : WhirQromX → Option WhirQromY}
     {dom : Blake2bDomain} {l r : Digest64} {y : WhirQromY}
     (hy : D (.compress dom l r) = some y) :
@@ -1248,7 +1255,7 @@ theorem whirOracleOfDb_hashBytes_ne_sqz {D : WhirQromX → Option WhirQromY}
     (hy : D (.hash dom (BoundedBytes.ofByteArray bs hsz)) = some y) :
     (whirOracleOfDb D).hashBytes dom bs = y 0 := by
   have hbeq : (dom == .whirSqueeze) = false := beq_false_of_ne hdom
-  unfold whirOracleOfDb
+  unfold whirOracleOfDb whirOracleOfPreds
   dsimp only
   rw [hbeq, ite_eq_right Bool.false_ne_true, dite_eq_left hsz, hy]
 
@@ -1257,7 +1264,7 @@ theorem whirOracleOfDb_hashBytes_sqz_other {D : WhirQromX → Option WhirQromY}
     (hrPow : isWhirPowRound r = false) (hrAbs : isWhirAbsSqzRound r = false) (hctr : ctr.toNat < 24)
     (hy : D (squeezeBaseKey r st) = some y) :
     (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) = y ⟨ctr.toNat, by omega⟩ := by
-  unfold whirOracleOfDb
+  unfold whirOracleOfDb whirOracleOfPreds
   dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
@@ -1272,7 +1279,7 @@ theorem whirOracleOfDb_hashBytes_sqz_abs {D : WhirQromX → Option WhirQromY}
     (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) =
       yAbs ⟨ctr.toNat + 1, by omega⟩ := by
   have hrPow := isWhirPowRound_disjoint_absSqz hrAbs
-  unfold whirOracleOfDb
+  unfold whirOracleOfDb whirOracleOfPreds
   dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
@@ -1285,7 +1292,7 @@ theorem whirOracleOfDb_hashBytes_sqz_pow {D : WhirQromX → Option WhirQromY}
     (hpp : powParentOfDb D r st = some yPow) :
     (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) =
       yPow ⟨ctr.toNat + 1, by omega⟩ := by
-  unfold whirOracleOfDb
+  unfold whirOracleOfDb whirOracleOfPreds
   dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
@@ -1891,6 +1898,637 @@ theorem dbExtractMerkleLeaf_of_prunedOpening {D : WhirQromX → Option WhirQromY
     obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp hrecLeaf
     have hdig : (whirOracleOfDb D).hashBytes leafDom leaf = y 0 :=
       whirOracleOfDb_hashBytes_ne_sqz hdom hsz hy
+    unfold dbExtractMerkleLeaf
+    rw [hnode, Option.bind_some, hdig, dbPreimage_of_eq hNoCol hy]
+    simp only [merkleLeafOfOpt, beq_self_eq_true, ↓reduceIte, BoundedBytes.toByteArray_ofByteArray]
+
+/-! ## 5. Tight `8 * ε` Fiber Enter Bound, Young's Inequality QROM Bound & `R`-Round Oracle (`R ≥ 2`) -/
+
+section TightEnterAndYoung
+
+variable {X W Y : Type*} [Fintype X] [DecidableEq X] [Fintype W] [Fintype Y] [Nonempty Y]
+
+/-- Elementary complex-norm bound `‖a + b‖ ^ 2 ≤ 2 * ‖a‖ ^ 2 + 2 * ‖b‖ ^ 2`. -/
+private theorem norm_add_sq_le_two_mul (a b : ℂ) :
+    ‖a + b‖ ^ 2 ≤ 2 * ‖a‖ ^ 2 + 2 * ‖b‖ ^ 2 := by
+  have h1 : ‖a + b‖ ≤ ‖a‖ + ‖b‖ := norm_add_le a b
+  have h2 : ‖a + b‖ ^ 2 ≤ (‖a‖ + ‖b‖) ^ 2 :=
+    pow_le_pow_left₀ (norm_nonneg _) h1 2
+  nlinarith [sq_nonneg (‖a‖ - ‖b‖)]
+
+/-- Elementary complex-norm bound `‖a - b‖ ^ 2 ≤ 2 * ‖a‖ ^ 2 + 2 * ‖b‖ ^ 2`. -/
+private theorem norm_sub_sq_le_two_mul (a b : ℂ) :
+    ‖a - b‖ ^ 2 ≤ 2 * ‖a‖ ^ 2 + 2 * ‖b‖ ^ 2 := by
+  have h := norm_add_sq_le_two_mul a (-b)
+  simpa [sub_eq_add_neg] using h
+
+/-- For any state `φ` on `W × Option Y`, the orthogonal `none`/`some` split gives
+`sqNorm (φ_none / √N - avg_some φ) ≤ (2 / N) * sqNorm φ`. -/
+private theorem sqNorm_none_sub_avg_le (φ : QState (W × Option Y)) :
+    sqNorm (fun w : W =>
+      (((1 / Real.sqrt (Fintype.card Y : ℝ)) : ℝ) : ℂ) * φ (w, none) -
+      (((1 / (Fintype.card Y : ℝ)) : ℝ) : ℂ) * ∑ v : Y, φ (w, some v)) ≤
+    (2 / (Fintype.card Y : ℝ)) * sqNorm φ := by
+  set N : ℝ := (Fintype.card Y : ℝ)
+  have hNpos : 0 < N := Nat.cast_pos.mpr Fintype.card_pos
+  have hsqNpos : 0 < Real.sqrt N := Real.sqrt_pos.mpr hNpos
+  have hpt : ∀ w : W,
+      ‖(((1 / Real.sqrt N) : ℝ) : ℂ) * φ (w, none) -
+        (((1 / N) : ℝ) : ℂ) * ∑ v : Y, φ (w, some v)‖ ^ 2 ≤
+      (2 / N) * (‖φ (w, none)‖ ^ 2 + ∑ v : Y, ‖φ (w, some v)‖ ^ 2) := by
+    intro w
+    have hsplit := norm_sub_sq_le_two_mul
+      ((((1 / Real.sqrt N) : ℝ) : ℂ) * φ (w, none))
+      ((((1 / N) : ℝ) : ℂ) * ∑ v : Y, φ (w, some v))
+    have h1 : ‖(((1 / Real.sqrt N) : ℝ) : ℂ) * φ (w, none)‖ ^ 2 =
+        (1 / N) * ‖φ (w, none)‖ ^ 2 := by
+      rw [norm_mul, Complex.norm_real, Real.norm_eq_abs,
+        abs_of_pos (div_pos one_pos hsqNpos), mul_pow, div_pow, one_pow,
+        Real.sq_sqrt hNpos.le]
+    have h2 : ‖(((1 / N) : ℝ) : ℂ) * ∑ v : Y, φ (w, some v)‖ ^ 2 ≤
+        (1 / N) * ∑ v : Y, ‖φ (w, some v)‖ ^ 2 := by
+      have hnorm : ‖(((1 / N) : ℝ) : ℂ) * ∑ v : Y, φ (w, some v)‖ ^ 2 =
+          (1 / N ^ 2) * ‖∑ v : Y, φ (w, some v)‖ ^ 2 := by
+        rw [norm_mul, Complex.norm_real, Real.norm_eq_abs, abs_of_pos (div_pos one_pos hNpos),
+          mul_pow, div_pow, one_pow]
+      have htri : ‖∑ v : Y, φ (w, some v)‖ ^ 2 ≤ (∑ v : Y, ‖φ (w, some v)‖) ^ 2 :=
+        pow_le_pow_left₀ (norm_nonneg _) (norm_sum_le Finset.univ _) 2
+      have hcs : (∑ v : Y, ‖φ (w, some v)‖) ^ 2 ≤ N * ∑ v : Y, ‖φ (w, some v)‖ ^ 2 := by
+        have h := Finset.sum_mul_sq_le_sq_mul_sq Finset.univ (fun _ : Y => (1 : ℝ))
+          (fun v : Y => ‖φ (w, some v)‖)
+        simpa [N] using h
+      calc ‖(((1 / N) : ℝ) : ℂ) * ∑ v : Y, φ (w, some v)‖ ^ 2
+          = (1 / N ^ 2) * ‖∑ v : Y, φ (w, some v)‖ ^ 2 := hnorm
+        _ ≤ (1 / N ^ 2) * (N * ∑ v : Y, ‖φ (w, some v)‖ ^ 2) :=
+            mul_le_mul_of_nonneg_left (htri.trans hcs) (by positivity)
+        _ = (1 / N) * ∑ v : Y, ‖φ (w, some v)‖ ^ 2 := by field_simp
+    have hrew : (2 / N) * (‖φ (w, none)‖ ^ 2 + ∑ v : Y, ‖φ (w, some v)‖ ^ 2) =
+        2 * ((1 / N) * ‖φ (w, none)‖ ^ 2) + 2 * ((1 / N) * ∑ v : Y, ‖φ (w, some v)‖ ^ 2) := by
+      ring
+    linarith
+  calc sqNorm (fun w : W =>
+        (((1 / Real.sqrt N) : ℝ) : ℂ) * φ (w, none) -
+        (((1 / N) : ℝ) : ℂ) * ∑ v : Y, φ (w, some v))
+      ≤ ∑ w : W, (2 / N) * (‖φ (w, none)‖ ^ 2 + ∑ v : Y, ‖φ (w, some v)‖ ^ 2) :=
+        Finset.sum_le_sum fun w _ => hpt w
+    _ = (2 / N) * ∑ w : W, (‖φ (w, none)‖ ^ 2 + ∑ v : Y, ‖φ (w, some v)‖ ^ 2) :=
+        (Finset.mul_sum _ _ _).symm
+    _ = (2 / N) * sqNorm φ := by
+        simp only [sqNorm, Fintype.sum_prod_type, Fintype.sum_option]
+
+/-- **Tight Fiberwise Zhandry Enter Bound (`8 * ε`, 2× tighter than `16 * ε`):**
+using the orthogonal `none`/`some` norm split, entering `fiberBad B` from `f` vanishing on `B`
+places squared norm at most `8 * ε * sqNorm f`! -/
+theorem compressedOracleFiber_enter_bound_8 {Vx : Y → QState W → QState W}
+    (hVx : ∀ u : Y, IsUnitary (Vx u))
+    {B : Y → Prop} [DecidablePred B] {ε : ℝ}
+    (hB : Cryptix.CertiFRI.Oracle.FractionLE B ε)
+    (f : QState (W × Option Y))
+    (hf : ∀ w u, B u → f (w, some u) = 0) :
+    sqNorm (proj (fiberBad B) (compressedOracleFiber Vx f)) ≤ 8 * ε * sqNorm f := by
+  classical
+  set N : ℝ := (Fintype.card Y : ℝ)
+  have hNpos : 0 < N := Nat.cast_pos.mpr Fintype.card_pos
+  set SB : Finset Y := Finset.univ.filter B
+  have hcardB : (SB.card : ℝ) ≤ ε * N := hB.card_filter_le
+  set g := decompFiber f
+  set h := stdOracleFiber Vx g
+  set k := decompFiber h
+  set rf : QState W := fun w =>
+    (((1 / Real.sqrt N) : ℝ) : ℂ) * f (w, none) - (((1 / N) : ℝ) : ℂ) * ∑ v : Y, f (w, some v)
+  set rh : QState W := fun w =>
+    (((1 / Real.sqrt N) : ℝ) : ℂ) * h (w, none) - (((1 / N) : ℝ) : ℂ) * ∑ v : Y, h (w, some v)
+  have hsq_rf : sqNorm rf ≤ (2 / N) * sqNorm f := sqNorm_none_sub_avg_le f
+  have hsq_h : sqNorm h = sqNorm f := by
+    change sqNorm (stdOracleFiber Vx (decompFiber f)) = sqNorm f
+    rw [(isUnitary_stdOracleFiber hVx).preserve_sqNorm, isUnitary_decompFiber.preserve_sqNorm]
+  have hsq_rh : sqNorm rh ≤ (2 / N) * sqNorm f := by
+    rw [← hsq_h]; exact sqNorm_none_sub_avg_le h
+  have hslice : ∀ u : Y, B u →
+      sqNorm (fun w : W => k (w, some u)) ≤ (8 / N) * sqNorm f := by
+    intro u hBu
+    have hgu : (fun w' : W => g (w', some u)) = rf := by
+      funext w'
+      simp only [g, decompFiber, decomp1, hf w' u hBu, rf, N]
+      ring
+    have hhu : ∀ w : W, h (w, some u) = Vx u rf w := fun w => by
+      change Vx u (fun w' => g (w', some u)) w = Vx u rf w
+      rw [hgu]
+    have hku : ∀ w : W, k (w, some u) = Vx u rf w + rh w := fun w => by
+      change decomp1 (fun o => h (w, o)) (some u) = _
+      simp only [decomp1, hhu w, rh, N]
+      ring
+    have hsum_le : sqNorm (fun w : W => k (w, some u)) ≤ 2 * sqNorm (Vx u rf) + 2 * sqNorm rh := by
+      calc sqNorm (fun w : W => k (w, some u))
+          = ∑ w : W, ‖Vx u rf w + rh w‖ ^ 2 :=
+            Finset.sum_congr rfl fun w _ => by dsimp only; rw [hku w]
+        _ ≤ ∑ w : W, (2 * ‖Vx u rf w‖ ^ 2 + 2 * ‖rh w‖ ^ 2) :=
+            Finset.sum_le_sum fun w _ => norm_add_sq_le_two_mul _ _
+        _ = 2 * sqNorm (Vx u rf) + 2 * sqNorm rh := by
+            rw [Finset.sum_add_distrib, ← Finset.mul_sum, ← Finset.mul_sum]; rfl
+    rw [(hVx u).preserve_sqNorm] at hsum_le
+    have hrew : (8 / N) * sqNorm f = 2 * ((2 / N) * sqNorm f) + 2 * ((2 / N) * sqNorm f) := by
+      ring
+    linarith
+  have hproj : sqNorm (proj (fiberBad B) k) =
+      ∑ u ∈ SB, sqNorm (fun w : W => k (w, some u)) := by
+    simp only [sqNorm, Fintype.sum_prod_type_right, Fintype.sum_option, proj, fiberBad,
+      ↓reduceIte, norm_zero, zero_pow two_ne_zero, Finset.sum_const_zero, zero_add]
+    rw [Finset.sum_filter]
+    refine Finset.sum_congr rfl fun u _ => ?_
+    by_cases hBu : B u
+    · simp [hBu]
+    · simp [hBu]
+  change sqNorm (proj (fiberBad B) k) ≤ 8 * ε * sqNorm f
+  rw [hproj]
+  calc ∑ u ∈ SB, sqNorm (fun w : W => k (w, some u))
+      ≤ ∑ _u ∈ SB, ((8 / N) * sqNorm f) :=
+        Finset.sum_le_sum fun u hu => hslice u (Finset.mem_filter.mp hu).2
+    _ = (SB.card : ℝ) * ((8 / N) * sqNorm f) := by rw [Finset.sum_const, nsmul_eq_mul]
+    _ ≤ (ε * N) * ((8 / N) * sqNorm f) :=
+        mul_le_mul_of_nonneg_right hcardB (mul_nonneg (by positivity) (sqNorm_nonneg f))
+    _ = 8 * ε * sqNorm f := by field_simp
+
+/-- **Tight General (Non-Monotone) Zhandry Transition-Norm Theorem (`max (8 * ε_enter) (20 * ε_leave)`).** -/
+theorem compressedOracle_general_transition_bound_8 {V : X → Y → QState W → QState W}
+    (hV : ∀ x u, IsUnitary (V x u))
+    (Bad : (X → Option Y) → Prop) [DecidablePred Bad]
+    {k : ℕ} {ε_enter ε_leave : ℝ} (hεe : 0 ≤ ε_enter) (_hεl : 0 ≤ ε_leave)
+    (hEnter : ∀ D x, dbSize D ≤ k → D x = none → ¬ Bad D →
+      Cryptix.CertiFRI.Oracle.FractionLE (fun u : Y => Bad (Function.update D x (some u))) ε_enter)
+    (hLeave : ∀ D x, dbSize D ≤ k → D x = none → Bad D →
+      Cryptix.CertiFRI.Oracle.FractionLE (fun u : Y => ¬ Bad (Function.update D x (some u))) ε_leave)
+    {ψ : QState (COState (X × W) X Y)}
+    (hsupp : ∀ s, ψ s ≠ 0 → dbSize s.2 ≤ k) :
+    normQ (proj (fun s => Bad s.2) (compressedOracle V (proj (fun s => ¬ Bad s.2) ψ))) ≤
+      Real.sqrt (max (8 * ε_enter) (20 * ε_leave)) * normQ ψ := by
+  set M : ℝ := max (8 * ε_enter) (20 * ε_leave)
+  have hM0 : 0 ≤ M := le_trans (by positivity : (0 : ℝ) ≤ 8 * ε_enter) (le_max_left _ _)
+  have hsq : sqNorm (proj (fun s => Bad s.2) (compressedOracle V (proj (fun s => ¬ Bad s.2) ψ))) ≤
+      M * sqNorm ψ := by
+    rw [sqNorm_eq_sum_fibers', sqNorm_eq_sum_fibers' ψ, Finset.mul_sum]
+    refine Finset.sum_le_sum fun x _ => ?_
+    rw [Finset.mul_sum]
+    refine Finset.sum_le_sum fun D_rest _ => ?_
+    set D0 : X → Option Y := extendDB x D_rest none
+    let f : QState (W × Option Y) :=
+      fun q => proj (fun s : COState (X × W) X Y => ¬ Bad s.2) ψ ⟨⟨x, q.1⟩, extendDB x D_rest q.2⟩
+    let ψfib : QState (W × Option Y) :=
+      fun q => ψ ⟨⟨x, q.1⟩, extendDB x D_rest q.2⟩
+    have hf_le : sqNorm f ≤ sqNorm ψfib := by
+      refine Finset.sum_le_sum fun q _ => ?_
+      by_cases hB : Bad (extendDB x D_rest q.2) <;> simp [f, ψfib, proj, hB]
+    by_cases hsz : dbSize D0 ≤ k
+    · by_cases hBD0 : Bad D0
+      · let G : Y → Prop := fun u => ¬ Bad (Function.update D0 x (some u))
+        have hG_frac : Cryptix.CertiFRI.Oracle.FractionLE G ε_leave :=
+          hLeave D0 x hsz (extendDB_self x D_rest none) hBD0
+        have hf0 : ∀ w, f (w, none) = 0 := fun w => by simp [f, proj, D0, hBD0]
+        have hfG : ∀ w u, ¬ G u → f (w, some u) = 0 := fun w u hnotG => by
+          have hBu : Bad (extendDB x D_rest (some u)) := by
+            by_contra hnb
+            exact hnotG (by simpa [G, D0, update_extendDB] using hnb)
+          simp [f, proj, hBu]
+        have hfib_eq :
+            (fun p : W × Option Y =>
+              proj (fun s : COState (X × W) X Y => Bad s.2)
+                (compressedOracle V (proj (fun s => ¬ Bad s.2) ψ))
+                ⟨⟨x, p.1⟩, extendDB x D_rest p.2⟩) =
+            proj (fiberNotG G) (compressedOracleFiber (V x) f) := by
+          funext ⟨w, o⟩
+          have hco := compressedOracle_on_fiber V (proj (fun s => ¬ Bad s.2) ψ) x D_rest (w, o)
+          dsimp only at hco
+          cases o with
+          | none => simp only [proj, fiberNotG, ↓reduceIte, hco]; exact ite_eq_left hBD0
+          | some u =>
+            have hiff : Bad (extendDB x D_rest (some u)) ↔ ¬ G u := by
+              simp [G, D0, update_extendDB]
+            simp only [proj, fiberNotG, hco, hiff]; rfl
+        have htr := compressedOracleFiber_unbad_bound (hV x) hG_frac f hf0 hfG
+        rw [hfib_eq]
+        exact htr.trans (mul_le_mul (le_max_right _ _) hf_le (sqNorm_nonneg _) hM0)
+      · let B : Y → Prop := fun u => Bad (Function.update D0 x (some u))
+        have hB_frac : Cryptix.CertiFRI.Oracle.FractionLE B ε_enter :=
+          hEnter D0 x hsz (extendDB_self x D_rest none) hBD0
+        have hf_vanish : ∀ w u, B u → f (w, some u) = 0 := fun w u hBu => by
+          have hBeq : Bad (extendDB x D_rest (some u)) := by
+            simpa [B, D0, update_extendDB] using hBu
+          simp [f, proj, hBeq]
+        have hfib_eq :
+            (fun p : W × Option Y =>
+              proj (fun s : COState (X × W) X Y => Bad s.2)
+                (compressedOracle V (proj (fun s => ¬ Bad s.2) ψ))
+                ⟨⟨x, p.1⟩, extendDB x D_rest p.2⟩) =
+            proj (fiberBad B) (compressedOracleFiber (V x) f) := by
+          funext ⟨w, o⟩
+          have hco := compressedOracle_on_fiber V (proj (fun s => ¬ Bad s.2) ψ) x D_rest (w, o)
+          dsimp only at hco
+          cases o with
+          | none => simp only [proj, fiberBad, ↓reduceIte, hco]; exact ite_eq_right hBD0
+          | some u =>
+            have hiff : Bad (extendDB x D_rest (some u)) ↔ B u := by
+              simp [B, D0, update_extendDB]
+            simp only [proj, fiberBad, hco, hiff]; rfl
+        have htr_sq := compressedOracleFiber_enter_bound_8 (hV x) hB_frac f hf_vanish
+        rw [hfib_eq]
+        exact htr_sq.trans (mul_le_mul (le_max_left _ _) hf_le (sqNorm_nonneg _) hM0)
+    · have hf0 : f = 0 := by
+        funext ⟨w, o⟩
+        have hψ0 : ψ ⟨⟨x, w⟩, extendDB x D_rest o⟩ = 0 := by
+          by_contra hne
+          exact hsz ((dbSize_none_le_extend x D_rest o).trans (hsupp _ hne))
+        simp [f, proj, hψ0]
+      have hlhs0 :
+          (fun p : W × Option Y =>
+            proj (fun s : COState (X × W) X Y => Bad s.2)
+              (compressedOracle V (proj (fun s => ¬ Bad s.2) ψ))
+              ⟨⟨x, p.1⟩, extendDB x D_rest p.2⟩) = 0 := by
+        funext ⟨w, o⟩
+        have hco := compressedOracle_on_fiber V (proj (fun s => ¬ Bad s.2) ψ) x D_rest (w, o)
+        dsimp only at hco
+        simp only [proj, hco]
+        change (if Bad (extendDB x D_rest o) then compressedOracleFiber (V x) f (w, o) else 0) = 0
+        rw [hf0, (isUnitary_compressedOracleFiber (hV x)).map_zero]; simp
+      rw [hlhs0, sqNorm_zero]
+      exact mul_nonneg hM0 (sqNorm_nonneg _)
+  calc normQ (proj (fun s => Bad s.2) (compressedOracle V (proj (fun s => ¬ Bad s.2) ψ)))
+      = Real.sqrt (sqNorm _) := rfl
+    _ ≤ Real.sqrt (M * sqNorm ψ) := Real.sqrt_le_sqrt hsq
+    _ = Real.sqrt M * normQ ψ := Real.sqrt_mul hM0 _
+
+/-- **Young's-Inequality Combined QROM Progress Bound (`8 * ε_enter`, `(65/64) a^2 + 65 b^2`):**
+Eliminates the wasteful factor of `4×` in `(2 * 16) = 32` down to `(65 / 64) * 8 = 65 / 8`,
+allowing per-round RBR error `(15 / 16) / 2 ^ 259` to achieve exact 128-bit PQ QROM soundness
+`≤ (61 / 64) * (N / 2 ^ 128) ^ 2`! -/
+theorem compressed_oracle_combined_bound_young
+    {D_dig : Type*} [Fintype D_dig] [Nonempty D_dig]
+    {V : X → Y → QState W → QState W} (hV : ∀ x u, IsUnitary (V x u))
+    (alg : QQueryAlgorithm (X × W) X Y)
+    (hO : ∀ k, alg.oracleU k = compressedOracle V)
+    (Bad : (X → Option Y) → Prop) [DecidablePred Bad]
+    (hEmpty : ¬ Bad emptyDB)
+    {C1h C2h ε_rbr : ℝ} (hC1h : 0 ≤ C1h) (hC2h : 0 ≤ C2h) (hε0 : 0 ≤ ε_rbr)
+    (ε_enter ε_leave : ℕ → ℝ)
+    (hεe : ∀ k, 0 ≤ ε_enter k) (hεl : ∀ k, 0 ≤ ε_leave k)
+    (hEnter : ∀ k D x, dbSize D ≤ k → D x = none → ¬ Bad D →
+      Cryptix.CertiFRI.Oracle.FractionLE (fun u : Y => Bad (Function.update D x (some u))) (ε_enter k))
+    (hLeave : ∀ k D x, dbSize D ≤ k → D x = none → Bad D →
+      Cryptix.CertiFRI.Oracle.FractionLE (fun u : Y => ¬ Bad (Function.update D x (some u))) (ε_leave k))
+    (hEnter_le : ∀ k, 8 * ε_enter k ≤
+      C1h * ε_rbr + C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ))
+    (hLeave_le : ∀ k, 20 * ε_leave k ≤
+      C1h * ε_rbr + C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ))
+    (N : ℕ) :
+    measProb (fun s => Bad s.2) (runAlg alg N) ≤
+      (65 / 64 : ℝ) * C1h * (N : ℝ) ^ 2 * ε_rbr +
+      (65 : ℝ) * C2h * (N : ℝ) ^ 3 / (Fintype.card D_dig : ℝ) := by
+  have hDpos : (0 : ℝ) < (Fintype.card D_dig : ℝ) := Nat.cast_pos.mpr Fintype.card_pos
+  let δ : ℕ → ℝ := fun k =>
+    Real.sqrt (C1h * ε_rbr) + Real.sqrt (C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ))
+  have hStep : ∀ k < N,
+      normQ (proj (fun s => Bad s.2)
+        (alg.oracleU k (proj (fun s => ¬ Bad s.2) (liftAdv (alg.advU k) (runAlg alg k))))) ≤
+        δ k * normQ (liftAdv (alg.advU k) (runAlg alg k)) := by
+    intro k _
+    rw [hO k]
+    have htr := compressedOracle_general_transition_bound_8 hV Bad (k := k) (hεe k) (hεl k)
+      (hEnter k) (hLeave k)
+      (liftAdv_preserves_db_support (Inv := fun D => dbSize D ≤ k) (alg.hAdvU k)
+        (runAlg_compressedOracle_dbSize hV alg hO k))
+    have hmax_le : max (8 * ε_enter k) (20 * ε_leave k) ≤
+        C1h * ε_rbr + C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ) :=
+      max_le (hEnter_le k) (hLeave_le k)
+    have hsqrt_le : Real.sqrt (max (8 * ε_enter k) (20 * ε_leave k)) ≤ δ k := by
+      have ha : 0 ≤ C1h * ε_rbr := mul_nonneg hC1h hε0
+      have hb : 0 ≤ C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ) := by positivity
+      have hsq : C1h * ε_rbr + C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ) ≤ (δ k) ^ 2 := by
+        dsimp only [δ]
+        have hcross : 0 ≤ Real.sqrt (C1h * ε_rbr) *
+            Real.sqrt (C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ)) :=
+          mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _)
+        nlinarith [Real.sq_sqrt ha, Real.sq_sqrt hb]
+      calc Real.sqrt (max (8 * ε_enter k) (20 * ε_leave k))
+          ≤ Real.sqrt ((δ k) ^ 2) := Real.sqrt_le_sqrt (hmax_le.trans hsq)
+        _ = δ k := Real.sqrt_sq (add_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _))
+    exact htr.trans (mul_le_mul_of_nonneg_right hsqrt_le (normQ_nonneg _))
+  have hprog := compressed_oracle_progress_prob alg Bad hEmpty δ N hStep
+  have hsplit_sum : ∑ k ∈ Finset.range N, δ k =
+      (∑ _k ∈ Finset.range N, Real.sqrt (C1h * ε_rbr)) +
+      (∑ k ∈ Finset.range N, Real.sqrt (C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ))) :=
+    Finset.sum_add_distrib
+  have hyoung : ∀ a b : ℝ, (a + b) ^ 2 ≤ (65 / 64 : ℝ) * a ^ 2 + 65 * b ^ 2 := fun a b => by
+    nlinarith [sq_nonneg (a - 64 * b)]
+  have hterm1 : (∑ _k ∈ Finset.range N, Real.sqrt (C1h * ε_rbr)) ^ 2 = C1h * (N : ℝ) ^ 2 * ε_rbr := by
+    rw [Finset.sum_const, Finset.card_range, nsmul_eq_mul, mul_pow,
+      Real.sq_sqrt (mul_nonneg hC1h hε0)]
+    ring
+  have hterm2 := sum_sqrt_succ_sq_le (Ycard := (Fintype.card D_dig : ℝ)) hC2h hDpos N
+  calc measProb (fun s => Bad s.2) (runAlg alg N)
+      ≤ (∑ k ∈ Finset.range N, δ k) ^ 2 := hprog
+    _ ≤ (65 / 64 : ℝ) * (∑ _k ∈ Finset.range N, Real.sqrt (C1h * ε_rbr)) ^ 2 +
+        65 * (∑ k ∈ Finset.range N,
+          Real.sqrt (C2h * ((k + 1 : ℕ) : ℝ) / (Fintype.card D_dig : ℝ))) ^ 2 := by
+        rw [hsplit_sum]; exact hyoung _ _
+    _ ≤ (65 / 64 : ℝ) * (C1h * (N : ℝ) ^ 2 * ε_rbr) +
+        65 * (C2h * (N : ℝ) ^ 3 / (Fintype.card D_dig : ℝ)) :=
+        add_le_add (le_of_eq (by rw [hterm1])) (mul_le_mul_of_nonneg_left hterm2 (by norm_num))
+    _ = (65 / 64 : ℝ) * C1h * (N : ℝ) ^ 2 * ε_rbr +
+        (65 : ℝ) * C2h * (N : ℝ) ^ 3 / (Fintype.card D_dig : ℝ) := by
+        ring
+
+end TightEnterAndYoung
+
+set_option maxRecDepth 4000 in
+/-- Tight 128-bit PQ arithmetic bound for `ε_rbr = (15 / 16) / 2 ^ 259`:
+`(65 / 64) * 8 * N^2 * ((15 / 16) / 2^259) + (65 * 100) * N^3 / |Digest64| ≤ (61 / 64) * (N / 2^128)^2`
+for all `N ≤ 2^128` (plus `ErrRec ≤ 1/64` gives `≤ (62 / 64) * (N / 2^128)^2 < 1`!). -/
+theorem whir_qrom_128_arith_259 {N : ℕ} (hN : N ≤ 2 ^ 128) :
+    (65 / 64 : ℝ) * 8 * (N : ℝ) ^ 2 * ((15 / 16 : ℝ) / (2 : ℝ) ^ 259) +
+      (65 : ℝ) * 100 * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) ≤
+      (61 / 64 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
+  rw [card_digest64]
+  have hN_r : (N : ℝ) ≤ (2 : ℝ) ^ 128 := by
+    have h := (Nat.cast_le (α := ℝ)).mpr hN
+    rwa [Nat.cast_pow, Nat.cast_ofNat] at h
+  have h256 : (2 : ℝ) ^ 256 = ((2 : ℝ) ^ 128) ^ 2 := by rw [← pow_mul]
+  have h259 : (2 : ℝ) ^ 259 = 8 * ((2 : ℝ) ^ 128) ^ 2 := by
+    rw [show (259 : ℕ) = 3 + 256 by decide, pow_add, h256, show (2 : ℝ) ^ 3 = 8 by norm_num]
+  have h512 : ((2 ^ 512 : ℕ) : ℝ) = (2 : ℝ) ^ 256 * ((2 : ℝ) ^ 128) ^ 2 := by
+    rw [Nat.cast_pow, Nat.cast_ofNat, ← h256, ← pow_add]
+  have h128pos : (0 : ℝ) < (2 : ℝ) ^ 128 := by positivity
+  have h256pos : (0 : ℝ) < (2 : ℝ) ^ 256 := by positivity
+  have ht1 : (65 / 64 : ℝ) * 8 * (N : ℝ) ^ 2 * ((15 / 16 : ℝ) / (2 : ℝ) ^ 259) =
+      (975 / 1024 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
+    rw [h259, div_pow]
+    generalize (2 : ℝ) ^ 128 = T at h128pos ⊢
+    field_simp [h128pos.ne']; ring
+  have h6500 : (6500 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256 ≤ 1 / 1024 := by
+    have h1024pos : (0 : ℝ) < (1024 : ℝ) := by norm_num
+    rw [div_le_div_iff₀ h256pos h1024pos, one_mul]
+    have hmul : (6500 : ℝ) * 1024 ≤ (2 : ℝ) ^ 23 := by norm_num
+    have hpow : (2 : ℝ) ^ 23 * (2 : ℝ) ^ 128 ≤ (2 : ℝ) ^ 256 := by
+      rw [← pow_add]
+      exact pow_le_pow_right₀ (by norm_num : (1 : ℝ) ≤ 2) (by decide : 23 + 128 ≤ 256)
+    calc (6500 : ℝ) * (N : ℝ) * 1024
+        = ((6500 : ℝ) * 1024) * (N : ℝ) := by ring
+      _ ≤ (2 : ℝ) ^ 23 * (2 : ℝ) ^ 128 :=
+          mul_le_mul hmul hN_r (Nat.cast_nonneg _) (by positivity)
+      _ ≤ (2 : ℝ) ^ 256 := hpow
+  have ht2 : (65 : ℝ) * 100 * (N : ℝ) ^ 3 / ((2 ^ 512 : ℕ) : ℝ) ≤
+      (1 / 1024 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
+    rw [h512, div_pow]
+    have hrew : (65 : ℝ) * 100 * (N : ℝ) ^ 3 / ((2 : ℝ) ^ 256 * ((2 : ℝ) ^ 128) ^ 2) =
+        ((6500 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256) * ((N : ℝ) ^ 2 / ((2 : ℝ) ^ 128) ^ 2) := by
+      generalize (2 : ℝ) ^ 256 = U at h256pos ⊢
+      generalize (2 : ℝ) ^ 128 = T at h128pos ⊢
+      field_simp [h256pos.ne', h128pos.ne']; ring
+    rw [hrew]
+    exact mul_le_mul_of_nonneg_right h6500 (div_nonneg (sq_nonneg _) (sq_nonneg _))
+  exact (add_le_add (le_of_eq ht1) ht2).trans_eq (by ring)
+
+/-! ### Round-Count-Parameterized Schedule & Oracle (`R ≥ 2`, matching `R = 4` identically!) -/
+
+/-- PoW-coupled squeeze rounds for an `R`-round WHIR ladder (`k = 3`, `ood = 2`):
+`{8, 14, ..., 6*(R-1) + 2, 6*R + 1}` (e.g. `R=4: {8,14,20,25}`, `R=5: {8,14,20,26,31}`,
+`R=6: {8,14,20,26,32,37}`). -/
+def isWhirPowRoundFor (R : ℕ) (r : UInt64) : Bool :=
+  (1 ≤ R && r.toNat == 6 * R + 1) || (8 ≤ r.toNat && r.toNat < 6 * R && r.toNat % 6 == 2)
+
+/-- Non-PoW absorb-coupled squeeze rounds for an `R`-round WHIR ladder (`k = 3`, `ood = 2`,
+`fln ≤ 9`): setup `{1, 2}`, intermediate `{6*i+3..6*i+6}` for `i < R-1`, final sumcheck
+`{6*(R-1)+3..6*(R-1)+5}`, and terminal sumcheck `{6*R+2..6*R+10}`. -/
+def isWhirAbsSqzRoundFor (R : ℕ) (r : UInt64) : Bool :=
+  (1 ≤ r.toNat && r.toNat ≤ 2) ||
+  (3 ≤ r.toNat && r.toNat ≤ 6 * (R - 1) &&
+    (r.toNat % 6 == 3 || r.toNat % 6 == 4 || r.toNat % 6 == 5 || r.toNat % 6 == 0)) ||
+  (6 * (R - 1) + 3 ≤ r.toNat && r.toNat ≤ 6 * (R - 1) + 5) ||
+  (6 * R + 2 ≤ r.toNat && r.toNat ≤ 6 * R + 10)
+
+theorem isWhirPowRoundFor_disjoint_absSqz {R : ℕ} {r : UInt64}
+    (habs : isWhirAbsSqzRoundFor R r = true) : isWhirPowRoundFor R r = false := by
+  apply Bool.eq_false_iff.mpr
+  intro hpow
+  unfold isWhirAbsSqzRoundFor at habs
+  unfold isWhirPowRoundFor at hpow
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at habs hpow
+  omega
+
+theorem isWhirPowRoundFor_four (r : UInt64) : isWhirPowRoundFor 4 r = isWhirPowRound r := by
+  unfold isWhirPowRoundFor isWhirPowRound
+  apply Bool.eq_iff_iff.mpr
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+  constructor
+  · rintro (⟨_, h⟩ | ⟨⟨h1, h2⟩, h3⟩)
+    · right; apply UInt64.toNat_inj.mp; simpa using h
+    · have hcases : r.toNat = 8 ∨ r.toNat = 14 ∨ r.toNat = 20 := by omega
+      rcases hcases with h8 | h14 | h20
+      · left; left; left; apply UInt64.toNat_inj.mp; exact h8
+      · left; left; right; apply UInt64.toNat_inj.mp; exact h14
+      · left; right; apply UInt64.toNat_inj.mp; exact h20
+  · rintro (((rfl | rfl) | rfl) | rfl) <;> decide
+
+theorem isWhirAbsSqzRoundFor_four (r : UInt64) :
+    isWhirAbsSqzRoundFor 4 r = isWhirAbsSqzRound r := by
+  unfold isWhirAbsSqzRoundFor isWhirAbsSqzRound
+  apply Bool.eq_iff_iff.mpr
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+  omega
+
+/-- **Round-count-parameterized hash-only `WhirHashOracle` backed by `D : WhirQromX → Option WhirQromY`**
+(`R = 4` matches `whirOracleOfDb D` identically; supports `R ∈ {4, 5, 6}` and any `R ≥ 2`!). -/
+noncomputable def whirOracleOfDbFor (R : ℕ) (D : WhirQromX → Option WhirQromY) : WhirHashOracle :=
+  whirOracleOfPreds (isWhirPowRoundFor R) (isWhirAbsSqzRoundFor R) D
+
+theorem whirOracleOfDbFor_four_eq (D : WhirQromX → Option WhirQromY) :
+    whirOracleOfDbFor 4 D = whirOracleOfDb D := by
+  unfold whirOracleOfDbFor whirOracleOfDb
+  rw [funext isWhirPowRoundFor_four, funext isWhirAbsSqzRoundFor_four]
+
+theorem whirOracleOfDbFor_compressPair_some {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    {dom : Blake2bDomain} {l r : Digest64} {y : WhirQromY}
+    (hy : D (.compress dom l r) = some y) :
+    (whirOracleOfDbFor R D).compressPair dom l r = y 0 := by
+  change (match D (.compress dom l r) with | some y => y 0 | none => whirFallbackDigest) = y 0
+  rw [hy]
+
+theorem whirOracleOfDbFor_hashBytes_ne_sqz {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    {dom : Blake2bDomain} {bs : ByteArray} {y : WhirQromY}
+    (hdom : dom ≠ .whirSqueeze) (hsz : bs.size ≤ whirMaxHashBytes)
+    (hy : D (.hash dom (BoundedBytes.ofByteArray bs hsz)) = some y) :
+    (whirOracleOfDbFor R D).hashBytes dom bs = y 0 := by
+  have hbeq : (dom == .whirSqueeze) = false := beq_false_of_ne hdom
+  unfold whirOracleOfDbFor whirOracleOfPreds; dsimp only
+  rw [hbeq, ite_eq_right Bool.false_ne_true, dite_eq_left hsz, hy]
+
+theorem whirOracleOfDbFor_hashBytes_sqz_other {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    {r ctr : UInt64} {st : Digest64} {y : WhirQromY}
+    (hrPow : isWhirPowRoundFor R r = false) (hrAbs : isWhirAbsSqzRoundFor R r = false)
+    (hctr : ctr.toNat < 24) (hy : D (squeezeBaseKey r st) = some y) :
+    (whirOracleOfDbFor R D).hashBytes .whirSqueeze (squeezeMsg r st ctr) = y ⟨ctr.toNat, by omega⟩ := by
+  unfold whirOracleOfDbFor whirOracleOfPreds; dsimp only
+  rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
+    decodeSqueezeMsg_squeezeMsg]
+  dsimp only
+  rw [dite_eq_left hctr, hrPow, ite_eq_right Bool.false_ne_true, hrAbs,
+    ite_eq_right Bool.false_ne_true, hy]
+
+theorem whirOracleOfDbFor_hashBytes_sqz_abs {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    {r ctr : UInt64} {st : Digest64} {yAbs : WhirQromY}
+    (hrAbs : isWhirAbsSqzRoundFor R r = true) (hctr : ctr.toNat < 24)
+    (hap : absorbParentYOfDb D r st = some yAbs) :
+    (whirOracleOfDbFor R D).hashBytes .whirSqueeze (squeezeMsg r st ctr) =
+      yAbs ⟨ctr.toNat + 1, by omega⟩ := by
+  have hrPow := isWhirPowRoundFor_disjoint_absSqz hrAbs
+  unfold whirOracleOfDbFor whirOracleOfPreds; dsimp only
+  rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
+    decodeSqueezeMsg_squeezeMsg]
+  dsimp only
+  rw [dite_eq_left hctr, hrPow, ite_eq_right Bool.false_ne_true, hrAbs, ite_eq_left rfl, hap]
+
+theorem whirOracleOfDbFor_hashBytes_sqz_pow {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    {r ctr : UInt64} {st : Digest64} {yPow : WhirQromY}
+    (hrPow : isWhirPowRoundFor R r = true) (hctr : ctr.toNat < 24)
+    (hpp : powParentOfDb D r st = some yPow) :
+    (whirOracleOfDbFor R D).hashBytes .whirSqueeze (squeezeMsg r st ctr) =
+      yPow ⟨ctr.toNat + 1, by omega⟩ := by
+  unfold whirOracleOfDbFor whirOracleOfPreds; dsimp only
+  rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
+    decodeSqueezeMsg_squeezeMsg]
+  dsimp only
+  rw [dite_eq_left hctr, hrPow, ite_eq_left rfl, hpp]
+
+theorem whirOracleOfDbFor_hashBytes_sqz_ge24 {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    {r ctr : UInt64} {st : Digest64} (hctr : ¬ ctr.toNat < 24) :
+    (whirOracleOfDbFor R D).hashBytes .whirSqueeze (squeezeMsg r st ctr) = whirFallbackDigest := by
+  unfold whirOracleOfDbFor whirOracleOfPreds; dsimp only
+  rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
+    decodeSqueezeMsg_squeezeMsg]
+  dsimp only; rw [dite_eq_right hctr]
+
+attribute [irreducible] whirOracleOfDbFor
+
+/-- Exact alignment between `whirClimbFold (whirOracleOfDbFor R D)` and `dbExtractMerkleNode`. -/
+theorem dbExtractMerkleNode_of_climb_for {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    (hNoCol : ¬ DbHasCollision whirObs D) {root : Digest64} :
+    ∀ (path : List Digest64) (idx : Nat) (d : Digest64),
+      whirClimbFold (whirOracleOfDbFor R D) idx d path = root →
+      (∀ p ∈ whirClimbPairs (whirOracleOfDbFor R D) idx d path,
+        (D (.compress .whirNode p.1 p.2)).isSome) →
+      dbExtractMerkleNode D root path.length idx = some d := by
+  intro path
+  induction path with
+  | nil =>
+    intro idx d hclimb _
+    simp only [whirClimbFold] at hclimb
+    change some root = some d
+    rw [hclimb]
+  | cons sib rest ih =>
+    intro idx d hclimb hrec
+    simp only [whirClimbFold] at hclimb
+    by_cases hmod : idx % 2 = 0
+    · simp only [hmod, ↓reduceIte] at hclimb
+      have hrecPair : (D (.compress .whirNode d sib)).isSome :=
+        hrec (d, sib) (by simp only [whirClimbPairs, hmod, ↓reduceIte, List.mem_cons, true_or])
+      obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp hrecPair
+      have hparEq : (whirOracleOfDbFor R D).compressPair .whirNode d sib = y 0 :=
+        whirOracleOfDbFor_compressPair_some hy
+      have hih := ih (idx / 2) _ hclimb (fun p hp =>
+        hrec p (by simp only [whirClimbPairs, hmod, ↓reduceIte, List.mem_cons]; exact Or.inr hp))
+      rw [List.length_cons]
+      change (dbExtractMerkleNode D root rest.length (idx / 2)).bind
+          (fun par => dbMerkleChild D par idx) = some d
+      rw [hih, Option.bind_some, hparEq]
+      unfold dbMerkleChild
+      rw [dbPreimage_of_eq hNoCol hy]
+      simp only [merkleChildOfOpt, beq_self_eq_true, ↓reduceIte, hmod]
+    · simp only [hmod, ↓reduceIte] at hclimb
+      have hrecPair : (D (.compress .whirNode sib d)).isSome :=
+        hrec (sib, d) (by simp only [whirClimbPairs, hmod, ↓reduceIte, List.mem_cons, true_or])
+      obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp hrecPair
+      have hparEq : (whirOracleOfDbFor R D).compressPair .whirNode sib d = y 0 :=
+        whirOracleOfDbFor_compressPair_some hy
+      have hih := ih (idx / 2) _ hclimb (fun p hp =>
+        hrec p (by simp only [whirClimbPairs, hmod, ↓reduceIte, List.mem_cons]; exact Or.inr hp))
+      rw [List.length_cons]
+      change (dbExtractMerkleNode D root rest.length (idx / 2)).bind
+          (fun par => dbMerkleChild D par idx) = some d
+      rw [hih, Option.bind_some, hparEq]
+      unfold dbMerkleChild
+      rw [dbPreimage_of_eq hNoCol hy]
+      simp only [merkleChildOfOpt, beq_self_eq_true, ↓reduceIte, hmod]
+
+/-- Exact alignment between an accepted `prunedMmcs` opening under `whirOracleOfDbFor R D`
+and `dbExtractMerkleLeaf`. -/
+theorem dbExtractMerkleLeaf_of_prunedOpening_for {R : ℕ} {D : WhirQromX → Option WhirQromY}
+    (hNoCol : ¬ DbHasCollision whirObs D) {leafDom : Blake2bDomain} (hdom : leafDom ≠ .whirSqueeze)
+    {root : Digest64} {logLeaves : Nat}
+    {indices : Array Nat} {openedRows : Array (Array (Array ByteArray))}
+    {proof : PrunedPaths Digest64}
+    (hacc : (prunedMmcs (whirMerkleHasherWith (whirOracleOfDbFor R D) leafDom)).verifyMultiBatch root
+      #[{ width := 1, logHeight := logLeaves }] indices openedRows proof = true)
+    {q idx : Nat} {leaf : ByteArray}
+    (hi : indices[q]? = some idx) (hr : openedRows[q]? = some #[#[leaf]])
+    (hsz : leaf.size ≤ whirMaxHashBytes)
+    (hrecLeaf : (D (.hash leafDom (BoundedBytes.ofByteArray leaf hsz))).isSome)
+    (hrecNodes : ∀ paths path,
+      restorePaths (whirMerkleHasherWith (whirOracleOfDbFor R D) leafDom)
+        #[{ width := 1, logHeight := logLeaves }] indices openedRows proof = some paths →
+      paths[q]? = some path →
+      ∀ p ∈ whirClimbPairs (whirOracleOfDbFor R D) idx
+        ((whirOracleOfDbFor R D).hashBytes leafDom leaf) path,
+        (D (.compress .whirNode p.1 p.2)).isSome) :
+    dbExtractMerkleLeaf D leafDom root logLeaves idx = some leaf := by
+  obtain ⟨paths, hrest, hver⟩ := prunedMmcs_accepts hacc
+  have hv := hver
+  simp only [Merkle.verifyOpenings, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
+    List.mem_range] at hv
+  have hqLt : q < indices.size := (Array.getElem?_eq_some_iff.mp hi).1
+  have hop := hv.2 q hqLt
+  rw [hi, hr] at hop
+  cases hp : paths[q]? with
+  | none => simp [hp] at hop
+  | some path =>
+    simp only [hp] at hop
+    obtain ⟨_, hlen, hroot⟩ := Merkle.verifyOpening_eq_true hop
+    have hmax : Merkle.maxLogHeight [{ width := 1, logHeight := logLeaves }] = logLeaves := by
+      simp [Merkle.maxLogHeight]
+    have hgd : Merkle.groupDigest (whirMerkleHasherWith (whirOracleOfDbFor R D) leafDom)
+        [{ width := 1, logHeight := logLeaves }] [#[leaf]] logLeaves =
+        (whirOracleOfDbFor R D).hashBytes leafDom leaf := by
+      simp [Merkle.groupDigest, Merkle.groupRows, whirMerkleHasherWith]
+    have hlenEq : path.length = logLeaves := by simpa [hmax] using hlen
+    have hclimb : whirClimbFold (whirOracleOfDbFor R D) idx
+        ((whirOracleOfDbFor R D).hashBytes leafDom leaf) path = root := by
+      have hclimbAux : ∀ (p : List Digest64) (h idx' : Nat) (dig : Digest64),
+          p.length ≤ h → h ≤ logLeaves →
+          Merkle.climb (whirMerkleHasherWith (whirOracleOfDbFor R D) leafDom)
+            [{ width := 1, logHeight := logLeaves }] [#[leaf]] h idx' dig p =
+          whirClimbFold (whirOracleOfDbFor R D) idx' dig p := by
+        intro p
+        induction p with
+        | nil => intros; rfl
+        | cons sib rest ih =>
+          intro h idx' dig hpl hle
+          have hlt : h - 1 < logLeaves := by simp at hpl; omega
+          have hhf : Merkle.hasHeight [{ width := 1, logHeight := logLeaves }] (h - 1) = false := by
+            simp [Merkle.hasHeight, Nat.ne_of_gt hlt]
+          simp only [Merkle.climb, Merkle.inject, hhf, Bool.false_eq_true, ↓reduceIte,
+            Merkle.parent, whirMerkleHasherWith, whirClimbFold]
+          split_ifs
+          · exact ih (h - 1) (idx' / 2) _ (by simp at hpl; omega) (by omega)
+          · exact ih (h - 1) (idx' / 2) _ (by simp at hpl; omega) (by omega)
+      have h1 : Merkle.climb (whirMerkleHasherWith (whirOracleOfDbFor R D) leafDom)
+          [{ width := 1, logHeight := logLeaves }] [#[leaf]] logLeaves idx
+          ((whirOracleOfDbFor R D).hashBytes leafDom leaf) path = root := by
+        simpa [hmax, hgd] using hroot
+      rw [hclimbAux path logLeaves idx _ hlenEq.le le_rfl] at h1
+      exact h1
+    have hnode := dbExtractMerkleNode_of_climb_for (R := R) hNoCol path idx _ hclimb
+      (hrecNodes paths path hrest hp)
+    rw [hlenEq] at hnode
+    obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp hrecLeaf
+    have hdig : (whirOracleOfDbFor R D).hashBytes leafDom leaf = y 0 :=
+      whirOracleOfDbFor_hashBytes_ne_sqz hdom hsz hy
     unfold dbExtractMerkleLeaf
     rw [hnode, Option.bind_some, hdig, dbPreimage_of_eq hNoCol hy]
     simp only [merkleLeafOfOpt, beq_self_eq_true, ↓reduceIte, BoundedBytes.toByteArray_ofByteArray]

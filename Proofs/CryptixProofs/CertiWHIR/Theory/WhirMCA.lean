@@ -858,6 +858,344 @@ theorem cdhz25ZkWhirLadder_fullQrom_ok : cdhz25ZkWhirLadder.FullQromOK := by
     rcases hr with rfl | rfl | rfl | rfl <;>
       exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+/-! ## 5. Tight `(7 / 8) / 2^259` QROM Certificates for Option D2 (`R ∈ {5, 6}`)
+
+Pairing with the tight `8 * ε` fiber transition bound and Young's-inequality QROM
+composition (`(65 / 64) * 8 * ((15 / 16) / 2^259) = (975 / 1024) / 2^256`) preserves the
+exact 128-bit PQ QROM soundness guarantee `measProb Forge ≤ ((Q + Nv) / 2^128)^2` while
+keeping `Hop 4` `v7-J` ZK (`[63, 48, 40, 35, 31]`, `qpow = 32`) and `CDHZ25` ZK (`[64, 49, 41, 35, 31]`, `qpow = 34`)
+strictly `< 512,000 B`.
+-/
+
+namespace WhirRoundCert
+
+/-- Pure-`Nat` QROM validity check for one WHIR round targeting `ε_rbr ≤ (7 / 8) / 2 ^ 259`
+(omits the unused `s = 0` `lineMcaNum`, since the QROM proof consumes `step0OK259` at round 0
+and `subFoldOK259 1, 2, 3` at every round). -/
+def QromOK (r : WhirRoundCert) : Prop :=
+  r.cert.OK ∧
+  r.cert.n * r.cert.D < r.cert.thrLo ^ 2 ∧
+  r.qpow ≤ 259 ∧
+  r.cert.thrHi ^ r.numQueries * 8 * 2 ^ (259 - r.qpow) ≤ 7 * r.cert.n ^ r.numQueries
+
+/-- Combined sub-fold MCA + Johnson-list sumcheck check for sub-step `s ∈ {1, 2, 3}` at `(7/8)/2^259`. -/
+def subFoldOK259 (r : WhirRoundCert) (s : ℕ) : Prop :=
+  let n' := r.cert.n / 2 ^ s
+  let d' := r.cert.d / 2 ^ s
+  let A' := (r.cert.thrLo + 2 ^ s - 1) / 2 ^ s
+  let lj := johnsonListBound r.cert.n r.cert.d r.cert.thrLo
+  n' * (d' - 1) < A' ^ 2 ∧
+  d' ≤ A' ∧
+  8 * 2 ^ 259 * (r.subLineMcaNum s + 2 * lj) ≤ 7 * Goldilocks.order ^ 5
+
+/-- Combined Step-0 check (`colMca 2` + `colMca 20` + `20 * L_J` claim peeling) at `(7/8)/2^259`. -/
+def step0OK259 (r : WhirRoundCert) : Prop :=
+  r.QromOK ∧
+  8 * 2 ^ 259 * (r.colMcaNum 2 + r.colMcaNum 20 +
+    20 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo) ≤ 7 * Goldilocks.order ^ 5
+
+/-- Combined OOD list-uniqueness (`≤ (7/8)/2^259`) + `shiftRand` Johnson-list batching
+(`≤ (1/32)/2^259`) check for round `r`. -/
+def oodShiftOK259 (r : WhirRoundCert) : Prop :=
+  let lj := johnsonListBound r.cert.n r.cert.d r.cert.thrLo
+  8 * 2 ^ 259 * (lj.choose 2 * (r.cert.d - 1)) ≤ 7 * Goldilocks.order ^ 5 ∧
+  32 * 2 ^ 259 * (200 * lj) ≤ Goldilocks.order ^ 5
+
+instance (r : WhirRoundCert) : Decidable r.QromOK := by
+  unfold QromOK; infer_instance
+
+instance (r : WhirRoundCert) (s : ℕ) : Decidable (r.subFoldOK259 s) := by
+  unfold subFoldOK259; infer_instance
+
+instance (r : WhirRoundCert) : Decidable r.step0OK259 := by
+  unfold step0OK259; infer_instance
+
+instance (r : WhirRoundCert) : Decidable r.oodShiftOK259 := by
+  unfold oodShiftOK259; infer_instance
+
+set_option maxRecDepth 4000 in
+/-- **Query soundness bound extracted from `WhirRoundCert.QromOK`:**
+`(thrHi / n) ^ q / 2 ^ qpow ≤ (7 / 8) / 2 ^ 259`. -/
+theorem query_err_le_259 {r : WhirRoundCert} (h : r.QromOK) :
+    ((r.cert.thrHi : ℝ) / r.cert.n) ^ r.numQueries / (2 : ℝ) ^ r.qpow ≤
+      (7 / 8 : ℝ) / (2 : ℝ) ^ 259 := by
+  obtain ⟨_, _, hqp, hq⟩ := h
+  have hn : (0 : ℝ) < r.cert.n := by exact_mod_cast WhirCert.n_pos (c := r.cert)
+  have h2q : (0 : ℝ) < (2 : ℝ) ^ r.qpow := by positivity
+  have h259 : (0 : ℝ) < (2 : ℝ) ^ 259 := by positivity
+  have hsplit : (2 : ℝ) ^ 259 = (2 : ℝ) ^ r.qpow * (2 : ℝ) ^ (259 - r.qpow) := by
+    rw [← pow_add, Nat.add_sub_of_le hqp]
+  have hqr : (r.cert.thrHi : ℝ) ^ r.numQueries * 8 * (2 : ℝ) ^ (259 - r.qpow) ≤
+      7 * (r.cert.n : ℝ) ^ r.numQueries := by exact_mod_cast hq
+  rw [div_pow, div_div, div_le_div_iff₀ (mul_pos (pow_pos hn _) h2q) h259, hsplit]
+  have hpos : (0 : ℝ) < (2 : ℝ) ^ r.qpow := h2q
+  generalize (2 : ℝ) ^ r.qpow = P at hpos ⊢
+  generalize (2 : ℝ) ^ (259 - r.qpow) = Q at hqr ⊢
+  nlinarith
+
+set_option maxRecDepth 4000 in
+theorem step0_err_le_259 {r : WhirRoundCert} (h : r.step0OK259) :
+    ((r.colMcaNum 2 + r.colMcaNum 20 +
+      20 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (7 / 8 : ℝ) / (2 : ℝ) ^ 259 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 259 := by positivity
+  have hr : (8 : ℝ) * (2 : ℝ) ^ 259 *
+      ((r.colMcaNum 2 + r.colMcaNum 20 +
+        20 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) ≤
+      7 * (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.2
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 259 = T at hr ⊢
+  linarith
+
+set_option maxRecDepth 4000 in
+theorem subFold_err_le_259 {r : WhirRoundCert} {s : ℕ} (h : r.subFoldOK259 s) :
+    ((r.subLineMcaNum s + 2 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (7 / 8 : ℝ) / (2 : ℝ) ^ 259 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 259 := by positivity
+  have hr : (8 : ℝ) * (2 : ℝ) ^ 259 *
+      ((r.subLineMcaNum s + 2 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) ≤
+      7 * (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.2.2
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 259 = T at hr ⊢
+  linarith
+
+set_option maxRecDepth 4000 in
+theorem ood_err_le_259 {r : WhirRoundCert} (h : r.oodShiftOK259) :
+    (((johnsonListBound r.cert.n r.cert.d r.cert.thrLo).choose 2 * (r.cert.d - 1) : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (7 / 8 : ℝ) / (2 : ℝ) ^ 259 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 259 := by positivity
+  have hr : (8 : ℝ) * (2 : ℝ) ^ 259 *
+      (((johnsonListBound r.cert.n r.cert.d r.cert.thrLo).choose 2 * (r.cert.d - 1) : ℕ) : ℝ) ≤
+      7 * (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.1
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 259 = T at hr ⊢
+  linarith
+
+set_option maxRecDepth 4000 in
+theorem shift_err_le_1_32_259 {r : WhirRoundCert} (h : r.oodShiftOK259) :
+    ((200 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) /
+      (Fintype.card Fp5Model : ℝ) ≤ (1 / 32 : ℝ) / (2 : ℝ) ^ 259 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 259 := by positivity
+  have hr : (32 : ℝ) * (2 : ℝ) ^ 259 *
+      ((200 * johnsonListBound r.cert.n r.cert.d r.cert.thrLo : ℕ) : ℝ) ≤
+      (Goldilocks.order : ℝ) ^ 5 := by exact_mod_cast h.2
+  rw [hcard, div_le_div_iff₀ hP hT]
+  generalize (2 : ℝ) ^ 259 = T at hr ⊢
+  linarith
+
+end WhirRoundCert
+
+/-- Full unified-QROM certificate validity for any `R`-round WHIR ladder (`R ∈ {4, 5, 6}`)
+targeting `(7 / 8) / 2 ^ 259` per-round RBR error. -/
+def WhirLadderCert.FullQrom259OK (lad : WhirLadderCert) : Prop :=
+  lad.oodSamples ≥ 1 ∧
+  lad.rounds ≠ [] ∧
+  (∀ rc0 rest, lad.rounds = rc0 :: rest → rc0.step0OK259) ∧
+  ∀ r ∈ lad.rounds,
+    r.qpow = lad.qpow ∧ r.QromOK ∧
+    r.subFoldOK259 1 ∧ r.subFoldOK259 2 ∧ r.subFoldOK259 3 ∧ r.oodShiftOK259
+
+/-! ### Option D2 `Hop 4` Ladders (`R = 5`, `m = 22, C = 20, b0 = 8, k = 3, s = 1, fln = 7`) -/
+
+def hop4V7JZkRound0 : WhirRoundCert := ⟨⟨23,  8, 82266, 68719472639⟩, 63, 32⟩
+def hop4V7JZkRound1 : WhirRoundCert := ⟨⟨20, 10, 26627, 34359721983⟩, 48, 32⟩
+def hop4V7JZkRound2 : WhirRoundCert := ⟨⟨17, 12, 14835, 17179803647⟩, 40, 32⟩
+def hop4V7JZkRound3 : WhirRoundCert := ⟨⟨14, 14, 13856,  8589672443⟩, 35, 32⟩
+def hop4V7JZkRound4 : WhirRoundCert := ⟨⟨11, 16,  9194,  4293918591⟩, 31, 32⟩
+
+def hop4V7JZkWhirLadder : WhirLadderCert :=
+  { initLogMsg := 23, initLogBlowup := 8, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 8, oodSamples := 2, qpow := 32,
+    rounds := [hop4V7JZkRound0, hop4V7JZkRound1, hop4V7JZkRound2, hop4V7JZkRound3, hop4V7JZkRound4] }
+
+def hop4Cdhz25ZkRound0 : WhirRoundCert := ⟨⟨23,  8, 103825, 68719472639⟩, 64, 34⟩
+def hop4Cdhz25ZkRound1 : WhirRoundCert := ⟨⟨20, 10,  42386, 34359721983⟩, 49, 34⟩
+def hop4Cdhz25ZkRound2 : WhirRoundCert := ⟨⟨17, 12,  27628, 17179803647⟩, 41, 34⟩
+def hop4Cdhz25ZkRound3 : WhirRoundCert := ⟨⟨14, 14,  15740,  8589672443⟩, 35, 34⟩
+def hop4Cdhz25ZkRound4 : WhirRoundCert := ⟨⟨11, 16,   9195,  4293918591⟩, 31, 34⟩
+
+def hop4Cdhz25ZkWhirLadder : WhirLadderCert :=
+  { initLogMsg := 23, initLogBlowup := 8, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 8, oodSamples := 2, qpow := 34,
+    rounds := [hop4Cdhz25ZkRound0, hop4Cdhz25ZkRound1, hop4Cdhz25ZkRound2, hop4Cdhz25ZkRound3, hop4Cdhz25ZkRound4] }
+
+def hop4V7JTransRound0 : WhirRoundCert := ⟨⟨22,  8, 80800, 68719468543⟩, 64, 28⟩
+def hop4V7JTransRound1 : WhirRoundCert := ⟨⟨19, 10, 28271, 34359705599⟩, 49, 28⟩
+def hop4V7JTransRound2 : WhirRoundCert := ⟨⟨16, 12, 18642, 17179738111⟩, 41, 28⟩
+def hop4V7JTransRound3 : WhirRoundCert := ⟨⟨13, 14, 10306,  8589410287⟩, 35, 28⟩
+def hop4V7JTransRound4 : WhirRoundCert := ⟨⟨10, 16,  7481,  4292869631⟩, 31, 28⟩
+
+def hop4V7JTransWhirLadder : WhirLadderCert :=
+  { initLogMsg := 22, initLogBlowup := 8, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 7, oodSamples := 2, qpow := 28,
+    rounds := [hop4V7JTransRound0, hop4V7JTransRound1, hop4V7JTransRound2, hop4V7JTransRound3, hop4V7JTransRound4] }
+
+def hop4Cdhz25TransRound0 : WhirRoundCert := ⟨⟨22,  8, 107800, 68719468543⟩, 66, 28⟩
+def hop4Cdhz25TransRound1 : WhirRoundCert := ⟨⟨19, 10,  50050, 34359705599⟩, 51, 28⟩
+def hop4Cdhz25TransRound2 : WhirRoundCert := ⟨⟨16, 12,  26850, 17179738111⟩, 42, 28⟩
+def hop4Cdhz25TransRound3 : WhirRoundCert := ⟨⟨13, 14,  16100,  8589410287⟩, 36, 28⟩
+def hop4Cdhz25TransRound4 : WhirRoundCert := ⟨⟨10, 16,  11650,  4292869631⟩, 32, 28⟩
+
+def hop4Cdhz25TransWhirLadder : WhirLadderCert :=
+  { initLogMsg := 22, initLogBlowup := 8, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 7, oodSamples := 2, qpow := 28,
+    rounds := [hop4Cdhz25TransRound0, hop4Cdhz25TransRound1, hop4Cdhz25TransRound2, hop4Cdhz25TransRound3, hop4Cdhz25TransRound4] }
+
+/-! ### Option D2 `Hop 3` Transparent Ladders (`R ∈ {5, 6}`, `C = 20, k = 3, s = 1, qpow = 28`) -/
+
+def hop3V7J1ShRound0 : WhirRoundCert := ⟨⟨24,  5, 103241, 194368026205⟩, 100, 28⟩
+def hop3V7J1ShRound1 : WhirRoundCert := ⟨⟨21,  7,  40444,  97183992828⟩,  69, 28⟩
+def hop3V7J1ShRound2 : WhirRoundCert := ⟨⟨18,  9,  30334,  48591915317⟩,  54, 28⟩
+def hop3V7J1ShRound3 : WhirRoundCert := ⟨⟨15, 11,  17203,  24295633269⟩,  44, 28⟩
+def hop3V7J1ShRound4 : WhirRoundCert := ⟨⟨12, 13,   8832,  12146518998⟩,  37, 28⟩
+
+def hop3V7J1ShWhirLadder : WhirLadderCert :=
+  { initLogMsg := 24, initLogBlowup := 5, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 9, oodSamples := 2, qpow := 28,
+    rounds := [hop3V7J1ShRound0, hop3V7J1ShRound1, hop3V7J1ShRound2, hop3V7J1ShRound3, hop3V7J1ShRound4] }
+
+def hop3V7J5ShRound0 : WhirRoundCert := ⟨⟨26,  5, 116750, 194368030550⟩, 101, 28⟩
+def hop3V7J5ShRound1 : WhirRoundCert := ⟨⟨23,  7,  40444,  97184010206⟩,  69, 28⟩
+def hop3V7J5ShRound2 : WhirRoundCert := ⟨⟨20,  9,  30334,  48591984829⟩,  54, 28⟩
+def hop3V7J5ShRound3 : WhirRoundCert := ⟨⟨17, 11,  17202,  24295911317⟩,  44, 28⟩
+def hop3V7J5ShRound4 : WhirRoundCert := ⟨⟨14, 13,  15488,  12147631266⟩,  38, 28⟩
+def hop3V7J5ShRound5 : WhirRoundCert := ⟨⟨11, 15,   9015,   6072517908⟩,  33, 28⟩
+
+def hop3V7J5ShWhirLadder : WhirLadderCert :=
+  { initLogMsg := 26, initLogBlowup := 5, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 8, oodSamples := 2, qpow := 28,
+    rounds := [hop3V7J5ShRound0, hop3V7J5ShRound1, hop3V7J5ShRound2,
+               hop3V7J5ShRound3, hop3V7J5ShRound4, hop3V7J5ShRound5] }
+
+def hop3V7J5ShB4Round0 : WhirRoundCert := ⟨⟨26,  4, 127164, 274877904895⟩, 126, 28⟩
+def hop3V7J5ShB4Round1 : WhirRoundCert := ⟨⟨23,  6,  55742, 137438945279⟩,  81, 28⟩
+def hop3V7J5ShB4Round2 : WhirRoundCert := ⟨⟨20,  8,  28076,  68719443967⟩,  60, 28⟩
+def hop3V7J5ShB4Round3 : WhirRoundCert := ⟨⟨17, 10,  17777,  34359607295⟩,  48, 28⟩
+def hop3V7J5ShB4Round4 : WhirRoundCert := ⟨⟨14, 12,  10396,  17179344887⟩,  40, 28⟩
+def hop3V7J5ShB4Round5 : WhirRoundCert := ⟨⟨11, 14,  10312,   8587837183⟩,  35, 28⟩
+
+def hop3V7J5ShB4WhirLadder : WhirLadderCert :=
+  { initLogMsg := 26, initLogBlowup := 4, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 8, oodSamples := 2, qpow := 28,
+    rounds := [hop3V7J5ShB4Round0, hop3V7J5ShB4Round1, hop3V7J5ShB4Round2,
+               hop3V7J5ShB4Round3, hop3V7J5ShB4Round4, hop3V7J5ShB4Round5] }
+
+def hop3V7J8ShRound0 : WhirRoundCert := ⟨⟨27,  5, 143602, 194368031274⟩, 103, 28⟩
+def hop3V7J8ShRound1 : WhirRoundCert := ⟨⟨24,  7,  54315,  97184013102⟩,  70, 28⟩
+def hop3V7J8ShRound2 : WhirRoundCert := ⟨⟨21,  9,  30334,  48591996414⟩,  54, 28⟩
+def hop3V7J8ShRound3 : WhirRoundCert := ⟨⟨18, 11,  26465,  24295957658⟩,  45, 28⟩
+def hop3V7J8ShRound4 : WhirRoundCert := ⟨⟨15, 13,  15488,  12147816634⟩,  38, 28⟩
+def hop3V7J8ShRound5 : WhirRoundCert := ⟨⟨12, 15,  14478,   6073259499⟩,  34, 28⟩
+
+def hop3V7J8ShWhirLadder : WhirLadderCert :=
+  { initLogMsg := 27, initLogBlowup := 5, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 9, oodSamples := 2, qpow := 28,
+    rounds := [hop3V7J8ShRound0, hop3V7J8ShRound1, hop3V7J8ShRound2,
+               hop3V7J8ShRound3, hop3V7J8ShRound4, hop3V7J8ShRound5] }
+
+def hop3V7J8ShB4Round0 : WhirRoundCert := ⟨⟨27,  4, 150762, 274877905919⟩, 128, 28⟩
+def hop3V7J8ShB4Round1 : WhirRoundCert := ⟨⟨24,  6,  55742, 137438949375⟩,  81, 28⟩
+def hop3V7J8ShB4Round2 : WhirRoundCert := ⟨⟨21,  8,  41065,  68719460351⟩,  61, 28⟩
+def hop3V7J8ShB4Round3 : WhirRoundCert := ⟨⟨18, 10,  28271,  34359672831⟩,  49, 28⟩
+def hop3V7J8ShB4Round4 : WhirRoundCert := ⟨⟨15, 12,  18642,  17179607037⟩,  41, 28⟩
+def hop3V7J8ShB4Round5 : WhirRoundCert := ⟨⟨12, 14,  10308,   8588885951⟩,  35, 28⟩
+
+def hop3V7J8ShB4WhirLadder : WhirLadderCert :=
+  { initLogMsg := 27, initLogBlowup := 4, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 9, oodSamples := 2, qpow := 28,
+    rounds := [hop3V7J8ShB4Round0, hop3V7J8ShB4Round1, hop3V7J8ShB4Round2,
+               hop3V7J8ShB4Round3, hop3V7J8ShB4Round4, hop3V7J8ShB4Round5] }
+
+/-! ### Kernel-Verified (`decide +kernel`) `FullQrom259OK` Proofs -/
+
+theorem hop4V7JZkWhirLadder_fullQrom259_ok : hop4V7JZkWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop4V7JZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop4Cdhz25ZkWhirLadder_fullQrom259_ok : hop4Cdhz25ZkWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop4Cdhz25ZkWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop4V7JTransWhirLadder_fullQrom259_ok : hop4V7JTransWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop4V7JTransWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop4Cdhz25TransWhirLadder_fullQrom259_ok : hop4Cdhz25TransWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop4Cdhz25TransWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop3V7J1ShWhirLadder_fullQrom259_ok : hop3V7J1ShWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop3V7J1ShWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop3V7J5ShWhirLadder_fullQrom259_ok : hop3V7J5ShWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop3V7J5ShWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop3V7J5ShB4WhirLadder_fullQrom259_ok : hop3V7J5ShB4WhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop3V7J5ShB4WhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop3V7J8ShWhirLadder_fullQrom259_ok : hop3V7J8ShWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop3V7J8ShWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop3V7J8ShB4WhirLadder_fullQrom259_ok : hop3V7J8ShB4WhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop3V7J8ShB4WhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
 end FullQromCerts
 
 end Cryptix.CertiWHIR.WhirMCA

@@ -474,7 +474,7 @@ pub struct MicroVmTrace {
 }
 
 #[inline]
-fn ext5_to_arr(e: Ext5) -> [Val; 5] {
+pub(crate) fn ext5_to_arr(e: Ext5) -> [Val; 5] {
     let s = BasedVectorSpace::<Val>::as_basis_coefficients_slice(&e);
     [s[0], s[1], s[2], s[3], s[4]]
 }
@@ -909,19 +909,19 @@ pub fn run_micro_vm(
 }
 
 #[inline]
-fn set_u64_bytes(dst: &mut [Val], w: u64) {
+pub(crate) fn set_u64_bytes(dst: &mut [Val], w: u64) {
     for (j, slot) in dst.iter_mut().take(8).enumerate() {
         *slot = Val::from_u64((w >> (8 * j)) & 0xFF);
     }
 }
 
 #[inline]
-fn byte_u64(w: u64, j: usize) -> u8 {
+pub(crate) fn byte_u64(w: u64, j: usize) -> u8 {
     ((w >> (8 * j)) & 0xFF) as u8
 }
 
 #[inline]
-fn canon_inv_chk(w: u64) -> (Val, Val) {
+pub(crate) fn canon_inv_chk(w: u64) -> (Val, Val) {
     let hi = hi32_u64(w);
     if hi == 0xFFFF_FFFF {
         assert_eq!(lo32_u64(w), 0, "expected canonical Goldilocks word < p");
@@ -931,18 +931,18 @@ fn canon_inv_chk(w: u64) -> (Val, Val) {
     }
 }
 
-struct AirCompilerState {
-    b2_rows: Vec<[[Val; AIR_NUM_COLS]; AIR_BANKS]>,
-    aux_rows: Vec<[[Val; AIR_NUM_COLS]; AIR_BANKS]>,
-    b2_fin_row_idx: BTreeMap<usize, usize>,
-    b2_out_reads: BTreeMap<(usize, usize), u64>,
-    xor_mults: Vec<u64>,
-    carry4_mults: [u64; 81],
-    dom_mults: [u64; 32],
+pub(crate) struct AirCompilerState {
+    pub(crate) b2_rows: Vec<[[Val; AIR_NUM_COLS]; AIR_BANKS]>,
+    pub(crate) aux_rows: Vec<[[Val; AIR_NUM_COLS]; AIR_BANKS]>,
+    pub(crate) b2_fin_row_idx: BTreeMap<usize, usize>,
+    pub(crate) b2_out_reads: BTreeMap<(usize, usize), u64>,
+    pub(crate) xor_mults: Vec<u64>,
+    pub(crate) carry4_mults: [u64; 81],
+    pub(crate) dom_mults: [u64; 32],
 }
 
 impl AirCompilerState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             b2_rows: Vec::new(),
             aux_rows: Vec::new(),
@@ -955,18 +955,18 @@ impl AirCompilerState {
     }
 
     #[inline]
-    fn tally_xor(&mut self, u: u8, v: u8) {
+    pub(crate) fn tally_xor(&mut self, u: u8, v: u8) {
         self.xor_mults[((u as usize) << 8) | (v as usize)] += 1;
     }
 
     #[inline]
-    fn tally_xor_u64(&mut self, w: u64) {
+    pub(crate) fn tally_xor_u64(&mut self, w: u64) {
         for j in 0..8usize {
             self.tally_xor(byte_u64(w, j), 0);
         }
     }
 
-    fn push_b2_compress(
+    pub(crate) fn push_b2_compress(
         &mut self,
         h_in: [u64; 8],
         msg: [u64; 16],

@@ -36,6 +36,7 @@ pub mod v7_wire;
 pub mod vm_core_air_eval;
 pub mod vm_stdlib;
 pub mod whir;
+pub mod whir_ver_air;
 pub mod wire;
 pub mod zook;
 
@@ -102,9 +103,18 @@ pub use hop4_air::{
     verify_air_transparent, verify_air_zk,
 };
 pub use hop4_whir_ver_air::{
-    CompiledHop4Program, Hop4WhirVerAir, build_prog_verify_whir, hop3_params_for_tier,
-    hop4_params_for_preset, prove_hop4_bound_transparent, prove_hop4_bound_zk_seeded,
-    verify_hop4_bound_envelope,
+    CompiledHop4Program, CompiledHop4WhirVer, HOP4A_VK_DIGEST_DOMAIN, Hop4InnerSpec,
+    Hop4WhirVerAir, build_hop4_whir_ver, build_prog_verify_whir, compute_hop4a_vk_digest64,
+    encode_hop4_whir_ver_witness_tapes, encode_hop4_witness_tapes, hop3_params_for_tier,
+    hop4_params_for_preset, hop4a_m24_params_for_preset, prove_hop4_bound_transparent,
+    prove_hop4_bound_zk_seeded, prove_hop4_bridged_zk_seeded, verify_hop4_bound_envelope,
+    verify_hop4_bound_envelope_bridged,
+};
+pub use whir_ver_air::{
+    CompiledWhirVerDag, DagEntry, DagGate, PHASE_LUT_SIZE, PhaseEntry, PhaseProgramBuilder,
+    WhirVerAir, WhirVerCoprocEvent, WhirVerFsmStep, WhirVerFsmTrace, compile_whir_ver_dag,
+    compile_whir_ver_trace_to_air, estimate_whir_ver_macro_rows, run_whir_ver_fsm,
+    whir_ver_boundary_tuples,
 };
 pub use micro_vm::{
     MicroInstr, MicroVmTrace, ProgramBuilder, compile_micro_vm_trace_to_air,
@@ -126,7 +136,7 @@ pub use whir::{
 pub use wire::{
     EXT_DEGREE_FP5, HEADER_TRANSPARENT, HEADER_ZK, Hop3Tier, IX_VERSION,
     WHIR_ENVELOPE_HEADER_LEN, WHIR_ENVELOPE_VERSION_V2, WHIR_MAX_ENVELOPE_BYTES,
-    WhirEnvelopeHeaderV2, WhirEnvelopePreset, WireError,
+    WHIR_MAX_TRANSPARENT_ENVELOPE_BYTES, WhirEnvelopeHeaderV2, WhirEnvelopePreset, WireError,
 };
 #[cfg(feature = "cuda")]
 pub use zook::{prove_whir_zk_cuda, prove_whir_zk_cuda_seeded};

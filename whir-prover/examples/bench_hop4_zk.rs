@@ -143,7 +143,7 @@ fn main() {
         return;
     }
 
-    let presets: Vec<(&str, WhirEnvelopePreset, WhirParams, WhirParams)> = if log_n == 22 {
+    let presets: Vec<(&str, WhirEnvelopePreset, WhirParams, WhirParams)> = if log_n == 23 {
         vec![
             (
                 "v7-J  ",
@@ -179,7 +179,7 @@ fn main() {
             verify_air_transparent(&air, &p_trans, &tp).expect("transparent verify failed");
         assert_eq!(tvr, tr);
         let env_t_len = WHIR_ENVELOPE_HEADER_LEN + tp.len();
-        assert!(env_t_len < WHIR_MAX_ENVELOPE_BYTES);
+        assert!(env_t_len < whir_prover::WHIR_MAX_TRANSPARENT_ENVELOPE_BYTES);
         println!(
             "[{name} transparent] {env_t_len} B ({:.2} KiB, air={:.2} KiB) | prove={:.1} ms | verify={tv_ms:.2} ms | rss={:.1} MiB",
             env_t_len as f64 / 1024.0,
@@ -204,15 +204,15 @@ fn main() {
             dig,
         );
         let mut env_z = Vec::with_capacity(WHIR_ENVELOPE_HEADER_LEN + zp.len());
-        env_z.extend_from_slice(&hdr.encode(log_n == 22).expect("envelope header encode"));
+        env_z.extend_from_slice(&hdr.encode(log_n == 23).expect("envelope header encode"));
         env_z.extend_from_slice(&zp);
         assert!(
             env_z.len() < WHIR_MAX_ENVELOPE_BYTES,
-            "{name} ZK envelope exceeded 512,000 B: {} B",
+            "{name} ZK envelope exceeded {WHIR_MAX_ENVELOPE_BYTES} B: {} B",
             env_z.len()
         );
         let dec_hdr =
-            WhirEnvelopeHeaderV2::decode(&env_z, log_n == 22, true).expect("envelope header decode");
+            WhirEnvelopeHeaderV2::decode(&env_z, log_n == 23, true).expect("envelope header decode");
         assert_eq!(dec_hdr, hdr);
         println!(
             "[{name} v7-zk MSB  ] {} B ({:.2} KiB, air={:.2} KiB) | prove={:.1} ms | verify={zv_ms:.2} ms | rss={:.1} MiB\n",

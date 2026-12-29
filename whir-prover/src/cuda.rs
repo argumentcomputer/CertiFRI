@@ -94,6 +94,11 @@ pub(crate) const GPU_SUMCHECK_MIN_PAIRS: usize = 2048;
 /// VRAM headroom reserved before pinning a full Round-0 LDE in GPU memory (`2 GiB`).
 const RESIDENT_LDE_HEADROOM_BYTES: usize = 2usize << 30;
 
+/// Maximum Round >= 1 `Ext5` LDE byte size pinned resident in VRAM (`8 GiB`); larger
+/// rounds automatically stream sub-cosets (`<= 4 GiB` scratch) and recompute touched leaves
+/// on demand from `d_cols5` (`5 * 2^log_m * 8 B`), avoiding `80 GiB` OOMs at `log_domain = 31`.
+const MAX_RESIDENT_EXT5_LDE_BYTES: usize = 8usize << 30;
+
 unsafe extern "C" {
     fn whir_cuda_available() -> c_int;
     fn whir_cuda_device_count(out_count: *mut c_int) -> c_int;
@@ -166,7 +171,9 @@ unsafe extern "C" {
         coset_shift: u64,
         omega_domain: u64,
         salt_seed_32: *const u8,
+        keep_resident: c_int,
         d_lde_resident_out: *mut *mut u64,
+        d_cols5_out: *mut *mut u64,
         h_nodes_out: *mut RawDigest64,
     ) -> c_int;
 
@@ -196,6 +203,19 @@ unsafe extern "C" {
         d_in_cols: *const u64,
         num_cols: u32,
         log_n: u32,
+        log_inv_rate: u32,
+        k: u32,
+        coset_shift: u64,
+        omega_domain: u64,
+        h_leaf_indices: *const u64,
+        num_indices: usize,
+        h_out_words: *mut u64,
+    ) -> c_int;
+
+    fn whir_cuda_gather_ext5_leaves_from_coeffs(
+        device: c_int,
+        d_cols5: *const u64,
+        log_m: u32,
         log_inv_rate: u32,
         k: u32,
         coset_shift: u64,
@@ -583,6 +603,21 @@ pub struct CudaCommittedZkOracle {
     pub(crate) log_n_ext: usize,
     pub(crate) log_inv_rate: usize,
     pub(crate) zk_seed: Option<[u8; 32]>,
+}
+
+/// Device-side Round >= 1 `Ext5` oracle storage: either full resident `[5][D]` LDE
+/// (when `<= MAX_RESIDENT_EXT5_LDE_BYTES` and VRAM headroom permits) or compact
+/// deinterleaved `[5][2^log_m]` coefficients for bounded-VRAM on-demand sub-coset openings.
+enum CudaExt5OracleData {
+    Resident {
+        d_lde: GpuBuf<u64>,
+        domain_len: usize,
+    },
+    Streamed {
+        d_cols5: GpuBuf<u64>,
+        log_m: usize,
+        log_inv_rate: usize,
+    },
 }
 
 /// Handle to a selected CUDA GPU device for executing WHIR & Hop-4 proving.
@@ -994,6 +1029,7 @@ impl CudaContext {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn gather_base_leaf_map(
         &self,
         d_cols: &GpuBuf<u64>,
@@ -1056,28 +1092,56 @@ impl CudaContext {
 
     fn gather_ext5_leaf_map(
         &self,
-        d_lde: &GpuBuf<u64>,
-        domain_len: usize,
+        oracle: &CudaExt5OracleData,
         k: usize,
         leaf_indices: &[usize],
     ) -> Result<BTreeMap<usize, Vec<u8>>, CudaError> {
         let idx_u64: Vec<u64> = leaf_indices.iter().map(|&i| i as u64).collect();
         let words_per_leaf = 5 * (1usize << k);
         let mut out_words = vec![0u64; idx_u64.len() * words_per_leaf];
-        check_cuda(
-            unsafe {
-                whir_cuda_gather_ext5_leaves(
-                    self.device,
-                    d_lde.as_ptr(),
-                    domain_len,
-                    k as u32,
-                    idx_u64.as_ptr(),
-                    idx_u64.len(),
-                    out_words.as_mut_ptr(),
-                )
-            },
-            "whir_cuda_gather_ext5_leaves",
-        )?;
+        match oracle {
+            CudaExt5OracleData::Resident { d_lde, domain_len } => {
+                check_cuda(
+                    unsafe {
+                        whir_cuda_gather_ext5_leaves(
+                            self.device,
+                            d_lde.as_ptr(),
+                            *domain_len,
+                            k as u32,
+                            idx_u64.as_ptr(),
+                            idx_u64.len(),
+                            out_words.as_mut_ptr(),
+                        )
+                    },
+                    "whir_cuda_gather_ext5_leaves",
+                )?;
+            }
+            CudaExt5OracleData::Streamed {
+                d_cols5,
+                log_m,
+                log_inv_rate,
+            } => {
+                let log_domain = log_m + log_inv_rate;
+                let omega = two_adic_root(log_domain).as_canonical_u64();
+                check_cuda(
+                    unsafe {
+                        whir_cuda_gather_ext5_leaves_from_coeffs(
+                            self.device,
+                            d_cols5.as_ptr(),
+                            *log_m as u32,
+                            *log_inv_rate as u32,
+                            k as u32,
+                            GOLDILOCKS_GENERATOR,
+                            omega,
+                            idx_u64.as_ptr(),
+                            idx_u64.len(),
+                            out_words.as_mut_ptr(),
+                        )
+                    },
+                    "whir_cuda_gather_ext5_leaves_from_coeffs",
+                )?;
+            }
+        }
         let mut map = BTreeMap::new();
         for (pos, &leaf_idx) in leaf_indices.iter().enumerate() {
             let slice = &out_words[pos * words_per_leaf..(pos + 1) * words_per_leaf];
@@ -1230,7 +1294,7 @@ impl CudaContext {
         k: usize,
         use_cut_tree: bool,
         salt_seed: Option<[u8; 32]>,
-    ) -> Result<(MerkleTree, GpuBuf<u64>, usize), CudaError> {
+    ) -> Result<(MerkleTree, CudaExt5OracleData), CudaError> {
         let log_domain = log_m + log_inv_rate;
         let domain_len = 1usize << log_domain;
         let log_leaves = log_domain - k;
@@ -1244,7 +1308,18 @@ impl CudaContext {
         let omega = two_adic_root(log_domain).as_canonical_u64();
         let mut raw_nodes = vec![RawDigest64::default(); total_nodes];
         let mut d_lde_ptr: *mut u64 = null_mut();
+        let mut d_cols5_ptr: *mut u64 = null_mut();
         let salt_ptr = salt_seed.as_ref().map_or(core::ptr::null(), |s| s.as_ptr());
+
+        let lde_bytes = 5usize
+            .saturating_mul(domain_len)
+            .saturating_mul(VAL_BYTES);
+        let force_stream =
+            std::env::var("WHIR_CUDA_FORCE_STREAM_EXT5").ok().as_deref() == Some("1");
+        let (free_vram, _) = device_memory_info(self.device)?;
+        let keep_resident = !force_stream
+            && lde_bytes <= MAX_RESIDENT_EXT5_LDE_BYTES
+            && free_vram >= lde_bytes.saturating_add(RESIDENT_LDE_HEADROOM_BYTES);
 
         check_cuda(
             unsafe {
@@ -1258,17 +1333,30 @@ impl CudaContext {
                     GOLDILOCKS_GENERATOR,
                     omega,
                     salt_ptr,
+                    c_int::from(keep_resident),
                     &mut d_lde_ptr,
+                    &mut d_cols5_ptr,
                     raw_nodes.as_mut_ptr(),
                 )
             },
             "whir_cuda_commit_ext5_oracle",
         )?;
 
-        let d_lde = unsafe { GpuBuf::from_raw(self.device, d_lde_ptr, 5 * domain_len) };
+        let oracle_data = if !d_lde_ptr.is_null() {
+            let d_lde = unsafe { GpuBuf::from_raw(self.device, d_lde_ptr, 5 * domain_len) };
+            CudaExt5OracleData::Resident { d_lde, domain_len }
+        } else {
+            debug_assert!(!d_cols5_ptr.is_null());
+            let d_cols5 = unsafe { GpuBuf::from_raw(self.device, d_cols5_ptr, 5 * (1usize << log_m)) };
+            CudaExt5OracleData::Streamed {
+                d_cols5,
+                log_m,
+                log_inv_rate,
+            }
+        };
         let nodes: Vec<Digest64> = raw_nodes.into_iter().map(raw_to_digest64).collect();
         let tree = MerkleTree::from_raw_nodes(num_leaves, cut, nodes, salt_seed);
-        Ok((tree, d_lde, domain_len))
+        Ok((tree, oracle_data))
     }
 
     /// Generates a transparent `v7-whir-128` proof on GPU using a pre-committed
@@ -1372,7 +1460,7 @@ impl CudaContext {
         self.add_pow_weight_batch_gpu(&mut d_w, cur_len, &ood0_coeffs, &ood0_pts)?;
 
         let mut base_oracle = Some(oracle);
-        let mut cur_ext_lde: Option<(GpuBuf<u64>, usize)> = None;
+        let mut cur_ext_oracle: Option<CudaExt5OracleData> = None;
         let mut cur_tree = base_oracle.as_ref().unwrap().tree0.clone();
 
         for r in 0..num_rounds {
@@ -1395,7 +1483,7 @@ impl CudaContext {
             let next_step = if !is_final {
                 let next_m = params.vars_at_round(r + 1);
                 let next_b = params.log_inv_rate_at_round(r + 1);
-                let (next_tree, next_lde, next_dom_len) =
+                let (next_tree, next_oracle) =
                     self.commit_ext5_oracle_gpu(&d_f, next_m, next_b, k, use_cut_tree, None)?;
                 let next_root = next_tree.root();
                 writer.push_digest64(&next_root);
@@ -1406,7 +1494,7 @@ impl CudaContext {
                     writer.push_ext5(yv);
                     ch.observe_tagged_ext5(WhirDomain::Ood, yv);
                 }
-                Some((next_tree, next_lde, next_dom_len, ood_pts, ood_vals))
+                Some((next_tree, next_oracle, ood_pts, ood_vals))
             } else {
                 let raw_res = d_f.copy_to_vec(cur_len)?;
                 let f_host: Vec<Ext5> = raw_res.into_iter().map(raw_to_ext5).collect();
@@ -1437,8 +1525,8 @@ impl CudaContext {
                     &touched,
                 )?
             } else {
-                let (lde, dom_len) = cur_ext_lde.as_ref().unwrap();
-                self.gather_ext5_leaf_map(lde, *dom_len, k, &touched)?
+                let ext_oracle = cur_ext_oracle.as_ref().unwrap();
+                self.gather_ext5_leaf_map(ext_oracle, k, &touched)?
             };
 
             let (opening_bytes, sib_count) = cur_tree.open_pruned(&queries, |idx, buf| {
@@ -1472,7 +1560,7 @@ impl CudaContext {
                 ys.push(y);
             }
 
-            if let Some((next_tree, next_lde, next_dom_len, ood_pts, ood_vals)) = next_step {
+            if let Some((next_tree, next_oracle, ood_pts, ood_vals)) = next_step {
                 let shift_rand = ch.sample_ext5();
                 let mut sr_pow = shift_rand;
                 let mut glue_coeffs = Vec::with_capacity(ood_pts.len() + ys.len());
@@ -1491,7 +1579,7 @@ impl CudaContext {
                 }
                 self.add_pow_weight_batch_gpu(&mut d_w, cur_len, &glue_coeffs, &glue_pts)?;
                 base_oracle = None;
-                cur_ext_lde = Some((next_lde, next_dom_len));
+                cur_ext_oracle = Some(next_oracle);
                 cur_tree = next_tree;
             } else {
                 let check_vals = self.horner_eval_batch_gpu(&d_f, cur_len, &ys)?;
@@ -1541,6 +1629,7 @@ impl CudaContext {
     /// Generates a hiding MSB-blinded `v7-whir-128-zk` proof on GPU over a pre-committed
     /// [`CudaCommittedZkOracle`], preserving strict ZOOK Fiat-Shamir ordering (`P0-1.1`),
     /// MSB witness blinding (`P0-1.2`), and optional Hop-4 `ExtraMaskOpening` (`P0-1.A`).
+    #[allow(clippy::type_complexity)]
     pub fn prove_whir_zk_precommitted(
         &self,
         params: &WhirParams,
@@ -1716,7 +1805,7 @@ impl CudaContext {
         self.add_pow_weight_batch_gpu(&mut d_w, cur_len, &ood0_coeffs, &ood0_pts)?;
 
         let mut r0_state = Some((d_ext_cols, d_lde0));
-        let mut cur_ext_lde: Option<(GpuBuf<u64>, usize)> = None;
+        let mut cur_ext_oracle: Option<CudaExt5OracleData> = None;
         let mut cur_tree = tree0;
 
         for r in 0..num_rounds {
@@ -1740,7 +1829,7 @@ impl CudaContext {
                 let next_m = p_ext.vars_at_round(r + 1);
                 let next_b = p_ext.log_inv_rate_at_round(r + 1);
                 let salt_seed_r = salt_seed_for_round(zk_seed.as_ref(), r + 1);
-                let (next_tree, next_lde, next_dom_len) = self.commit_ext5_oracle_gpu(
+                let (next_tree, next_oracle) = self.commit_ext5_oracle_gpu(
                     &d_h,
                     next_m,
                     next_b,
@@ -1757,7 +1846,7 @@ impl CudaContext {
                     writer.push_ext5(yv);
                     ch.observe_tagged_ext5(WhirDomain::Ood, yv);
                 }
-                Some((next_tree, next_lde, next_dom_len, ood_pts, ood_vals))
+                Some((next_tree, next_oracle, ood_pts, ood_vals))
             } else {
                 let raw_res = d_h.copy_to_vec(cur_len)?;
                 let h_host: Vec<Ext5> = raw_res.into_iter().map(raw_to_ext5).collect();
@@ -1788,8 +1877,8 @@ impl CudaContext {
                     &touched,
                 )?
             } else {
-                let (lde, dom_len) = cur_ext_lde.as_ref().unwrap();
-                self.gather_ext5_leaf_map(lde, *dom_len, k, &touched)?
+                let ext_oracle = cur_ext_oracle.as_ref().unwrap();
+                self.gather_ext5_leaf_map(ext_oracle, k, &touched)?
             };
 
             let (opening_bytes, sib_count) = cur_tree.open_pruned(&queries, |idx, buf| {
@@ -1824,7 +1913,7 @@ impl CudaContext {
                 ys.push(y);
             }
 
-            if let Some((next_tree, next_lde, next_dom_len, ood_pts, ood_vals)) = next_step {
+            if let Some((next_tree, next_oracle, ood_pts, ood_vals)) = next_step {
                 let shift_rand = ch.sample_ext5();
                 let mut sr_pow = shift_rand;
                 let mut glue_coeffs = Vec::with_capacity(ood_pts.len() + ys.len());
@@ -1843,7 +1932,7 @@ impl CudaContext {
                 }
                 self.add_pow_weight_batch_gpu(&mut d_w, cur_len, &glue_coeffs, &glue_pts)?;
                 r0_state = None;
-                cur_ext_lde = Some((next_lde, next_dom_len));
+                cur_ext_oracle = Some(next_oracle);
                 cur_tree = next_tree;
             } else {
                 let check_vals = self.horner_eval_batch_gpu(&d_h, cur_len, &ys)?;
@@ -1874,6 +1963,7 @@ impl CudaContext {
     }
 
     /// Generates a hiding MSB-blinded `v7-whir-128-zk` proof on GPU (commit + prove).
+    #[allow(clippy::type_complexity)]
     pub fn prove_whir_zk(
         &self,
         params: &WhirParams,
@@ -1886,6 +1976,7 @@ impl CudaContext {
 
     /// Generates a hiding MSB-blinded `v7-whir-128-zk` proof on GPU using optional deterministic
     /// `zk_seed` (bit-identical to CPU `prove_whir_zk_seeded` for the same `Some(seed)`!).
+    #[allow(clippy::type_complexity)]
     pub fn prove_whir_zk_seeded(
         &self,
         params: &WhirParams,

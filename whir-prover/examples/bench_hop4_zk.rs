@@ -123,7 +123,9 @@ fn main() {
 
     // `Hop 3` transparent-only large-domain benchmarks (`m = 24` S=1, `m = 26` S=5, `m = 27` S=8).
     if matches!(log_n, 24 | 26 | 27) {
+        let m24_b8 = std::env::var("WHIR_BENCH_M24_B8").ok().as_deref() == Some("1");
         let (label, p_hop3) = match log_n {
+            24 if m24_b8 => ("hop4a-m24-b8(m=24)", WhirParams::hop4_v7_j_m24_transparent(32)),
             24 => ("hop3-1sh(m=24)", WhirParams::hop3_v7_j_1sh(28)),
             26 => ("hop3-5sh(m=26)", WhirParams::hop3_v7_j_5sh(28)),
             _ => ("hop3-8sh(m=27)", WhirParams::hop3_v7_j_8sh(28)),
@@ -173,6 +175,7 @@ fn main() {
         vec![("small ", WhirEnvelopePreset::V7J, p.clone(), p)]
     };
 
+    let dump_dir = std::env::var("WHIR_DUMP_DIR").ok();
     for (name, preset, p_trans, p_zk) in presets {
         let (tp, tr, ts) = prove_air_transparent(&air, &p_trans, &cols, backend, panel_cols);
         let (tvr, tv_ms) =
@@ -214,6 +217,26 @@ fn main() {
         let dec_hdr =
             WhirEnvelopeHeaderV2::decode(&env_z, log_n == 23, true).expect("envelope header decode");
         assert_eq!(dec_hdr, hdr);
+        if let Some(ref ddir) = dump_dir {
+            let tag = match preset {
+                WhirEnvelopePreset::V7J => "v7j",
+                WhirEnvelopePreset::Cdhz25 => "cdhz25",
+            };
+            std::fs::create_dir_all(ddir).expect("create WHIR_DUMP_DIR");
+            std::fs::write(format!("{ddir}/m{log_n}_{tag}_trans_inner.bin"), &tp)
+                .expect("write trans dump");
+            std::fs::write(format!("{ddir}/m{log_n}_{tag}_zk_inner.bin"), &zp)
+                .expect("write zk dump");
+            std::fs::write(format!("{ddir}/m{log_n}_{tag}_zk_env.bin"), &env_z)
+                .expect("write zk env dump");
+            let meta = format!(
+                "{{\"log_n\":{log_n},\"preset\":\"{tag}\",\"rom_len\":{},\"mem_size\":{mem_size},\
+                 \"rom_dig\":\"{rom_dig:?}\",\"dig\":\"{dig:?}\",\"trans_root0\":\"{tr:?}\",\"zk_root0\":\"{zr:?}\"}}\n",
+                prog.len()
+            );
+            std::fs::write(format!("{ddir}/m{log_n}_{tag}_meta.json"), meta)
+                .expect("write meta");
+        }
         println!(
             "[{name} v7-zk MSB  ] {} B ({:.2} KiB, air={:.2} KiB) | prove={:.1} ms | verify={zv_ms:.2} ms | rss={:.1} MiB\n",
             env_z.len(),

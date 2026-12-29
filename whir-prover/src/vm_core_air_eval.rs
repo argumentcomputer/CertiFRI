@@ -216,7 +216,7 @@ pub struct CoreAirEvalLayout {
     pub eval_base: u64,
     pub m_hi: usize,
     pub off_w_cur: u64,   // 80 cells: bank * 20 + col
-    pub off_w_shift: u64, // 32 cells
+    pub off_w_shift: u64, // 40 cells (`AIR_SHIFT_EVALS`)
     pub off_z_hi: u64,    // m_hi cells
     pub off_r_slot: u64,  // 4 cells
     pub off_zeta: u64,    // 1 cell
@@ -231,8 +231,8 @@ pub struct CoreAirEvalLayout {
 impl CoreAirEvalLayout {
     pub fn new(eval_base: u64, m_hi: usize) -> Self {
         let off_w_cur = 0;
-        let off_w_shift = 80;
-        let off_z_hi = 112;
+        let off_w_shift = (AIR_BANKS * AIR_NUM_COLS) as u64;
+        let off_z_hi = off_w_shift + AIR_SHIFT_EVALS as u64;
         let off_r_slot = off_z_hi + m_hi as u64;
         let off_zeta = off_r_slot + 4;
         let off_alpha_lu = off_zeta + 1;

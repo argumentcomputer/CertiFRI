@@ -105,7 +105,7 @@ pub struct WhirEnvelopeHeaderV2 {
     pub num_cols: u8,
     pub fixed_outer_shape: bool,
     pub hop3_tier: Hop3Tier,
-    /// `flags` bit 3 (`0x08`): `true` when `Hop 4b` (`m=22` ZK) verifies `Hop 4a` (`m=24` trans).
+    /// `flags` bit 3 (`0x08`): `true` when `Hop 4b` (`m=23` ZK) verifies `Hop 4a` (`m=24` trans).
     pub via_m24_bridge: bool,
     pub salt_bytes: u8,
     pub inner_vk_digest_64: Digest64,
@@ -174,10 +174,9 @@ impl WhirEnvelopeHeaderV2 {
                 self.log_n == 23 && self.num_cols == 20 && self.query_pow_bits == expected_qpow
             } else {
                 self.num_cols == 20
+                    && !self.via_m24_bridge
                     && ((self.log_n == 23 && self.query_pow_bits == 28)
-                        || (self.log_n == 24
-                            && self.query_pow_bits == 32
-                            && !self.via_m24_bridge))
+                        || (self.log_n == 24 && self.query_pow_bits == 32))
             };
             if !valid {
                 return Err(WireError::InvalidEnvelope(
@@ -264,8 +263,9 @@ impl WhirEnvelopeHeaderV2 {
                 log_n == 23 && num_cols == 20 && query_pow_bits == expected_qpow
             } else {
                 num_cols == 20
+                    && !via_m24_bridge
                     && ((log_n == 23 && query_pow_bits == 28)
-                        || (log_n == 24 && query_pow_bits == 32 && !via_m24_bridge))
+                        || (log_n == 24 && query_pow_bits == 32))
             };
             if !valid {
                 return Err(WireError::InvalidEnvelope(

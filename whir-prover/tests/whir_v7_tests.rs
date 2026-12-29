@@ -1055,7 +1055,7 @@ fn option_d2_shift_routing_and_eq_succ_identities() {
     let z_whir = sample_point(m, 55);
     let tables = build_shift_batch_weight_tables(z_0, z_1, &z_hi, mus[0], mus[1], mus[2], mus[3]);
     let direct = eval_shift_batch_weights(&z_whir, z_0, z_1, &z_hi, mus[0], mus[1], mus[2], mus[3]);
-    for g in 0..3usize {
+    for g in 0..4usize {
         assert_eq!(
             mle_eval(&tables[g], &z_whir),
             direct[g],
@@ -1126,6 +1126,12 @@ fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
             cap: 512_000
         })
     ));
+    // P2-2: transparent `m = 23` MUST reject `via_m24_bridge = true` in prod geometry!
+    let bad_t_br = hdr_t.clone().with_m24_bridge(true);
+    assert!(bad_t_br.encode(true).is_err());
+    let mut bad_t_br_env = bad_t_br.encode(false).unwrap().to_vec();
+    bad_t_br_env.extend_from_slice(&[0u8; 64]);
+    assert!(WhirEnvelopeHeaderV2::decode(&bad_t_br_env, true, true).is_err());
 
     // Rejects `v1` unbound stub fail-closed!
     let mut v1_stub = enc.to_vec();
@@ -2303,9 +2309,9 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
     .is_err());
 
     // 6. Adversarial `WhirVerAir` soundness suite:
-    //    (a) flipping `flags` bit 3 (`via_m24_bridge`) on a direct envelope MUST reject!
+    //    (a) flipping `flags` bit 3 (`via_m24_bridge`, byte 10!) on a direct envelope MUST reject!
     let mut bad_bridge_flag = env_z1.clone();
-    bad_bridge_flag[12] |= 0x08;
+    bad_bridge_flag[10] |= 0x08;
     assert!(verify_hop4_bound_envelope(
         &bad_bridge_flag,
         &inner_vk,
@@ -2531,28 +2537,29 @@ fn cuda_bit_identical_whir_and_option_d2_parity() {
     assert_eq!(verify_air_zk(&air, &air_params, &zp_gpu).unwrap().0, zr_gpu);
 
     // 5. Real `WhirVerAir` (`Hop 4`) CUDA↔CPU transparent & seeded ZK bit-identity!
+    use whir_prover::gadgets::CoreExpr;
     use whir_prover::whir_ver_air::{
         DagSym, OP_CH_DAG_POP, OP_CH_DAG_PUSH, OP_CH_MOV_J, OP_CH_PUB_IO, OP_FSM_HALT_ACCEPT,
         OP_M_LIN_MEM, OP_M_LOAD_E, OP_M_STORE_E, OP_MRK_ASSERT_E0, OP_MRK_INV,
         PhaseProgramBuilder, WhirVerAir, compile_whir_ver_dag, compile_whir_ver_trace_to_air,
         whir_ver_boundary_tuples,
     };
-    let wv_dag = compile_whir_ver_dag(16, || {
-        let x = DagSym::input(0);
-        let y = DagSym::input(1);
-        vec![(2, (x * y + DagSym::c_u64(7)).inv())]
+    let wv_dag = compile_whir_ver_dag(32, || {
+        let x = DagSym::input(16);
+        let y = DagSym::input(17);
+        vec![(18, (x * y + DagSym::c_u64(7)).inv())]
     });
     let mut wv_pb = PhaseProgramBuilder::new();
     wv_pb.emit(OP_CH_PUB_IO, 0, 0, 0);
     wv_pb.emit(OP_M_STORE_E, 0, 0, 0);
-    wv_pb.emit(OP_CH_DAG_PUSH, 0, 0, 0);
+    wv_pb.emit(OP_CH_DAG_PUSH, 16, 0, 1);
     wv_pb.set_a0(1);
     wv_pb.emit(OP_CH_MOV_J, 0, 0, 0);
     wv_pb.emit(OP_CH_PUB_IO, 0, 0, 0);
     wv_pb.set_a0(0);
     wv_pb.emit(OP_M_STORE_E, 1, 0, 0);
-    wv_pb.emit(OP_CH_DAG_PUSH, 0, 0, 0);
-    wv_pb.emit(OP_CH_DAG_POP, 1, 0, 0);
+    wv_pb.emit(OP_CH_DAG_PUSH, 16, 0, 1);
+    wv_pb.emit(OP_CH_DAG_POP, 17, 0, 0);
     wv_pb.emit(OP_M_STORE_E, 2, 0, 0);
     wv_pb.emit(OP_MRK_INV, 2, 0, 0);
     wv_pb.emit(OP_M_STORE_E, 3, 0, 0);
@@ -2606,4 +2613,333 @@ fn cuda_bit_identical_whir_and_option_d2_parity() {
     assert_eq!(wzr_gpu, wzr_cpu);
     assert_eq!(wz_gpu, wz_cpu, "CUDA WhirVerAir seeded ZK proof must match CPU bit-for-bit");
     assert_eq!(verify_air_zk(&wv_air, &wv_params, &wz_gpu).unwrap().0, wzr_gpu);
+}
+
+/// Helium QC P0-1 & P2-1 Soundness Regression Test:
+/// Proves that replacing ANY `s_G` predecessor row (`h_init + 24` before `s_B_fin`, or an
+/// intermediate `s_G` row `h_init + 12`) with `s_DagAuth`, `s_Lut`, or dead `s_E` fails closed
+/// IMMEDIATELY on algebraic AIR constraints in BOTH `CoreChipAir` v2 AND `WhirVerAir`!
+#[test]
+fn p0_1_blake2b_missing_or_replaced_s_g_predecessor_rejected() {
+    use whir_prover::gadgets::CoreExpr;
+    use whir_prover::whir_ver_air::{
+        DagSym, OP_CH_DAG_POP, OP_CH_DAG_PUSH, OP_CH_MOV_J, OP_CH_PUB_IO, OP_FSM_HALT_ACCEPT,
+        OP_M_STORE_E, PhaseProgramBuilder, WhirVerAir, compile_whir_ver_dag,
+        compile_whir_ver_trace_to_air, whir_ver_boundary_tuples,
+    };
+
+    let zeta = sample_point(1, 9101)[0];
+    let alpha = sample_point(1, 9102)[0];
+    let beta = sample_point(1, 9103)[0];
+
+    // 1. `CoreChipAir` v2 (`Hop 3`):
+    let log_n = 19usize;
+    let (_prog, _prog_digest, _d_node, _mem_size, cols, air) = build_small_micro_vm_fixture(log_n);
+    verify_air_trace_locally(&air, &cols, log_n, zeta, alpha, beta).unwrap();
+
+    // Locate first `s_B_fin` (`h_fin = h_init + 25`, `W[3][19] == 1`):
+    let num_macro = 1usize << (log_n - 2);
+    let g_fin = (0..num_macro)
+        .find(|&g| cols[19][(g << 2) + 3] == Val::ONE)
+        .expect("CoreChipAir fixture must contain s_B_fin");
+    let g_prev = g_fin - 4; // `h_init + 24` (`s_G == 1`)
+    assert_eq!(cols[16][(g_prev << 2) + 3], Val::ONE);
+
+    // Attack 1a: Replace `h_init + 24` (`s_G`) with `s_Lut` (all selectors 0) & forged `W[2][0..16]`:
+    let mut bad_lut = cols.clone();
+    for lane in 0..4usize {
+        let g = (g_prev & !3) + lane;
+        bad_lut[16][(g << 2) + 3] = Val::ZERO; // clear `s_G`
+        bad_lut[0][(g << 2) + 2] = Val::from_u64(0x42);
+    }
+    let err_1a = verify_air_trace_locally(&air, &bad_lut, log_n, zeta, alpha, beta).unwrap_err();
+    assert!(
+        err_1a.contains("AIR constraint nonzero"),
+        "P0-1 CoreChipAir s_B_fin predecessor check must fail algebraically: {err_1a}"
+    );
+
+    // Attack 1b: Attempt to activate dead `s_E` (`W[3][18] = 1`) in `CoreChipAir` v2 (P2-1):
+    let mut bad_se = cols.clone();
+    bad_se[16][(g_prev << 2) + 3] = Val::ZERO;
+    bad_se[18][(g_prev << 2) + 3] = Val::ONE;
+    let err_1b = verify_air_trace_locally(&air, &bad_se, log_n, zeta, alpha, beta).unwrap_err();
+    assert!(
+        err_1b.contains("AIR constraint nonzero"),
+        "P2-1 dead s_E in CoreChipAir must fail algebraically: {err_1b}"
+    );
+
+    // Attack 1c: Replace an intermediate `s_G` row (`h_init + 12`) with non-`s_G` row:
+    let g_mid = g_fin - 4 * 13;
+    assert_eq!(cols[16][(g_mid << 2) + 3], Val::ONE);
+    let mut bad_mid = cols;
+    bad_mid[16][(g_mid << 2) + 3] = Val::ZERO;
+    let err_1c = verify_air_trace_locally(&air, &bad_mid, log_n, zeta, alpha, beta).unwrap_err();
+    assert!(
+        err_1c.contains("AIR constraint nonzero"),
+        "P0-1 CoreChipAir mid-compression s_G predecessor check must fail: {err_1c}"
+    );
+
+    // 2. `WhirVerAir` (`Hop 4`): relocate `s_DagAuth` (`W[3][6] = 1`) into `h_init + 24`!
+    let wv_dag = compile_whir_ver_dag(32, || {
+        let x = DagSym::input(16);
+        let y = DagSym::input(17);
+        vec![(18, x * y + DagSym::c_u64(7))]
+    });
+    let mut pb = PhaseProgramBuilder::new();
+    pb.emit(OP_CH_PUB_IO, 0, 0, 0);
+    pb.emit(OP_M_STORE_E, 0, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, 16, 0, 1);
+    pb.set_a0(1);
+    pb.emit(OP_CH_MOV_J, 0, 0, 0);
+    pb.emit(OP_CH_PUB_IO, 0, 0, 0);
+    pb.set_a0(0);
+    pb.emit(OP_M_STORE_E, 1, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, 16, 0, 1);
+    pb.emit(OP_CH_DAG_POP, 17, 0, 0);
+    pb.set_a0(1);
+    pb.emit(OP_FSM_HALT_ACCEPT, 0, 0, 0);
+    let table = pb.finish();
+    let mut pub_io = BTreeMap::new();
+    pub_io.insert(0u64, [11u32, 22, 33, 44]);
+    pub_io.insert(1u64, [5u32, 6, 7, 8]);
+    let tr = run_whir_ver_fsm(&table, &wv_dag, &pub_io, &[], &[], 16, 4096).unwrap();
+    let wv_log_n = 15usize;
+    let wv_cols = compile_whir_ver_trace_to_air(&wv_dag, &tr, wv_log_n);
+    let mut wv_tuples = whir_ver_boundary_tuples(&wv_dag.digest_64, wv_dag.entries.len(), 16);
+    for (&io_idx, &u) in &pub_io {
+        wv_tuples.push((
+            1,
+            vec![
+                Val::from_u64(whir_prover::gadgets::TAG_PUB_IO),
+                Val::from_u64(io_idx),
+                Val::from_u64(u[0] as u64),
+                Val::from_u64(u[1] as u64),
+                Val::from_u64(u[2] as u64),
+                Val::from_u64(u[3] as u64),
+            ],
+        ));
+    }
+    let wv_air = WhirVerAir::new(b"p0-1-whir-ver".to_vec(), wv_tuples, table);
+    verify_air_trace_locally(&wv_air, &wv_cols, wv_log_n, zeta, alpha, beta).unwrap();
+
+    let wv_num_macro = 1usize << (wv_log_n - 2);
+    let wv_g_fin = (0..wv_num_macro)
+        .find(|&g| wv_cols[19][(g << 2) + 3] == Val::ONE)
+        .expect("WhirVerAir fixture must contain s_B_fin (authenticating s_DagAuth)");
+    let wv_g_prev = wv_g_fin - 4;
+    let mut bad_wv = wv_cols;
+    // Relocate `s_DagAuth` (`W[3][6] = 1`) into `h_init + 24`, forging `W[2][0..16]`:
+    for lane in 0..4usize {
+        let g = (wv_g_prev & !3) + lane;
+        bad_wv[16][(g << 2) + 3] = Val::ZERO;
+        bad_wv[6][(g << 2) + 3] = Val::ONE;
+        bad_wv[0][(g << 2) + 2] = Val::from_u64(0x77);
+    }
+    let err_wv = verify_air_trace_locally(&wv_air, &bad_wv, wv_log_n, zeta, alpha, beta).unwrap_err();
+    assert!(
+        err_wv.contains("AIR constraint nonzero"),
+        "P0-1 WhirVerAir s_DagAuth-at-h_init+24 forgery must fail algebraically: {err_wv}"
+    );
+}
+
+/// Helium QC P0-2 Soundness Regression Test:
+/// Proves that in `WhirVerAir`:
+/// 1. `OP_CH_DAG_PUSH` multiplicity is pinned to `PhaseProgLut.p2` (unconstrained `ch_b[0]` has
+///    ZERO effect, while tampering `p2` fails closed!).
+/// 2. Dead `ConstExt5Lut(8)` is removed from `s_Lut` leaf 13 (setting `w_cur[1][10] != 0` on
+///    `s_Lut` cannot inject forged constants onto `TAG_EXT5_BUS`!).
+/// 3. `run_whir_ver_fsm` rejects any `OP_CH_DAG_PUSH` whose `p2 != dag.input_fanouts[reg_id]`.
+#[test]
+fn p0_2_whir_ver_air_dag_push_zero_mult_and_const_lut_collision_rejected() {
+    use whir_prover::gadgets::CoreExpr;
+    use whir_prover::whir_ver_air::{
+        DagSym, OP_CH_DAG_POP, OP_CH_DAG_PUSH, OP_CH_MOV_J, OP_CH_PUB_IO, OP_FSM_HALT_ACCEPT,
+        OP_M_STORE_E, PhaseProgramBuilder, WhirVerAir, compile_whir_ver_dag,
+        compile_whir_ver_trace_to_air, whir_ver_boundary_tuples,
+    };
+
+    let zeta = sample_point(1, 9201)[0];
+    let alpha = sample_point(1, 9202)[0];
+    let beta = sample_point(1, 9203)[0];
+
+    // Use input reg 0 intentionally to verify even low register IDs `0..7` cannot be forged now
+    // that `ConstExt5Lut(8)` is removed (and `hop4_whir_ver_air` shifts `PUB_INNER_VK` to `16`!).
+    // Also exercise multi-use (`x * x + x * y`) so `compile_whir_ver_dag` normalizes fanout to `1`!
+    let dag = compile_whir_ver_dag(32, || {
+        let x = DagSym::input(0);
+        let y = DagSym::input(1);
+        vec![(2, x * x + x * y + DagSym::c_u64(3))]
+    });
+    assert_eq!(dag.input_fanouts.get(&0).copied(), Some(1));
+    assert_eq!(dag.input_fanouts.get(&1).copied(), Some(1));
+
+    let build_table = |push_p2: u64| {
+        let mut pb = PhaseProgramBuilder::new();
+        pb.emit(OP_CH_PUB_IO, 0, 0, 0);
+        pb.emit(OP_M_STORE_E, 0, 0, 0);
+        pb.emit(OP_CH_DAG_PUSH, 0, 0, push_p2);
+        pb.set_a0(1);
+        pb.emit(OP_CH_MOV_J, 0, 0, 0);
+        pb.emit(OP_CH_PUB_IO, 0, 0, 0);
+        pb.set_a0(0);
+        pb.emit(OP_M_STORE_E, 1, 0, 0);
+        pb.emit(OP_CH_DAG_PUSH, 0, 0, 1);
+        pb.emit(OP_CH_DAG_POP, 1, 0, 0);
+        pb.set_a0(1);
+        pb.emit(OP_FSM_HALT_ACCEPT, 0, 0, 0);
+        pb.finish()
+    };
+
+    let mut pub_io = BTreeMap::new();
+    pub_io.insert(0u64, [7u32, 0, 0, 0]);
+    pub_io.insert(1u64, [9u32, 0, 0, 0]);
+
+    // 1. `run_whir_ver_fsm` MUST reject `p2 = 0` or `p2 = 2` on `OP_CH_DAG_PUSH`:
+    assert!(run_whir_ver_fsm(&build_table(0), &dag, &pub_io, &[], &[], 16, 4096).is_err());
+    assert!(run_whir_ver_fsm(&build_table(2), &dag, &pub_io, &[], &[], 16, 4096).is_err());
+
+    let table = build_table(1);
+    let tr = run_whir_ver_fsm(&table, &dag, &pub_io, &[], &[], 16, 4096).unwrap();
+    let log_n = 15usize;
+    let cols = compile_whir_ver_trace_to_air(&dag, &tr, log_n);
+    let mut tuples = whir_ver_boundary_tuples(&dag.digest_64, dag.entries.len(), 16);
+    for (&io_idx, &u) in &pub_io {
+        tuples.push((
+            1,
+            vec![
+                Val::from_u64(whir_prover::gadgets::TAG_PUB_IO),
+                Val::from_u64(io_idx),
+                Val::from_u64(u[0] as u64),
+                Val::from_u64(u[1] as u64),
+                Val::from_u64(u[2] as u64),
+                Val::from_u64(u[3] as u64),
+            ],
+        ));
+    }
+    let air = WhirVerAir::new(b"p0-2-whir-ver".to_vec(), tuples, table);
+    verify_air_trace_locally(&air, &cols, log_n, zeta, alpha, beta).unwrap();
+
+    // Locate the first `OP_CH_DAG_PUSH` macro-row (`s_FsmCh = W[3][5] == 1` & `ch_oh[11] = W[0][13] == 1`):
+    let num_macro = 1usize << (log_n - 2);
+    let g_push = (0..num_macro)
+        .find(|&g| cols[5][(g << 2) + 3] == Val::ONE && cols[13][g << 2] == Val::ONE)
+        .expect("trace must contain OP_CH_DAG_PUSH row");
+
+    // 2. Setting `ch_b[0]` (`W[0][0]`) to arbitrary value has ZERO effect on `TAG_EXT5_BUS`:
+    let mut harmless_chb = cols.clone();
+    harmless_chb[0][g_push << 2] = Val::from_u64(0x12345);
+    verify_air_trace_locally(&air, &harmless_chb, log_n, zeta, alpha, beta)
+        .expect("ch_b[0] must not affect OP_CH_DAG_PUSH multiplicity");
+
+    // 3. Zeroing `p2` (`W[3][0]`) on `OP_CH_DAG_PUSH` + trying to inject `0` via `s_Lut` `W[1][10]`
+    //    (Helium P0-2 exploit!) MUST fail closed!
+    let mut forged = cols;
+    forged[0][(g_push << 2) + 3] = Val::ZERO; // try to drop DAG_PUSH by setting p2 = 0
+    // Set `w_cur[1][10] = 1` on `s_Lut` macro-row `g_lut` with `g_lut & 7 == 0`:
+    let g_lut0 = (0..num_macro)
+        .find(|&g| {
+            (g & 7) == 0
+                && (2..20usize).all(|c| forged[c][(g << 2) + 3] == Val::ZERO)
+        })
+        .expect("trace must contain s_Lut row with g & 7 == 0");
+    forged[10][(g_lut0 << 2) + 1] = Val::ONE;
+    assert!(
+        verify_air_trace_locally(&air, &forged, log_n, zeta, alpha, beta).is_err(),
+        "P0-2 exploit (zeroing DAG_PUSH + ConstExt5Lut injection) MUST fail closed!"
+    );
+}
+
+/// Helium QC P1-1 Soundness Regression Test:
+/// Builds the exact 97-node Protocol `v7` circuit whose true degree is `p + 2` (`0xFFFF_FFFF_0000_0003`),
+/// which wraps modulo Goldilocks `p` back to `2 == max_constraint_degree`, and verifies BOTH
+/// `validate_v7_circuit` AND `Hop 3` `PROG_VERIFY_BATCH_V7` (`run_micro_vm`) reject it fail-closed!
+#[test]
+fn p1_1_hop3_degree_wraparound_p_plus_2_rejected() {
+    use whir_prover::v7_wire::{V7KeyCircuit, V7Node, validate_v7_circuit};
+
+    // Nodes 0..=63: degree 2^i (`Var` + 63 squarings `Mul(i-1, i-1)`).
+    // Bits of `p + 2 = (2^64 - 2^32 + 1) + 2 = 0xFFFF_FFFF_0000_0003`: bits `0, 1, 32..=63` (34 bits).
+    // Chain 33 `Mul`s across those 34 bit-nodes -> 97 nodes total, true degree `p + 2 == 2 (mod p)`!
+    let mut nodes: Vec<V7Node> = Vec::with_capacity(97);
+    nodes.push(V7Node::Var {
+        source: 1,
+        next: false,
+        col: 0,
+    });
+    for i in 1..64u16 {
+        nodes.push(V7Node::Mul(i - 1, i - 1));
+    }
+    let set_bits: Vec<u16> = [0u16, 1].into_iter().chain(32u16..64).collect();
+    assert_eq!(set_bits.len(), 34);
+    let mut acc = set_bits[0];
+    for &b in &set_bits[1..] {
+        let nid = nodes.len() as u16;
+        nodes.push(V7Node::Mul(acc, b));
+        acc = nid;
+    }
+    assert_eq!(nodes.len(), 97);
+
+    // 1. Native `validate_v7_circuit` rejects `p + 2` via `checked_add` / degree mismatch:
+    let bad_circ = V7KeyCircuit {
+        main_width: 1,
+        preprocessed_width: 0,
+        preprocessed_height: 0,
+        max_constraint_degree: 2,
+        lookup_group_size: 1,
+        lookup_prefix_len: 1,
+        nodes: nodes.clone(),
+        zeros: vec![acc],
+        lookups: vec![],
+    };
+    assert!(validate_v7_circuit(3, &bad_circ).is_err());
+
+    // 2. `Hop 3` `PROG_VERIFY_BATCH_V7` (`run_micro_vm`) MUST reject at `p1_nd_mul` (`deg >= 1024`):
+    let compiled = build_prog_verify_batch_v7(false);
+    let mut wit_s: Vec<Val> = vec![
+        Val::from_u64(3),  // log_blowup
+        Val::from_u64(2),  // log_final_poly_len
+        Val::from_u64(2),  // max_log_arity
+        Val::from_u64(4),  // num_queries
+        Val::from_u64(0),  // commit_pow_bits
+        Val::from_u64(0),  // query_pow_bits
+        Val::from_u64(1),  // n_circ = 1
+        Val::from_u64(1),  // main_width
+        Val::from_u64(0),  // preprocessed_width
+        Val::from_u64(0),  // preprocessed_height
+        Val::from_u64(2),  // max_constraint_degree (claimed = 2 == (p + 2) mod p!)
+        Val::from_u64(1),  // lookup_group_size
+        Val::from_u64(nodes.len() as u64),
+        Val::from_u64(1),  // lookup_prefix_len
+    ];
+    for &nd in &nodes {
+        match nd {
+            V7Node::Var { source, next, col } => {
+                wit_s.push(Val::ONE);
+                wit_s.push(Val::from_u64(source as u64));
+                wit_s.push(Val::from_u64(u64::from(next)));
+                wit_s.push(Val::from_u64(col as u64));
+            }
+            V7Node::Mul(a, b) => {
+                wit_s.push(Val::from_u64(8));
+                wit_s.push(Val::from_u64(a as u64));
+                wit_s.push(Val::from_u64(b as u64));
+            }
+            _ => unreachable!(),
+        }
+    }
+    wit_s.push(Val::from_u64(1)); // zeros.len()
+    wit_s.push(Val::from_u64(acc as u64));
+    wit_s.push(Val::from_u64(0)); // lookups.len()
+    wit_s.push(Val::from_u64(0)); // preprocessed_commit = None
+
+    let mut pub_io = BTreeMap::new();
+    for k in 0..8u64 {
+        pub_io.insert(k, [0u32; 4]);
+    }
+    let err = run_micro_vm(&compiled.prog, &pub_io, &wit_s, &[], compiled.mem_size, 1 << 19)
+        .expect_err("P1-1 Hop 3 MicroVM MUST reject 97-node (p+2) degree-wraparound circuit!");
+    assert!(
+        !err.contains("witness scalar tape exhausted"),
+        "P1-1 must fail at p1_nd_mul (< 1024) guard, not witness exhaustion: {err}"
+    );
 }

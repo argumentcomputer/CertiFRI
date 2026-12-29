@@ -1542,6 +1542,8 @@ fn emit_phase1_system_vk(
     pb.load_abs(std_ram::S0);
     pb.add_r(2);
     pb.store_r0_abs(lay.t[18]);
+    // P1-1: prevent mod-`p` degree wraparound (`p + 2 == 2 mod p` in <=98 nodes)!
+    emit_assert_lt_imm(pb, lay.t[18], 1024);
     pb.jmp("p1_nd_pack");
 
     // tag 9: Neg(a < i), `deg = deg[a]`
@@ -1875,6 +1877,8 @@ fn emit_phase1_system_vk(
     pb.load_abs(lay.t[17]);
     pb.add_r(2);
     pb.store_r0_abs(lay.t[17]);
+    // P1-1: guard `total += md` against mod-`p` wraparound!
+    emit_assert_lt_imm(pb, lay.t[17], 1024);
     pb.load_abs(lay.t[18]);
     pb.addi(1);
     pb.store_r0_abs(lay.t[18]);
@@ -1885,6 +1889,8 @@ fn emit_phase1_system_vk(
     pb.load_abs(lay.t[17]);
     pb.addi(1);
     pb.store_r0_abs(std_ram::S2);
+    // P1-1: guard `total + 1 < 1024`!
+    emit_assert_lt_imm(pb, std_ram::S2, 1024);
     pb.load_abs(lay.t[15]);
     pb.store_r0_abs(ram::ARG0);
     pb.load_abs(std_ram::S2);
@@ -1932,6 +1938,8 @@ fn emit_phase1_system_vk(
     pb.load_abs(std_ram::S2);
     pb.add_r(2);
     pb.store_r0_abs(std_ram::S4); // cand
+    // P1-1: guard `deg[mult] + (total - md) < 1024`!
+    emit_assert_lt_imm(pb, std_ram::S4, 1024);
     pb.load_abs(lay.t[15]);
     pb.store_r0_abs(ram::ARG0);
     pb.load_abs(std_ram::S4);

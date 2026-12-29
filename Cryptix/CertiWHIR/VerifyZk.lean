@@ -119,4 +119,249 @@ def verify (p : WhirParams) (evalPoint : Array GoldilocksExt5)
     (target : GoldilocksExt5) (proof : ByteArray) : Bool :=
   verifyMulti p evalPoint #[target] proof
 
+/-! ## `ExtraMaskOpening` & `verifyWhirZkWithWeight` (`zook.rs::verify_whir_zk_with_weight`)
+
+Supports opening an arbitrary MSB-half sparse linear functional `W` (supported exclusively on
+`b_m = 1`, indices `N .. N + msbWeights.len()`) against `(rDots[0..C], maskEval)` inside the
+single combined Round-0 salted Merkle tree `root_0`, authenticating ALL Hop-4 ZK-GKR, outer
+AIR, and shift-batching ZOOK mask equations with zero extra columns and zero extra Merkle trees.
+When `extraMask = none`, reduces identically to `verifyZkMultiWith`. -/
+
+/-- Extra MSB-half sparse linear-functional opening bundled into WHIR-ZK
+(matches `whir-prover/src/zook.rs::ExtraMaskOpening` field-for-field). -/
+structure ExtraMaskOpening where
+  msbCoord   : GoldilocksExt5
+  msbWeights : Array GoldilocksExt5
+  rDots      : Array GoldilocksExt5
+  maskEval   : GoldilocksExt5
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Build the `2^point.size` LSB-first equality table `eq(point, ·)`. -/
+def buildEqTable (point : Array GoldilocksExt5) : Array GoldilocksExt5 :=
+  Id.run do
+    let mut out := #[GoldilocksExt5.one]
+    for r in point do
+      let omr := GoldilocksExt5.one.sub r
+      let mut lo := Array.mkEmpty out.size
+      let mut hi := Array.mkEmpty out.size
+      for v in out do
+        lo := lo.push (v.mul omr)
+        hi := hi.push (v.mul r)
+      out := lo ++ hi
+    return out
+
+/-- Smallest `sBits` such that `2 ^ sBits >= len` (`len > 0`). -/
+def ceilLog2 (len : Nat) : Nat :=
+  let rec go (bits pow : Nat) : Nat → Nat
+    | 0 => bits
+    | fuel + 1 => if pow >= len then bits else go (bits + 1) (2 * pow) fuel
+  go 0 1 64
+
+/-- Evaluate the multilinear extension of an MSB-half sparse weight vector `msbWeights`
+(supported on `N + off ↦ msbWeights[off]`) at `fullPoint` (`fullPoint.size == m + 1`),
+matching `zook.rs::eval_msb_sparse_weight` bit-for-bit. -/
+def evalMsbSparseWeight (msbWeights fullPoint : Array GoldilocksExt5) :
+    Option GoldilocksExt5 := do
+  if fullPoint.size == 0 then failure
+  let m := fullPoint.size - 1
+  if msbWeights.size > 2 ^ m then failure
+  if msbWeights.isEmpty then
+    return GoldilocksExt5.zero
+  let sBits := ceilLog2 msbWeights.size
+  if sBits > m then failure
+  let eqLo := buildEqTable (fullPoint.extract 0 sBits)
+  let mut hiFactor := fullPoint[m]!
+  for i in [sBits:m] do
+    hiFactor := hiFactor.mul (GoldilocksExt5.one.sub fullPoint[i]!)
+  let mut acc := GoldilocksExt5.zero
+  for off in [0:msbWeights.size] do
+    acc := acc.add (msbWeights[off]!.mul eqLo[off]!)
+  some (hiFactor.mul acc)
+
+/-- Oracle-parameterized hiding WHIR-ZK verifier supporting `Option ExtraMaskOpening`,
+matching `zook.rs::verify_whir_zk_with_weight` bit-for-bit (and reducing identically to
+`verifyZkMultiWith` when `extraMask = none`). Returns `some (root0, maskTarget)` on accept. -/
+def verifyWhirZkWithWeightWith (H : WhirHashOracle) (p : WhirParams)
+    (evalPoint targets : Array GoldilocksExt5) (extraMask : Option ExtraMaskOpening)
+    (proof : ByteArray) : Option (Digest64 × GoldilocksExt5) := do
+  if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid ||
+      evalPoint.size != p.logNumRows || targets.size != p.numCols then
+    failure
+  let (mode, cur0) ← TwoCursor.init proof
+  if mode != .zk then failure
+  let ch0 := initWhirChallengerMultiWith H p evalPoint targets
+  let (cur1, root0) ← cur0.readFrontDigest64
+  let ch1 := ch0.observeDigest64 root0
+  -- STRICT ZOOK FIAT-SHAMIR ORDER: read & observe `maskTarget` BEFORE squeezing `zookRho`/`batchGamma`
+  let (cur2, maskTarget) ← cur1.readFrontExt5
+  let mut ch := observeTaggedWith H ch1 .whirSumcheck
+    (GoldilocksExt5.pushBytes ByteArray.empty maskTarget)
+  let msbCoord ← match extraMask with
+    | none => some GoldilocksExt5.zero
+    | some em =>
+      if em.rDots.size != p.numCols || em.msbWeights.size > 2 ^ p.logNumRows then
+        none
+      else
+        ch := observeTaggedWith H ch .whirSumcheck
+          (GoldilocksExt5.pushBytes ByteArray.empty em.msbCoord)
+        let rDotsBytes := em.rDots.foldl (fun acc x => GoldilocksExt5.pushBytes acc x) ByteArray.empty
+        ch := observeTaggedWith H ch .whirSumcheck rDotsBytes
+        ch := observeTaggedWith H ch .whirSumcheck
+          (GoldilocksExt5.pushBytes ByteArray.empty em.maskEval)
+        some em.msbCoord
+  let (ch3, zookRho) ← sampleChallengeExt5With H ch
+  let (ch4, batchGamma) ← sampleChallengeExt5With H ch3
+  let (ch5, betaMask) ← match extraMask with
+    | none => some (ch4, GoldilocksExt5.zero)
+    | some _ => sampleChallengeExt5With H ch4
+  let gammas := powersExt5 batchGamma targets.size
+  let mut claim := zookRho.mul maskTarget
+  for c in [0:targets.size] do
+    claim := claim.add (gammas[c]!.mul targets[c]!)
+  match extraMask with
+  | none => pure ()
+  | some em =>
+    let mut extraClaim := zookRho.mul em.maskEval
+    for c in [0:em.rDots.size] do
+      extraClaim := extraClaim.add (gammas[c]!.mul em.rDots[c]!)
+    claim := claim.add (betaMask.mul extraClaim)
+  let pExt := p.zkExtParams
+  let extPoint := evalPoint.push msbCoord
+  let (cur3, ch6, baseOods) ← readOodSamplesWith H cur2 ch5 pExt.oodSamples
+  let (ch7, combRand) ← sampleChallengeExt5With H ch6
+  let combPows := powersExt5 combRand (baseOods.size + 1)
+  for i in [0:baseOods.size] do
+    claim := claim.add (combPows[1 + i]!.mul baseOods[i]!.2)
+  let k := pExt.foldingFactor
+  let leafLen := 2 ^ k
+  let leafDom := pExt.mode.leafDomain
+  let saltBytes := pExt.zkSaltBytes
+  let mut cur := cur3
+  let mut t := ch7
+  let mut currentRoot := root0
+  let mut allFolds : Array GoldilocksExt5 := #[]
+  let mut glued : Array GluedClaim := #[]
+  let mut residual : Array GoldilocksExt5 := #[]
+  for r in [0:pExt.numRounds] do
+    let qCount ← pExt.queries[r]?
+    let logDom := pExt.roundDomain r
+    let logLeaves := pExt.roundLeaves r
+    let (c1, t1, claim1, roundAlphas) ← runSumcheckRoundsWith H cur t claim k
+    cur := c1
+    t := t1
+    claim := claim1
+    allFolds := allFolds ++ roundAlphas
+    let isFinal := r + 1 == pExt.numRounds
+    let mut nextRoot : Digest64 := currentRoot
+    let mut nextOod : Array (GoldilocksExt5 × GoldilocksExt5) := #[]
+    if isFinal then
+      let resLen := 2 ^ pExt.logFinalPolyLen
+      let mut resVals := Array.mkEmpty resLen
+      let mut resBytes := ByteArray.empty
+      for _ in [0:resLen] do
+        let (c2, coeff) ← cur.readFrontExt5
+        cur := c2
+        resVals := resVals.push coeff
+        resBytes := GoldilocksExt5.pushBytes resBytes coeff
+      t := observeTaggedWith H t .whirSumcheck resBytes
+      residual := resVals
+    else
+      let (c2, nr) ← cur.readFrontDigest64
+      let t2 := t.observeDigest64 nr
+      let (c3, t3, oods) ← readOodSamplesWith H c2 t2 pExt.oodSamples
+      cur := c3
+      t := t3
+      nextRoot := nr
+      nextOod := oods
+    let (c4, t4) ← checkRoundPowWith H cur t pExt.queryPowBits
+    let (t5, queries) ← sampleQueryIndicesWith H t4 logLeaves qCount
+    cur := c4
+    t := t5
+    let r0Cols := pExt.numCols + 5
+    let payloadBytes := if r == 0 then r0Cols * leafLen * 8 else leafLen * 40
+    let (c5, payloads) ←
+      readAndVerifyPrunedOpeningWith H cur currentRoot logLeaves queries payloadBytes
+        saltBytes leafDom
+    cur := c5
+    let mut foldedQueries : Array (GoldilocksExt5 × GoldilocksExt5) := Array.mkEmpty queries.size
+    for i in [0:queries.size] do
+      let qIdx := queries[i]!
+      let payload := payloads[i]!
+      let combinedVals ←
+        if r == 0 then
+          let cols ← decodeBaseColsLeaf payload r0Cols leafLen
+          let witnessCols := cols.extract 0 pExt.numCols
+          let baseComb ← combineBaseColsLeaf witnessCols batchGamma leafLen
+          let mut out := Array.mkEmpty leafLen
+          for u in [0:leafLen] do
+            let maskVal : GoldilocksExt5 :=
+              ⟨cols[pExt.numCols]![u]!, cols[pExt.numCols + 1]![u]!,
+               cols[pExt.numCols + 2]![u]!, cols[pExt.numCols + 3]![u]!,
+               cols[pExt.numCols + 4]![u]!⟩
+            out := out.push (baseComb[u]!.add (zookRho.mul maskVal))
+          some out
+        else
+          decodeExt5Leaf payload leafLen
+      let xLeaf ← cosetLeafPoint logDom logLeaves qIdx
+      let (foldedVal, foldedPtBase) ← foldCosetLeaf combinedVals xLeaf roundAlphas
+      foldedQueries := foldedQueries.push (GoldilocksExt5.embed foldedPtBase, foldedVal)
+    if isFinal then
+      for (foldedPt, foldedVal) in foldedQueries do
+        if foldedVal != evalUnivariateHorner residual foldedPt then
+          failure
+    else
+      let (t6, shiftRand) ← sampleChallengeExt5With H t
+      t := t6
+      let totalClaims := nextOod.size + foldedQueries.size
+      let shiftPows := powersExt5 shiftRand (totalClaims + 1)
+      let foldStart := allFolds.size
+      for i in [0:nextOod.size] do
+        let (oodPt, oodVal) := nextOod[i]!
+        let sc := shiftPows[1 + i]!
+        claim := claim.add (sc.mul oodVal)
+        glued := glued.push { foldStart := foldStart, scalar := sc, point := oodPt }
+      for j in [0:foldedQueries.size] do
+        let (pt, fv) := foldedQueries[j]!
+        let sc := shiftPows[1 + nextOod.size + j]!
+        claim := claim.add (sc.mul fv)
+        glued := glued.push { foldStart := foldStart, scalar := sc, point := pt }
+      currentRoot := nextRoot
+  let (cFin, _tFin, claimFin, tail) ← runSumcheckRoundsWith H cur t claim pExt.logFinalPolyLen
+  if !cFin.finish then failure
+  let fullPoint := allFolds ++ tail
+  if fullPoint.size != extPoint.size then failure
+  let mut baseW ← eqEval extPoint fullPoint
+  match extraMask with
+  | none => pure ()
+  | some em =>
+    let sparseW ← evalMsbSparseWeight em.msbWeights fullPoint
+    baseW := baseW.add (betaMask.mul sparseW)
+  for i in [0:baseOods.size] do
+    let (oodPt, _) := baseOods[i]!
+    let wOod := univariateWeightEval oodPt fullPoint
+    baseW := baseW.add (combPows[1 + i]!.mul wOod)
+  let termW ← evalGluedWeight fullPoint glued baseW
+  let resEval ← mleEval residual tail
+  if claimFin != termW.mul resEval then failure
+  some (root0, maskTarget)
+
+/-- Concrete `BLAKE2b-512` hiding WHIR-ZK verifier with optional `ExtraMaskOpening`,
+matching `zook.rs::verify_whir_zk_with_weight` bit-for-bit. -/
+def verifyWhirZkWithWeight (p : WhirParams)
+    (evalPoint targets : Array GoldilocksExt5) (extraMask : Option ExtraMaskOpening)
+    (proof : ByteArray) : Option (Digest64 × GoldilocksExt5) :=
+  verifyWhirZkWithWeightWith blake2bWhirOracle p evalPoint targets extraMask proof
+
+/-- Boolean wrapper around `verifyWhirZkWithWeightWith`. -/
+def verifyZkMultiWithWeightWith (H : WhirHashOracle) (p : WhirParams)
+    (evalPoint targets : Array GoldilocksExt5) (extraMask : Option ExtraMaskOpening)
+    (proof : ByteArray) : Bool :=
+  (verifyWhirZkWithWeightWith H p evalPoint targets extraMask proof).isSome
+
+/-- Concrete `BLAKE2b-512` Boolean wrapper around `verifyWhirZkWithWeight`. -/
+def verifyZkMultiWithWeight (p : WhirParams)
+    (evalPoint targets : Array GoldilocksExt5) (extraMask : Option ExtraMaskOpening)
+    (proof : ByteArray) : Bool :=
+  verifyZkMultiWithWeightWith blake2bWhirOracle p evalPoint targets extraMask proof
+
 end Cryptix.CertiWHIR

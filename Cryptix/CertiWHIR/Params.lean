@@ -471,6 +471,42 @@ def hop4Cdhz25M24TransParams : WhirParams :=
     zkSaltBytes := 0, queries := [66, 50, 42, 36, 33],
     mode := .transparent, capHeight := 0 }
 
+/-- Option A (`m_4 = 23`, `#1295`) `Hop 4` `v7-J` ZOOK MSB ZK 128-bit PQ preset (`F9 05`,
+`m = 23 -> m_ext = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 8, ood = 2, qpow = 32, salt = 64, R = 5`,
+`d0 = 32`, queries `[65, 49, 41, 35, 32]`, full envelope `~526.2 KiB < 560,000 B`). -/
+def hop4V7JM23ZkParams : WhirParams :=
+  { logNumRows := 23, numCols := 20, logBlowup0 := 8, foldingFactor := 3,
+    domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 32,
+    zkSaltBytes := 64, queries := [65, 49, 41, 35, 32],
+    mode := .zk, capHeight := 0 }
+
+/-- Option A (`m_4 = 23`, `#1295`) `Hop 4` `CDHZ25` ZOOK MSB ZK 128-bit PQ preset (`F9 05`,
+`m = 23 -> m_ext = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 8, ood = 2, qpow = 34, salt = 64, R = 5`,
+`d0 = 32`, queries `[65, 49, 41, 36, 32]`, full envelope `~527.8 KiB < 560,000 B`). -/
+def hop4Cdhz25M23ZkParams : WhirParams :=
+  { logNumRows := 23, numCols := 20, logBlowup0 := 8, foldingFactor := 3,
+    domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 34,
+    zkSaltBytes := 64, queries := [65, 49, 41, 36, 32],
+    mode := .zk, capHeight := 0 }
+
+/-- Option A (`m_4 = 23`, `#1295`) `Hop 4` `v7-J` Transparent 128-bit PQ preset (`F9 04`,
+`m = 23, C = 20, b0 = 9, k = 3, s = 1, fln = 8, ood = 2, qpow = 28, R = 5`, `d0 = 32`,
+queries `[58, 46, 39, 34, 31]`, full envelope `~449.5 KiB < 512,000 B`). -/
+def hop4V7JM23TransParams : WhirParams :=
+  { logNumRows := 23, numCols := 20, logBlowup0 := 9, foldingFactor := 3,
+    domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
+    zkSaltBytes := 0, queries := [58, 46, 39, 34, 31],
+    mode := .transparent, capHeight := 0 }
+
+/-- Option A (`m_4 = 23`, `#1295`) `Hop 4` `CDHZ25` Transparent 128-bit PQ preset (`F9 04`,
+`m = 23, C = 20, b0 = 9, k = 3, s = 1, fln = 8, ood = 2, qpow = 28, R = 5`, `d0 = 32`,
+queries `[60, 47, 40, 35, 32]`, full envelope `~460.6 KiB < 512,000 B`). -/
+def hop4Cdhz25M23TransParams : WhirParams :=
+  { logNumRows := 23, numCols := 20, logBlowup0 := 9, foldingFactor := 3,
+    domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
+    zkSaltBytes := 0, queries := [60, 47, 40, 35, 32],
+    mode := .transparent, capHeight := 0 }
+
 /-- `Hop 3` `v7-J` Transparent `S = 1` fast tier (`hop3Tier = 1`, `F9 04`,
 `m = 24, C = 20, b0 = 5, k = 3, s = 1, fln = 9, qpow = 28, R = 5`, `d0 = 29`, `80 GiB` LDE). -/
 def hop3V7J1ShParams : WhirParams :=
@@ -578,6 +614,54 @@ def hop4Cdhz25M24TransCert : WhirParamCert where
     ⟨12, 16,  19114,  4294442975, 33, 32, 259, 7, 8⟩
   ]
 
+/-- Kernel-certified Option A (`m_4 = 23`) `Hop 4` `v7-J` ZK ladder at `(7 / 8) / 2^259`
+(`qpow = 32`, `m_ext = 24`, `d0 = 32`, `[65, 49, 41, 35, 32]`). -/
+def hop4V7JM23ZkCert : WhirParamCert where
+  params := hop4V7JM23ZkParams
+  rounds := [
+    ⟨24,  8, 109800, 68719474687, 65, 32, 259, 7, 8⟩,
+    ⟨21, 10,  37547, 34359730175, 49, 32, 259, 7, 8⟩,
+    ⟨18, 12,  24531, 17179836415, 41, 32, 259, 7, 8⟩,
+    ⟨15, 14,  13856,  8589803518, 35, 32, 259, 7, 8⟩,
+    ⟨12, 16,  14196,  4294442975, 32, 32, 259, 7, 8⟩
+  ]
+
+/-- Kernel-certified Option A (`m_4 = 23`) `Hop 4` `CDHZ25` ZK ladder at `(7 / 8) / 2^259`
+(`qpow = 34`, `m_ext = 24`, `d0 = 32`, `[65, 49, 41, 36, 32]`). -/
+def hop4Cdhz25M23ZkCert : WhirParamCert where
+  params := hop4Cdhz25M23ZkParams
+  rounds := [
+    ⟨24,  8, 117818, 68719474687, 65, 34, 259, 7, 8⟩,
+    ⟨21, 10,  42386, 34359730175, 49, 34, 259, 7, 8⟩,
+    ⟨18, 12,  27628, 17179836415, 41, 34, 259, 7, 8⟩,
+    ⟨15, 14,  22137,  8589803518, 36, 34, 259, 7, 8⟩,
+    ⟨12, 16,  15550,  4294442975, 32, 34, 259, 7, 8⟩
+  ]
+
+/-- Kernel-certified Option A (`m_4 = 23`) `Hop 4` `v7-J` Transparent ladder at `(7 / 8) / 2^259`
+(`qpow = 28`, `b0 = 9`, `d0 = 32`, `[58, 46, 39, 34, 31]`). -/
+def hop4V7JM23TransCert : WhirParamCert where
+  params := hop4V7JM23TransParams
+  rounds := [
+    ⟨23,  9, 78367, 48592005103, 58, 28, 259, 7, 8⟩,
+    ⟨20, 11, 27039, 24295992414, 46, 28, 259, 7, 8⟩,
+    ⟨17, 13, 19533, 12147955658, 39, 28, 259, 7, 8⟩,
+    ⟨14, 15,  9609,  6073815633, 34, 28, 259, 7, 8⟩,
+    ⟨11, 17,  8537,  3036258954, 31, 28, 259, 7, 8⟩
+  ]
+
+/-- Kernel-certified Option A (`m_4 = 23`) `Hop 4` `CDHZ25` Transparent ladder at `(7 / 8) / 2^259`
+(`qpow = 28`, `b0 = 9`, `d0 = 32`, `[60, 47, 40, 35, 32]`). -/
+def hop4Cdhz25M23TransCert : WhirParamCert where
+  params := hop4Cdhz25M23TransParams
+  rounds := [
+    ⟨23,  9, 104850, 48592005103, 60, 28, 259, 7, 8⟩,
+    ⟨20, 11,  45950, 24295992414, 47, 28, 259, 7, 8⟩,
+    ⟨17, 13,  30000, 12147955658, 40, 28, 259, 7, 8⟩,
+    ⟨14, 15,  19900,  6073815633, 35, 28, 259, 7, 8⟩,
+    ⟨11, 17,  16150,  3036258954, 32, 28, 259, 7, 8⟩
+  ]
+
 /-- Kernel-certified `Hop 3` `v7-J` `S = 1` ladder at `(7 / 8) / 2^259`. -/
 def hop3V7J1ShCert : WhirParamCert where
   params := hop3V7J1ShParams
@@ -644,6 +728,10 @@ theorem hop4Cdhz25Cert_transparent_ok : (hop4Cdhz25Cert .transparent).checkOK = 
 theorem hop3V7J1ShB8Cert_ok : hop3V7J1ShB8Cert.checkOK = true := by decide +kernel
 theorem hop4V7JM24TransCert_ok : hop4V7JM24TransCert.checkOK = true := hop3V7J1ShB8Cert_ok
 theorem hop4Cdhz25M24TransCert_ok : hop4Cdhz25M24TransCert.checkOK = true := by decide +kernel
+theorem hop4V7JM23ZkCert_ok : hop4V7JM23ZkCert.checkOK = true := by decide +kernel
+theorem hop4Cdhz25M23ZkCert_ok : hop4Cdhz25M23ZkCert.checkOK = true := by decide +kernel
+theorem hop4V7JM23TransCert_ok : hop4V7JM23TransCert.checkOK = true := by decide +kernel
+theorem hop4Cdhz25M23TransCert_ok : hop4Cdhz25M23TransCert.checkOK = true := by decide +kernel
 theorem hop3V7J1ShCert_ok : hop3V7J1ShCert.checkOK = true := by decide +kernel
 theorem hop3V7J5ShCert_ok : hop3V7J5ShCert.checkOK = true := by decide +kernel
 theorem hop3V7J5ShB4Cert_ok : hop3V7J5ShB4Cert.checkOK = true := by decide +kernel

@@ -892,6 +892,23 @@ cudaError_t staged_download(void* host, const void* device, size_t bytes) {
 using TraceWriter = int (*)(void*, int, uint64_t*, size_t, size_t);
 using TraceDestroy = void (*)(void*);
 
+// Synchronous `cudaMalloc` cannot reuse pages held idle inside CUDA's default
+// `cudaMallocAsync` mempool (which we keep warm up to 85%–90% of VRAM for fast
+// scratch recycling). On OOM, trim the default mempool once and retry — zero
+// overhead on the fast path, 100% immunity to async-pool starvation!
+static inline cudaError_t cuda_malloc_retry_trim(int device_id, void** ptr, size_t bytes) {
+    cudaError_t s = cudaMalloc(ptr, bytes);
+    if (s == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        cudaMemPool_t pool = nullptr;
+        if (cudaDeviceGetDefaultMemPool(&pool, device_id) == cudaSuccess && pool != nullptr) {
+            (void)cudaMemPoolTrimTo(pool, 0);
+            s = cudaMalloc(ptr, bytes);
+        }
+    }
+    return s;
+}
+
 struct ResidentLde {
     uint64_t* values = nullptr;
     // Original row-major evaluations, retained for prover stages (notably
@@ -906,6 +923,10 @@ struct ResidentLde {
     TraceDestroy trace_destroy = nullptr;
     size_t height = 0;
     size_t width = 0;
+    // 0 => row-major `values[row * width + col]`; >0 => col-major `values[col * col_stride + row]`.
+    size_t col_stride = 0;
+    // 0 => row-major `trace_values[row * width + col]`; >0 => col-major `trace_values[col * trace_col_stride + row]`.
+    size_t trace_col_stride = 0;
     uint8_t* interpolation_scratch = nullptr;
     size_t interpolation_scratch_bytes = 0;
     // The device whose slab this control block came from, so it returns
@@ -2755,7 +2776,31 @@ struct QuotientMatrix {
     size_t width;
     bool staged;
     bool staged_next;
+    size_t col_stride = 0;
 };
+
+template <typename Ext>
+__device__ __forceinline__ Ext qm_canonical_load_ext(
+    const uint64_t* __restrict__ row_ptr, size_t col_base, size_t col_step) {
+    using Ops = ExtOps<Ext>;
+    if (col_step == 1U) {
+        return Ops::canonical_load(row_ptr + col_base);
+    }
+    if constexpr (Ops::D == 2) {
+        return {canonicalize(__ldg(row_ptr + col_base * col_step)),
+                canonicalize(__ldg(row_ptr + (col_base + 1) * col_step))};
+    } else if constexpr (Ops::D == 3) {
+        return {canonicalize(__ldg(row_ptr + col_base * col_step)),
+                canonicalize(__ldg(row_ptr + (col_base + 1) * col_step)),
+                canonicalize(__ldg(row_ptr + (col_base + 2) * col_step))};
+    } else {
+        return {canonicalize(__ldg(row_ptr + col_base * col_step)),
+                canonicalize(__ldg(row_ptr + (col_base + 1) * col_step)),
+                canonicalize(__ldg(row_ptr + (col_base + 2) * col_step)),
+                canonicalize(__ldg(row_ptr + (col_base + 3) * col_step)),
+                canonicalize(__ldg(row_ptr + (col_base + 4) * col_step))};
+    }
+}
 
 struct QuotientHostSource {
     const uint64_t* values;
@@ -3690,6 +3735,7 @@ __device__ __noinline__ PackedLookupMemResult<Ext> eval_packed_lookups_mem_t(
     const uint64_t* __restrict__ publics,
     const uint64_t* __restrict__ s2_cur_ptr,
     const uint64_t* __restrict__ s2_next_ptr,
+    size_t s2_col_step,
     const uint64_t* __restrict__ delta,
     uint64_t sel_last,
     const uint64_t* __restrict__ lookup_alpha,
@@ -3733,15 +3779,17 @@ __device__ __noinline__ PackedLookupMemResult<Ext> eval_packed_lookups_mem_t(
         }
         if (l.flags & QUOTIENT_LOOKUP_LAST) {
             const uint32_t g = l.group;
-            const Ext source = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g) * Ops::D);
+            const Ext source = qm_canonical_load_ext<Ext>(
+                s2_cur_ptr, static_cast<size_t>(g) * Ops::D, s2_col_step);
             Ext target;
             if (g + 1 < groups) {
-                target = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g + 1) * Ops::D);
+                target = qm_canonical_load_ext<Ext>(
+                    s2_cur_ptr, static_cast<size_t>(g + 1) * Ops::D, s2_col_step);
             } else {
                 const Ext injection = Ops::canonical_scale(
                     Ops::canonical_load(delta), sel_last);
                 target = Ops::canonical_add_ext(
-                    Ops::canonical_load(s2_next_ptr), injection);
+                    qm_canonical_load_ext<Ext>(s2_next_ptr, 0, s2_col_step), injection);
             }
             const Ext c = Ops::canonical_sub_ext(
                 canonical_mul_ext_lookup(
@@ -3780,6 +3828,7 @@ __device__ __noinline__ PackedLookupRegResult<Ext> eval_packed_lookups_reg_t(
     const uint64_t* __restrict__ publics,
     const uint64_t* __restrict__ s2_cur_ptr,
     const uint64_t* __restrict__ s2_next_ptr,
+    size_t s2_col_step,
     const uint64_t* __restrict__ delta,
     uint64_t sel_last,
     const uint64_t* __restrict__ lookup_alpha,
@@ -3823,15 +3872,17 @@ __device__ __noinline__ PackedLookupRegResult<Ext> eval_packed_lookups_reg_t(
         }
         if (l.flags & QUOTIENT_LOOKUP_LAST) {
             const uint32_t g = l.group;
-            const Ext source = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g) * Ops::D);
+            const Ext source = qm_canonical_load_ext<Ext>(
+                s2_cur_ptr, static_cast<size_t>(g) * Ops::D, s2_col_step);
             Ext target;
             if (g + 1 < groups) {
-                target = Ops::canonical_load(s2_cur_ptr + static_cast<size_t>(g + 1) * Ops::D);
+                target = qm_canonical_load_ext<Ext>(
+                    s2_cur_ptr, static_cast<size_t>(g + 1) * Ops::D, s2_col_step);
             } else {
                 const Ext injection = Ops::canonical_scale(
                     Ops::canonical_load(delta), sel_last);
                 target = Ops::canonical_add_ext(
-                    Ops::canonical_load(s2_next_ptr), injection);
+                    qm_canonical_load_ext<Ext>(s2_next_ptr, 0, s2_col_step), injection);
             }
             const Ext c = Ops::canonical_sub_ext(
                 canonical_mul_ext_lookup(
@@ -3904,14 +3955,27 @@ __global__ void evaluate_quotient_packed_t(
             ? work_row * (stage2.staged_next ? 2 : 1) : sr;
         const size_t s2_next_r = stage2.staged ? s2_cur_r + 1 : nr;
 
+        const size_t prep_col_step = preprocessed.col_stride ? preprocessed.col_stride : 1U;
+        const size_t main_col_step = main.col_stride ? main.col_stride : 1U;
+        const size_t s2_col_step = stage2.col_stride ? stage2.col_stride : 1U;
         const uint64_t* const prep_cur_ptr =
-            preprocessed.values ? preprocessed.values + prep_cur_r * preprocessed.width : nullptr;
+            preprocessed.values
+                ? (preprocessed.col_stride ? (preprocessed.values + prep_cur_r)
+                                           : (preprocessed.values + prep_cur_r * preprocessed.width))
+                : nullptr;
         const uint64_t* const prep_next_ptr =
-            preprocessed.values ? preprocessed.values + prep_next_r * preprocessed.width : nullptr;
-        const uint64_t* const main_cur_ptr = main.values + main_cur_r * main.width;
-        const uint64_t* const main_next_ptr = main.values + main_next_r * main.width;
-        const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
-        const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
+            preprocessed.values
+                ? (preprocessed.col_stride ? (preprocessed.values + prep_next_r)
+                                           : (preprocessed.values + prep_next_r * preprocessed.width))
+                : nullptr;
+        const uint64_t* const main_cur_ptr =
+            main.col_stride ? (main.values + main_cur_r) : (main.values + main_cur_r * main.width);
+        const uint64_t* const main_next_ptr =
+            main.col_stride ? (main.values + main_next_r) : (main.values + main_next_r * main.width);
+        const uint64_t* const s2_cur_ptr =
+            stage2.col_stride ? (stage2.values + s2_cur_r) : (stage2.values + s2_cur_r * stage2.width);
+        const uint64_t* const s2_next_ptr =
+            stage2.col_stride ? (stage2.values + s2_next_r) : (stage2.values + s2_next_r * stage2.width);
 
         // When storage_order is true, selectors are stored bit-reversed so
         // selectors[k * quotient_size + work_index] is coalesced across the warp.
@@ -3981,15 +4045,16 @@ __global__ void evaluate_quotient_packed_t(
                     case 1: {
                         const uint32_t aux = static_cast<uint32_t>((word >> PACKED_AUX_SHIFT) & PACKED_AUX_MASK);
                         const uint64_t* ptr = nullptr;
+                        size_t cstep = 1U;
                         switch (aux) {
-                            case 0: ptr = prep_cur_ptr; break;
-                            case 1: ptr = prep_next_ptr; break;
-                            case 2: ptr = main_cur_ptr; break;
-                            case 3: ptr = main_next_ptr; break;
-                            case 4: ptr = s2_cur_ptr; break;
-                            default: ptr = s2_next_ptr; break;
+                            case 0: ptr = prep_cur_ptr; cstep = prep_col_step; break;
+                            case 1: ptr = prep_next_ptr; cstep = prep_col_step; break;
+                            case 2: ptr = main_cur_ptr; cstep = main_col_step; break;
+                            case 3: ptr = main_next_ptr; cstep = main_col_step; break;
+                            case 4: ptr = s2_cur_ptr; cstep = s2_col_step; break;
+                            default: ptr = s2_next_ptr; cstep = s2_col_step; break;
                         }
-                        v = canonicalize(__ldg(ptr + arg_a));
+                        v = canonicalize(__ldg(ptr + static_cast<size_t>(arg_a) * cstep));
                         break;
                     }
                     case 2: v = canonicalize(__ldg(publics + arg_a)); break;
@@ -4018,7 +4083,7 @@ __global__ void evaluate_quotient_packed_t(
                             r0, r1, r2, r3, r4, r5, r6, r7,
                             values, tile, lane,
                             lookups, lookup_count_u32, lookup_args, groups_u32,
-                            publics, s2_cur_ptr, s2_next_ptr, row_delta, logup_sel,
+                            publics, s2_cur_ptr, s2_next_ptr, s2_col_step, row_delta, logup_sel,
                             lookup_alpha, ext_w);
                         acc = res.acc;
                         next_lookup = res.next_lookup;
@@ -4027,7 +4092,7 @@ __global__ void evaluate_quotient_packed_t(
                             acc, next_lookup, i,
                             r0, r1, r2, r3, r4, r5, r6, r7,
                             lookups, lookup_count_u32, lookup_args, groups_u32,
-                            publics, s2_cur_ptr, s2_next_ptr, row_delta, logup_sel,
+                            publics, s2_cur_ptr, s2_next_ptr, s2_col_step, row_delta, logup_sel,
                             lookup_alpha, ext_w);
                         acc = res.acc;
                         r0 = res.r0; r1 = res.r1; r2 = res.r2; r3 = res.r3;
@@ -4042,8 +4107,8 @@ __global__ void evaluate_quotient_packed_t(
                 Ops::canonical_load(row_delta), logup_sel);
             const Ext c = Ops::canonical_add_ext(
                 Ops::canonical_sub_ext(
-                    Ops::canonical_load(s2_next_ptr),
-                    Ops::canonical_load(s2_cur_ptr)),
+                    qm_canonical_load_ext<Ext>(s2_next_ptr, 0, s2_col_step),
+                    qm_canonical_load_ext<Ext>(s2_cur_ptr, 0, s2_col_step)),
                 injection);
             Ops::acc160_madd_ext_aos(acc, c, lookup_alpha);
         }
@@ -4100,14 +4165,27 @@ __global__ void evaluate_quotient_t(
         const size_t s2_cur_r = stage2.staged
             ? work_row * (stage2.staged_next ? 2 : 1) : sr;
         const size_t s2_next_r = stage2.staged ? s2_cur_r + 1 : nr;
+        const size_t prep_col_step = preprocessed.col_stride ? preprocessed.col_stride : 1U;
+        const size_t main_col_step = main.col_stride ? main.col_stride : 1U;
+        const size_t s2_col_step = stage2.col_stride ? stage2.col_stride : 1U;
         const uint64_t* const prep_cur_ptr =
-            preprocessed.values ? preprocessed.values + prep_cur_r * preprocessed.width : nullptr;
+            preprocessed.values
+                ? (preprocessed.col_stride ? (preprocessed.values + prep_cur_r)
+                                           : (preprocessed.values + prep_cur_r * preprocessed.width))
+                : nullptr;
         const uint64_t* const prep_next_ptr =
-            preprocessed.values ? preprocessed.values + prep_next_r * preprocessed.width : nullptr;
-        const uint64_t* const main_cur_ptr = main.values + main_cur_r * main.width;
-        const uint64_t* const main_next_ptr = main.values + main_next_r * main.width;
-        const uint64_t* const s2_cur_ptr = stage2.values + s2_cur_r * stage2.width;
-        const uint64_t* const s2_next_ptr = stage2.values + s2_next_r * stage2.width;
+            preprocessed.values
+                ? (preprocessed.col_stride ? (preprocessed.values + prep_next_r)
+                                           : (preprocessed.values + prep_next_r * preprocessed.width))
+                : nullptr;
+        const uint64_t* const main_cur_ptr =
+            main.col_stride ? (main.values + main_cur_r) : (main.values + main_cur_r * main.width);
+        const uint64_t* const main_next_ptr =
+            main.col_stride ? (main.values + main_next_r) : (main.values + main_next_r * main.width);
+        const uint64_t* const s2_cur_ptr =
+            stage2.col_stride ? (stage2.values + s2_cur_r) : (stage2.values + s2_cur_r * stage2.width);
+        const uint64_t* const s2_next_ptr =
+            stage2.col_stride ? (stage2.values + s2_next_r) : (stage2.values + s2_next_r * stage2.width);
 
         const size_t sel_idx = storage_order ? sr : row;
         const uint64_t sel_first = __ldg(selectors + sel_idx);
@@ -4141,15 +4219,16 @@ __global__ void evaluate_quotient_t(
                     case 0: v = canonicalize(n.value); break;
                     case 1: {
                         const uint64_t* ptr = nullptr;
+                        size_t cstep = 1U;
                         switch (n.aux) {
-                            case 0: ptr = prep_cur_ptr; break;
-                            case 1: ptr = prep_next_ptr; break;
-                            case 2: ptr = main_cur_ptr; break;
-                            case 3: ptr = main_next_ptr; break;
-                            case 4: ptr = s2_cur_ptr; break;
-                            default: ptr = s2_next_ptr; break;
+                            case 0: ptr = prep_cur_ptr; cstep = prep_col_step; break;
+                            case 1: ptr = prep_next_ptr; cstep = prep_col_step; break;
+                            case 2: ptr = main_cur_ptr; cstep = main_col_step; break;
+                            case 3: ptr = main_next_ptr; cstep = main_col_step; break;
+                            case 4: ptr = s2_cur_ptr; cstep = s2_col_step; break;
+                            default: ptr = s2_next_ptr; cstep = s2_col_step; break;
                         }
-                        v = canonicalize(__ldg(ptr + n.a));
+                        v = canonicalize(__ldg(ptr + static_cast<size_t>(n.a) * cstep));
                         break;
                     }
                     case 2: v = canonicalize(__ldg(publics + n.a)); break;
@@ -4202,15 +4281,17 @@ __global__ void evaluate_quotient_t(
                     }
                     if (l.flags & QUOTIENT_LOOKUP_LAST) {
                         const size_t g = l.group;
-                        const Ext source = Ops::canonical_load(s2_cur_ptr + Ops::D * g);
+                        const Ext source = qm_canonical_load_ext<Ext>(
+                            s2_cur_ptr, Ops::D * g, s2_col_step);
                         Ext target;
                         if (g + 1 < groups) {
-                            target = Ops::canonical_load(s2_cur_ptr + Ops::D * (g + 1));
+                            target = qm_canonical_load_ext<Ext>(
+                                s2_cur_ptr, Ops::D * (g + 1), s2_col_step);
                         } else {
                             const Ext injection = Ops::canonical_scale(
                                 delta_val, logup_sel);
                             target = Ops::canonical_add_ext(
-                                Ops::canonical_load(s2_next_ptr), injection);
+                                qm_canonical_load_ext<Ext>(s2_next_ptr, 0, s2_col_step), injection);
                         }
                         const Ext c = Ops::canonical_sub_ext(
                             Ops::canonical_mul_ext(
@@ -4234,8 +4315,8 @@ __global__ void evaluate_quotient_t(
             const Ext injection = Ops::canonical_scale(delta_val, logup_sel);
             const Ext c = Ops::canonical_add_ext(
                 Ops::canonical_sub_ext(
-                    Ops::canonical_load(s2_next_ptr),
-                    Ops::canonical_load(s2_cur_ptr)),
+                    qm_canonical_load_ext<Ext>(s2_next_ptr, 0, s2_col_step),
+                    qm_canonical_load_ext<Ext>(s2_cur_ptr, 0, s2_col_step)),
                 injection);
             Ops::canonical_accumulate_ext_constraint(
                 acc, c, alpha, total_constraints, root_count);
@@ -4701,6 +4782,7 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     const QuotientLookup* lookups, size_t lookup_count,
     const uint32_t* lookup_args, size_t lookup_arg_count,
     size_t group_size, size_t expected_unique_roots,
+    uint32_t col_major_mask,
     uint64_t hash0, uint64_t hash1,
     const std::vector<uint32_t>& root_nodes_key) {
     using namespace multi_stark_quotient_jit;
@@ -4713,6 +4795,7 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     entry->device_id = device_id;
     entry->ext_degree = static_cast<uint32_t>(D);
     entry->group_size = static_cast<uint32_t>(group_size);
+    entry->col_major_mask = col_major_mask;
     entry->hash0 = hash0;
     entry->hash1 = hash1;
     entry->nodes_bytes.resize(node_count * sizeof(ConstraintNode));
@@ -5106,6 +5189,66 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         }
     }
 
+    // Pre-scan active chunks when `chunked == true` so mega-circuits
+    // (`active_chunks > 16`, e.g. `B2M16::compress_ref` with 42k nodes / 82 chunks)
+    // can split cleanly into multi-stage PTX modules (<=12 chunks each) sharing
+    // `global_scratch`, compiling in parallel in ~3s instead of blowing up `ptxas -O1`.
+    struct ActiveChunkInfo {
+        size_t id;
+        size_t begin;
+        size_t end;
+        bool has_lookups;
+        bool touches_acc;
+        size_t max_reg;
+        size_t lookup_count;
+    };
+    std::vector<ActiveChunkInfo> active_chunks;
+    if (chunked) {
+        active_chunks.reserve(num_chunks);
+        for (size_t c = 0; c < num_chunks; ++c) {
+            const size_t c_begin = c * chunk_size;
+            const size_t c_end = std::min(comp_count, c_begin + chunk_size);
+            bool has_work = false;
+            bool has_lookups = false;
+            bool touches_acc = false;
+            size_t chunk_max_reg = 0;
+            size_t chunk_lookups = 0;
+            for (size_t ci = c_begin; ci < c_end; ++ci) {
+                const int32_t dl = loc[ci];
+                const bool is_root = (comp[ci].flags & 1U) != 0;
+                if (node_needed[ci] && ((dl >= 0) || is_root)) {
+                    has_work = true;
+                    if (is_root) touches_acc = true;
+                    if (dl >= 0 && static_cast<size_t>(dl) < reg_slots &&
+                        static_cast<size_t>(dl) + 1 > chunk_max_reg) {
+                        chunk_max_reg = static_cast<size_t>(dl) + 1;
+                    }
+                }
+                if (lk_len[ci] > 0) {
+                    has_work = true;
+                    has_lookups = true;
+                    chunk_lookups += lk_len[ci];
+                    const uint32_t beg = lk_start[ci];
+                    const uint32_t end = beg + lk_len[ci];
+                    for (uint32_t l = beg; l < end; ++l) {
+                        if (jit_lookups[l].flags & QUOTIENT_LOOKUP_LAST) {
+                            touches_acc = true;
+                        }
+                    }
+                }
+            }
+            if (has_work) {
+                active_chunks.push_back(
+                    ActiveChunkInfo{
+                        c, c_begin, c_end, has_lookups, touches_acc, chunk_max_reg, chunk_lookups});
+            }
+        }
+    }
+    constexpr size_t JIT_MULTI_STAGE_THRESHOLD = 16;
+    constexpr size_t JIT_CHUNKS_PER_STAGE = 10;
+    constexpr size_t JIT_STAGE_WEIGHT_LIMIT = 4096;
+    const bool multi_stage = chunked && (active_chunks.size() > JIT_MULTI_STAGE_THRESHOLD);
+
     // Reserve `3 * D` trailing scratch slots for cross-chunk `Acc160` state when chunked.
     const size_t acc_mem_base = mem_free.size();
     const size_t jit_mem_slots = chunked ? (acc_mem_base + 3 * D) : mem_free.size();
@@ -5118,31 +5261,34 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     // Keep SMEM only when at least 2 blocks of 128 (256 thr/SM = 8 warps/SM) fit
     // (or `smem_bytes_needed <= smem_budget` if user explicitly disabled min_smem_thr).
     const size_t smem_limit = (min_smem_thr == 0) ? smem_budget : (smem_budget / 2);
-    const bool use_global = (jit_mem_slots > 0) && (smem_bytes_needed > smem_limit);
+    const bool use_global =
+        multi_stage || ((jit_mem_slots > 0) && (smem_bytes_needed > smem_limit));
     const size_t dyn_shared = (!use_global && jit_mem_slots > 0) ? smem_bytes_needed : 0;
 
     // Step 5: Emit PTX (`sm_70+`, forward-compiled to native SASS by `libcuda.so.1`).
     PtxBuf ptx;
-    ptx.reserve(comp_count * 260 + 8192);
-    ptx.line(".version 7.0");
-    ptx.line(".target sm_70");
-    ptx.line(".address_size 64");
-    ptx.line("");
+    if (!multi_stage) {
+        ptx.reserve(comp_count * 260 + 8192);
+        ptx.line(".version 7.0");
+        ptx.line(".target sm_70");
+        ptx.line(".address_size 64");
+        ptx.line("");
 
-    if (lookup_count > 0) {
-        if constexpr (D == 2) {
-            emit_ext2_mul_func(ptx);
-        } else if constexpr (D == 3) {
-            emit_ext3_mul_func(ptx);
-        } else {
-            emit_ext5_mul_func(ptx);
+        if (lookup_count > 0) {
+            if constexpr (D == 2) {
+                emit_ext2_mul_func(ptx);
+            } else if constexpr (D == 3) {
+                emit_ext3_mul_func(ptx);
+            } else {
+                emit_ext5_mul_func(ptx);
+            }
+            ptx.line("");
         }
-        ptx.line("");
-    }
 
-    if (!use_global && jit_mem_slots > 0) {
-        ptx.line(".extern .shared .align 8 .b64 shared_values[];");
-        ptx.line("");
+        if (!use_global && jit_mem_slots > 0) {
+            ptx.line(".extern .shared .align 8 .b64 shared_values[];");
+            ptx.line("");
+        }
     }
 
     auto emit_mem_load = [&](const char* dst, size_t m_slot) {
@@ -5163,6 +5309,13 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
             ptx.fmt("  st.shared.u64 %s, %s;\n", addr, src);
         }
     };
+    const bool prep_cm = (col_major_mask & 1U) != 0U;
+    const bool main_cm = (col_major_mask & 2U) != 0U;
+    const bool s2_cm = (col_major_mask & 4U) != 0U;
+    const bool need_pcs = prep_cm && (uses_prep_cur || uses_prep_next);
+    const bool need_mcs = main_cm && (uses_main_cur || uses_main_next);
+    const bool need_s2cs = s2_cm && (uses_s2_cur || uses_s2_next);
+
     auto emit_materialize_leaf = [&](const PackedIrNode& leaf, const char* dst) {
         char addr[64];
         switch (leaf.op) {
@@ -5172,16 +5325,32 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                 break;
             case 1: {
                 const char* base = "%r_mcur";
+                const char* cstride_reg = nullptr;
                 switch (leaf.aux) {
-                    case 0: base = "%r_pcur"; break;
-                    case 1: base = "%r_pnext"; break;
-                    case 2: base = "%r_mcur"; break;
-                    case 3: base = "%r_mnext"; break;
-                    case 4: base = "%r_s2cur"; break;
-                    default: base = "%r_s2next"; break;
+                    case 0: base = "%r_pcur"; if (prep_cm) cstride_reg = "%r_pcs32"; break;
+                    case 1: base = "%r_pnext"; if (prep_cm) cstride_reg = "%r_pcs32"; break;
+                    case 2: base = "%r_mcur"; if (main_cm) cstride_reg = "%r_mcs32"; break;
+                    case 3: base = "%r_mnext"; if (main_cm) cstride_reg = "%r_mcs32"; break;
+                    case 4: base = "%r_s2cur"; if (s2_cm) cstride_reg = "%r_s2cs32"; break;
+                    default: base = "%r_s2next"; if (s2_cm) cstride_reg = "%r_s2cs32"; break;
                 }
-                format_offset_addr(addr, sizeof(addr), base, static_cast<size_t>(leaf.a) * 8);
-                ptx.fmt("  ld.global.nc.u64 %s, %s;\n", dst, addr);
+                if (cstride_reg != nullptr) {
+                    const size_t col = static_cast<size_t>(leaf.a);
+                    if (col == 0) {
+                        ptx.fmt("  ld.global.nc.u64 %s, [%s];\n", dst, base);
+                    } else if (col == 1) {
+                        ptx.fmt("  cvt.u64.u32 %%t0, %s;\n", cstride_reg);
+                        ptx.fmt("  add.u64 %%t0, %s, %%t0;\n", base);
+                        ptx.fmt("  ld.global.nc.u64 %s, [%%t0];\n", dst);
+                    } else {
+                        ptx.fmt("  mul.wide.u32 %%t0, %s, %zuU;\n", cstride_reg, col);
+                        ptx.fmt("  add.u64 %%t0, %s, %%t0;\n", base);
+                        ptx.fmt("  ld.global.nc.u64 %s, [%%t0];\n", dst);
+                    }
+                } else {
+                    format_offset_addr(addr, sizeof(addr), base, static_cast<size_t>(leaf.a) * 8);
+                    ptx.fmt("  ld.global.nc.u64 %s, %s;\n", dst, addr);
+                }
                 emit_canonicalize(ptx, dst, "%kp");
                 break;
             }
@@ -5232,7 +5401,26 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         }
     };
     auto emit_canonical_load_ext = [&](const char* const regs[5],
-                                       const char* base, size_t byte_off) {
+                                       const char* base, size_t byte_off,
+                                       const char* col_stride_reg32 = nullptr) {
+        if (col_stride_reg32 != nullptr) {
+            const size_t col0 = byte_off / 8;
+            ptx.fmt("  cvt.u64.u32 %%t1, %s;\n", col_stride_reg32);
+            if (col0 == 0) {
+                ptx.fmt("  mov.u64 %%t0, %s;\n", base);
+            } else {
+                ptx.fmt("  mul.wide.u32 %%t0, %s, %zuU;\n", col_stride_reg32, col0);
+                ptx.fmt("  add.u64 %%t0, %s, %%t0;\n", base);
+            }
+            for (size_t d = 0; d < D; ++d) {
+                if (d > 0) {
+                    ptx.line("  add.u64 %t0, %t0, %t1;");
+                }
+                ptx.fmt("  ld.global.nc.u64 %s, [%%t0];\n", regs[d]);
+                emit_canonicalize(ptx, regs[d], "%kp");
+            }
+            return;
+        }
         char addr[64];
         for (size_t d = 0; d < D; ++d) {
             format_offset_addr(addr, sizeof(addr), base, byte_off + d * 8);
@@ -5478,9 +5666,11 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                     }
                     if (lk.flags & QUOTIENT_LOOKUP_LAST) {
                         const size_t g = lk.group;
-                        emit_canonical_load_ext(LS_REGS, "%r_s2cur", g * D * 8);
+                        emit_canonical_load_ext(LS_REGS, "%r_s2cur", g * D * 8,
+                                                s2_cm ? "%r_s2cs32" : nullptr);
                         if (g + 1 < groups) {
-                            emit_canonical_load_ext(LT_REGS, "%r_s2cur", (g + 1) * D * 8);
+                            emit_canonical_load_ext(LT_REGS, "%r_s2cur", (g + 1) * D * 8,
+                                                    s2_cm ? "%r_s2cs32" : nullptr);
                         } else {
                             if (load_delta_from_param) {
                                 ptx.line("  ld.param.u64 %vb, [p_delta];");
@@ -5493,8 +5683,18 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                                 emit_canonicalize(ptx, "%va", "%kp");
                                 emit_canonical_mul(
                                     ptx, LT_REGS[d], "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
-                                format_offset_addr(addr, sizeof(addr), "%r_s2next", d * 8);
-                                ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                                if (s2_cm) {
+                                    if (d == 0) {
+                                        ptx.line("  ld.global.nc.u64 %va, [%r_s2next];");
+                                    } else {
+                                        ptx.fmt("  mul.wide.u32 %%t0, %%r_s2cs32, %zuU;\n", d);
+                                        ptx.line("  add.u64 %t0, %r_s2next, %t0;");
+                                        ptx.line("  ld.global.nc.u64 %va, [%t0];");
+                                    }
+                                } else {
+                                    format_offset_addr(addr, sizeof(addr), "%r_s2next", d * 8);
+                                    ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                                }
                                 emit_canonicalize(ptx, "%va", "%kp");
                                 emit_canonical_add(ptx, LT_REGS[d], "%va", LT_REGS[d], "%t0", "%kp", "%ke");
                             }
@@ -5522,106 +5722,347 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     struct ChunkParamDesc {
         const char* param_name;
         const char* reg_name;
+        bool is_u32 = false;
     };
     std::vector<ChunkParamDesc> chunk_params;
     std::vector<size_t> active_chunk_ids;
     if (chunked) {
-        if (unique_root_count > 0) chunk_params.push_back({"cp_ra", "%r_ra"});
-        if (lookup_count > 0) chunk_params.push_back({"cp_la", "%r_la"});
-        if (uses_prep_cur) chunk_params.push_back({"cp_pcur", "%r_pcur"});
-        if (uses_prep_next) chunk_params.push_back({"cp_pnext", "%r_pnext"});
-        if (uses_main_cur) chunk_params.push_back({"cp_mcur", "%r_mcur"});
-        if (uses_main_next) chunk_params.push_back({"cp_mnext", "%r_mnext"});
-        if (uses_s2_cur) chunk_params.push_back({"cp_s2cur", "%r_s2cur"});
-        if (uses_s2_next) chunk_params.push_back({"cp_s2next", "%r_s2next"});
-        if (uses_pub) chunk_params.push_back({"cp_pub", "%r_pub"});
-        if (uses_delta && lookup_count > 0) chunk_params.push_back({"cp_delta", "%r_delta"});
+        if (unique_root_count > 0) chunk_params.push_back({"cp_ra", "%r_ra", false});
+        if (lookup_count > 0) chunk_params.push_back({"cp_la", "%r_la", false});
+        if (uses_prep_cur) chunk_params.push_back({"cp_pcur", "%r_pcur", false});
+        if (uses_prep_next) chunk_params.push_back({"cp_pnext", "%r_pnext", false});
+        if (need_pcs) chunk_params.push_back({"cp_pcs", "%r_pcs32", true});
+        if (uses_main_cur) chunk_params.push_back({"cp_mcur", "%r_mcur", false});
+        if (uses_main_next) chunk_params.push_back({"cp_mnext", "%r_mnext", false});
+        if (need_mcs) chunk_params.push_back({"cp_mcs", "%r_mcs32", true});
+        if (uses_s2_cur) chunk_params.push_back({"cp_s2cur", "%r_s2cur", false});
+        if (uses_s2_next) chunk_params.push_back({"cp_s2next", "%r_s2next", false});
+        if (need_s2cs) chunk_params.push_back({"cp_s2cs", "%r_s2cs32", true});
+        if (uses_pub) chunk_params.push_back({"cp_pub", "%r_pub", false});
+        if (uses_delta && lookup_count > 0) chunk_params.push_back({"cp_delta", "%r_delta", false});
         if constexpr (D == 2) {
-            if (lookup_count > 0) chunk_params.push_back({"cp_ext_w", "%r_ext_w"});
+            if (lookup_count > 0) chunk_params.push_back({"cp_ext_w", "%r_ext_w", false});
         }
-        if (uses_sel_first) chunk_params.push_back({"cp_sfirst", "%r_sfirst"});
-        if (uses_sel_last) chunk_params.push_back({"cp_slast", "%r_slast"});
-        if (uses_sel_trans) chunk_params.push_back({"cp_strans", "%r_strans"});
-        chunk_params.push_back({"cp_mbase", "%r_mbase"});
+        if (uses_sel_first) chunk_params.push_back({"cp_sfirst", "%r_sfirst", false});
+        if (uses_sel_last) chunk_params.push_back({"cp_slast", "%r_slast", false});
+        if (uses_sel_trans) chunk_params.push_back({"cp_strans", "%r_strans", false});
+        chunk_params.push_back({"cp_mbase", "%r_mbase", false});
+    }
 
+    auto emit_chunk_func = [&](const ActiveChunkInfo& ac, size_t& chunk_root_cursor) -> bool {
+        ptx.fmt(".visible .func chunk_%zu(\n", ac.id);
+        for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+            ptx.fmt("    .param %s %s%s\n",
+                    chunk_params[pi].is_u32 ? ".b32" : ".b64",
+                    chunk_params[pi].param_name,
+                    (pi + 1 < chunk_params.size()) ? "," : "");
+        }
+        ptx.line(") {");
+        ptx.line("  .reg .pred %p0, %p1;");
+        ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
+        for (const auto& cp : chunk_params) {
+            ptx.fmt("  .reg %s %s;\n", cp.is_u32 ? ".u32" : ".u64", cp.reg_name);
+        }
+        if (ac.touches_acc) {
+            if constexpr (D == 2) {
+                ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
+                ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
+            } else if constexpr (D == 3) {
+                ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
+                ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+            } else {
+                ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi, %acc3_lo, %acc3_hi, %acc4_lo, %acc4_hi;");
+                ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c, %acc3_c, %acc4_c;");
+            }
+        }
+        if (ac.max_reg > 0) {
+            ptx.fmt("  .reg .u64 %%s<%zu>;\n", ac.max_reg);
+        }
+        if (ac.has_lookups) {
+            if constexpr (D == 2) {
+                ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
+            } else if constexpr (D == 3) {
+                ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
+            } else {
+                ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lb3, %lb4, %lg0, %lg1, %lg2, %lg3, %lg4;");
+                ptx.line("  .reg .u64 %lf0, %lf1, %lf2, %lf3, %lf4, %lp0, %lp1, %lp2, %lp3, %lp4;");
+                ptx.line("  .reg .u64 %lr0, %lr1, %lr2, %lr3, %lr4, %ls0, %ls1, %ls2, %ls3, %ls4;");
+                ptx.line("  .reg .u64 %lt0, %lt1, %lt2, %lt3, %lt4, %lm0;");
+            }
+        }
+        ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
+        ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
+        for (const auto& cp : chunk_params) {
+            ptx.fmt("  ld.param.%s %s, [%s];\n",
+                    cp.is_u32 ? "u32" : "u64", cp.reg_name, cp.param_name);
+        }
+        if (ac.touches_acc) {
+            for (size_t d = 0; d < D; ++d) {
+                char reg_lo[20], reg_hi[20];
+                snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+                snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+                emit_mem_load(reg_lo, acc_mem_base + 3 * d + 0);
+                emit_mem_load(reg_hi, acc_mem_base + 3 * d + 1);
+                emit_mem_load("%t0", acc_mem_base + 3 * d + 2);
+                ptx.fmt("  cvt.u32.u64 %%acc%zu_c, %%t0;\n", d);
+            }
+        }
+        if (!emit_node_range(ac.begin, ac.end, chunk_root_cursor, false)) {
+            return false;
+        }
+        if (ac.touches_acc) {
+            for (size_t d = 0; d < D; ++d) {
+                char reg_lo[20], reg_hi[20];
+                snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
+                snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
+                emit_mem_store(acc_mem_base + 3 * d + 0, reg_lo);
+                emit_mem_store(acc_mem_base + 3 * d + 1, reg_hi);
+                ptx.fmt("  cvt.u64.u32 %%t0, %%acc%zu_c;\n", d);
+                emit_mem_store(acc_mem_base + 3 * d + 2, "%t0");
+            }
+        }
+        ptx.line("  ret;");
+        ptx.line("}");
+        ptx.line("");
+        return true;
+    };
+
+    if (multi_stage) {
+        // Weight lookup-heavy chunks by 64x per lookup so every stage has ~1.5-2.5 MB
+        // PTX and compiles cleanly in ~4-10 seconds in parallel under `ptxas -O1`.
+        std::vector<std::pair<size_t, size_t>> stage_ranges;
+        for (size_t sb = 0; sb < active_chunks.size();) {
+            size_t se = sb;
+            size_t w = 0;
+            while (se < active_chunks.size() && (se - sb) < JIT_CHUNKS_PER_STAGE) {
+                const auto& ac = active_chunks[se];
+                const size_t cw = (ac.end - ac.begin) + ac.lookup_count * 64;
+                if (se > sb && w + cw > JIT_STAGE_WEIGHT_LIMIT) break;
+                w += cw;
+                ++se;
+            }
+            stage_ranges.push_back({sb, se});
+            sb = se;
+        }
+        const size_t num_stages = stage_ranges.size();
+        entry->stage_ptx_sources.reserve(num_stages);
+        entry->stage_ptx_hash0.reserve(num_stages);
+        entry->stage_ptx_hash1.reserve(num_stages);
+        uint64_t combined_ph0 = mix64(0x70747838ULL ^ num_stages);
+        uint64_t combined_ph1 = mix64(0x637562696fULL ^ static_cast<uint64_t>(D));
         size_t chunk_root_cursor = 0;
-        for (size_t c = 0; c < num_chunks; ++c) {
-            const size_t c_begin = c * chunk_size;
-            const size_t c_end = std::min(comp_count, c_begin + chunk_size);
-            bool has_work = false;
-            bool has_lookups = false;
-            bool touches_acc = false;
-            size_t chunk_max_reg = 0;
-            for (size_t ci = c_begin; ci < c_end; ++ci) {
-                const int32_t dl = loc[ci];
-                const bool is_root = (comp[ci].flags & 1U) != 0;
-                if (node_needed[ci] && ((dl >= 0) || is_root)) {
-                    has_work = true;
-                    if (is_root) touches_acc = true;
-                    if (dl >= 0 && static_cast<size_t>(dl) < reg_slots &&
-                        static_cast<size_t>(dl) + 1 > chunk_max_reg) {
-                        chunk_max_reg = static_cast<size_t>(dl) + 1;
-                    }
-                }
-                if (lk_len[ci] > 0) {
-                    has_work = true;
-                    has_lookups = true;
-                    const uint32_t beg = lk_start[ci];
-                    const uint32_t end = beg + lk_len[ci];
-                    for (uint32_t l = beg; l < end; ++l) {
-                        if (jit_lookups[l].flags & QUOTIENT_LOOKUP_LAST) {
-                            touches_acc = true;
-                        }
-                    }
-                }
-            }
-            if (!has_work) continue;
-            active_chunk_ids.push_back(c);
 
-            ptx.fmt(".visible .func chunk_%zu(\n", c);
-            for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
-                ptx.fmt("    .param .b64 %s%s\n", chunk_params[pi].param_name,
-                        (pi + 1 < chunk_params.size()) ? "," : "");
+        for (size_t s = 0; s < num_stages; ++s) {
+            const size_t sb = stage_ranges[s].first;
+            const size_t se = stage_ranges[s].second;
+            const bool is_first = (s == 0);
+            const bool is_last = (s + 1 == num_stages);
+            bool stage_has_lookups = false;
+            for (size_t k = sb; k < se; ++k) {
+                if (active_chunks[k].has_lookups) stage_has_lookups = true;
             }
+
+            ptx.s.clear();
+            ptx.reserve((se - sb) * chunk_size * 280 + 8192);
+            ptx.line(".version 7.0");
+            ptx.line(".target sm_70");
+            ptx.line(".address_size 64");
+            ptx.line("");
+            if (stage_has_lookups) {
+                if constexpr (D == 2) {
+                    emit_ext2_mul_func(ptx);
+                } else if constexpr (D == 3) {
+                    emit_ext3_mul_func(ptx);
+                } else {
+                    emit_ext5_mul_func(ptx);
+                }
+                ptx.line("");
+            }
+            for (size_t k = sb; k < se; ++k) {
+                if (!emit_chunk_func(active_chunks[k], chunk_root_cursor)) {
+                    return entry;
+                }
+            }
+
+            ptx.line(".visible .entry quotient_jit_kernel(");
+            ptx.line("    .param .u64 p_output,");
+            ptx.line("    .param .u64 p_root_alpha,");
+            ptx.line("    .param .u64 p_lookup_alpha,");
+            ptx.line("    .param .u64 p_prep_vals,");
+            ptx.line("    .param .u64 p_prep_width,");
+            ptx.line("    .param .u64 p_main_vals,");
+            ptx.line("    .param .u64 p_main_width,");
+            ptx.line("    .param .u64 p_s2_vals,");
+            ptx.line("    .param .u64 p_s2_width,");
+            ptx.line("    .param .u64 p_publics,");
+            ptx.line("    .param .u64 p_selectors,");
+            ptx.line("    .param .u64 p_delta,");
+            ptx.line("    .param .u64 p_ext_w,");
+            ptx.line("    .param .u64 p_quotient_size,");
+            ptx.line("    .param .u64 p_next_step,");
+            ptx.line("    .param .u64 p_global_scratch,");
+            ptx.line("    .param .u64 p_work_start,");
+            ptx.line("    .param .u64 p_work_count");
             ptx.line(") {");
-            ptx.line("  .reg .pred %p0, %p1;");
+
+            ptx.line("  .reg .pred %p0, %p1, %p_zlog;");
+            ptx.line("  .reg .u32 %utid, %uctaid, %ulog, %ursh;");
             ptx.line("  .reg .u64 %kp, %ke, %t0, %t1, %t2, %tl, %th, %va, %vb, %vv;");
-            for (const auto& cp : chunk_params) {
-                ptx.fmt("  .reg .u64 %s;\n", cp.reg_name);
+            ptx.line("  .reg .u64 %r_wrow, %r_sr, %r_row, %r_nr;");
+            if (unique_root_count > 0) ptx.line("  .reg .u64 %r_ra;");
+            ptx.line("  .reg .u64 %r_la;");
+            if (uses_pub) ptx.line("  .reg .u64 %r_pub;");
+            if (uses_delta && lookup_count > 0) ptx.line("  .reg .u64 %r_delta;");
+            if constexpr (D == 2) {
+                if (lookup_count > 0) ptx.line("  .reg .u64 %r_ext_w;");
             }
-            if (touches_acc) {
+            if (is_last) {
                 if constexpr (D == 2) {
                     ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi;");
                     ptx.line("  .reg .u32 %acc0_c, %acc1_c;");
+                    if (lookup_count == 0) ptx.line("  .reg .u64 %ls0, %ls1, %lt0, %lt1;");
                 } else if constexpr (D == 3) {
                     ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi;");
                     ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c;");
+                    if (lookup_count == 0) ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %lt0, %lt1, %lt2;");
                 } else {
                     ptx.line("  .reg .u64 %acc0_lo, %acc0_hi, %acc1_lo, %acc1_hi, %acc2_lo, %acc2_hi, %acc3_lo, %acc3_hi, %acc4_lo, %acc4_hi;");
                     ptx.line("  .reg .u32 %acc0_c, %acc1_c, %acc2_c, %acc3_c, %acc4_c;");
+                    if (lookup_count == 0) {
+                        ptx.line("  .reg .u64 %ls0, %ls1, %ls2, %ls3, %ls4, %lt0, %lt1, %lt2, %lt3, %lt4;");
+                    }
                 }
             }
-            if (chunk_max_reg > 0) {
-                ptx.fmt("  .reg .u64 %%s<%zu>;\n", chunk_max_reg);
-            }
-            if (has_lookups) {
-                if constexpr (D == 2) {
-                    ptx.line("  .reg .u64 %lb0, %lb1, %lg0, %lg1, %lf0, %lf1, %lp0, %lp1, %lr0, %lr1, %ls0, %ls1, %lt0, %lt1, %lm0;");
-                } else if constexpr (D == 3) {
-                    ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lg0, %lg1, %lg2, %lf0, %lf1, %lf2, %lp0, %lp1, %lp2, %lr0, %lr1, %lr2, %ls0, %ls1, %ls2, %lt0, %lt1, %lt2, %lm0;");
-                } else {
-                    ptx.line("  .reg .u64 %lb0, %lb1, %lb2, %lb3, %lb4, %lg0, %lg1, %lg2, %lg3, %lg4;");
-                    ptx.line("  .reg .u64 %lf0, %lf1, %lf2, %lf3, %lf4, %lp0, %lp1, %lp2, %lp3, %lp4;");
-                    ptx.line("  .reg .u64 %lr0, %lr1, %lr2, %lr3, %lr4, %ls0, %ls1, %ls2, %ls3, %ls4;");
-                    ptx.line("  .reg .u64 %lt0, %lt1, %lt2, %lt3, %lt4, %lm0;");
-                }
-            }
+            if (uses_prep_cur) ptx.line("  .reg .u64 %r_pcur;");
+            if (uses_prep_next) ptx.line("  .reg .u64 %r_pnext;");
+            if (need_pcs) ptx.line("  .reg .u32 %r_pcs32;");
+            if (uses_main_cur) ptx.line("  .reg .u64 %r_mcur;");
+            if (uses_main_next) ptx.line("  .reg .u64 %r_mnext;");
+            if (need_mcs) ptx.line("  .reg .u32 %r_mcs32;");
+            if (uses_s2_cur) ptx.line("  .reg .u64 %r_s2cur;");
+            if (uses_s2_next) ptx.line("  .reg .u64 %r_s2next;");
+            if (need_s2cs) ptx.line("  .reg .u32 %r_s2cs32;");
+            if (uses_sel_first) ptx.line("  .reg .u64 %r_sfirst;");
+            if (uses_sel_last) ptx.line("  .reg .u64 %r_slast;");
+            if (uses_sel_trans) ptx.line("  .reg .u64 %r_strans;");
+            ptx.line("  .reg .u64 %r_mbase;");
+
             ptx.line("  mov.u64 %kp, 0xffffffff00000001U;");
             ptx.line("  mov.u64 %ke, 0x00000000ffffffffU;");
-            for (const auto& cp : chunk_params) {
-                ptx.fmt("  ld.param.u64 %s, [%s];\n", cp.reg_name, cp.param_name);
+            ptx.line("  mov.u32 %utid, %tid.x;");
+            ptx.line("  mov.u32 %uctaid, %ctaid.x;");
+            ptx.line("  cvt.u64.u32 %va, %utid;");
+            ptx.line("  cvt.u64.u32 %vb, %uctaid;");
+            ptx.fmt("  mad.lo.u64 %%r_wrow, %%vb, %zu, %%va;\n", JIT_TILE);
+            ptx.line("  ld.param.u64 %t0, [p_work_count];");
+            ptx.line("  setp.ge.u64 %p0, %r_wrow, %t0;");
+            ptx.line("  @%p0 bra DONE;");
+
+            if (unique_root_count > 0) ptx.line("  ld.param.u64 %r_ra, [p_root_alpha];");
+            ptx.line("  ld.param.u64 %r_la, [p_lookup_alpha];");
+            if (uses_pub) ptx.line("  ld.param.u64 %r_pub, [p_publics];");
+            if (uses_delta && lookup_count > 0) ptx.line("  ld.param.u64 %r_delta, [p_delta];");
+            if constexpr (D == 2) {
+                if (lookup_count > 0) ptx.line("  ld.param.u64 %r_ext_w, [p_ext_w];");
             }
-            if (touches_acc) {
+            ptx.line("  ld.param.u64 %r_mbase, [p_global_scratch];");
+            ptx.fmt("  mul.lo.u64 %%t0, %%vb, %zu;\n", jit_mem_slots * JIT_TILE);
+            ptx.line("  add.u64 %t0, %t0, %va;");
+            ptx.line("  shl.b64 %t0, %t0, 3;");
+            ptx.line("  add.u64 %r_mbase, %r_mbase, %t0;");
+
+            ptx.line("  ld.param.u64 %t0, [p_quotient_size];");
+            ptx.line("  bfind.u64 %ulog, %t0;");
+            ptx.line("  setp.eq.u32 %p_zlog, %ulog, 0;");
+            ptx.line("  sub.u32 %ursh, 64, %ulog;");
+            ptx.line("  ld.param.u64 %t0, [p_work_start];");
+            ptx.line("  add.u64 %r_sr, %t0, %r_wrow;");
+            ptx.line("  brev.b64 %t0, %r_sr;");
+            ptx.line("  shr.u64 %r_row, %t0, %ursh;");
+            ptx.line("  @%p_zlog mov.u64 %r_row, 0;");
+            ptx.line("  ld.param.u64 %t1, [p_next_step];");
+            ptx.line("  ld.param.u64 %t2, [p_quotient_size];");
+            ptx.line("  sub.u64 %t2, %t2, 1;");
+            ptx.line("  add.u64 %t0, %r_row, %t1;");
+            ptx.line("  and.b64 %t0, %t0, %t2;");
+            ptx.line("  brev.b64 %t0, %t0;");
+            ptx.line("  shr.u64 %r_nr, %t0, %ursh;");
+            ptx.line("  @%p_zlog mov.u64 %r_nr, 0;");
+
+            auto emit_stage_row_ptr = [&](const char* dst, const char* vals_param, const char* width_param, const char* row_reg, bool is_cm) {
+                ptx.fmt("  ld.param.u64 %%t1, [%s];\n", vals_param);
+                if (is_cm) {
+                    ptx.fmt("  shl.b64 %%t0, %s, 3;\n", row_reg);
+                } else {
+                    ptx.fmt("  ld.param.u64 %%t2, [%s];\n", width_param);
+                    ptx.fmt("  mul.lo.u64 %%t0, %s, %%t2;\n", row_reg);
+                    ptx.line("  shl.b64 %t0, %t0, 3;");
+                }
+                ptx.fmt("  add.u64 %s, %%t1, %%t0;\n", dst);
+            };
+            if (need_pcs) {
+                ptx.line("  ld.param.u64 %t0, [p_prep_width];");
+                ptx.line("  cvt.u32.u64 %r_pcs32, %t0;");
+                ptx.line("  shl.b32 %r_pcs32, %r_pcs32, 3;");
+            }
+            if (need_mcs) {
+                ptx.line("  ld.param.u64 %t0, [p_main_width];");
+                ptx.line("  cvt.u32.u64 %r_mcs32, %t0;");
+                ptx.line("  shl.b32 %r_mcs32, %r_mcs32, 3;");
+            }
+            if (need_s2cs) {
+                ptx.line("  ld.param.u64 %t0, [p_s2_width];");
+                ptx.line("  cvt.u32.u64 %r_s2cs32, %t0;");
+                ptx.line("  shl.b32 %r_s2cs32, %r_s2cs32, 3;");
+            }
+            if (uses_prep_cur) emit_stage_row_ptr("%r_pcur", "p_prep_vals", "p_prep_width", "%r_sr", prep_cm);
+            if (uses_prep_next) emit_stage_row_ptr("%r_pnext", "p_prep_vals", "p_prep_width", "%r_nr", prep_cm);
+            if (uses_main_cur) emit_stage_row_ptr("%r_mcur", "p_main_vals", "p_main_width", "%r_sr", main_cm);
+            if (uses_main_next) emit_stage_row_ptr("%r_mnext", "p_main_vals", "p_main_width", "%r_nr", main_cm);
+            if (uses_s2_cur) emit_stage_row_ptr("%r_s2cur", "p_s2_vals", "p_s2_width", "%r_sr", s2_cm);
+            if (uses_s2_next) emit_stage_row_ptr("%r_s2next", "p_s2_vals", "p_s2_width", "%r_nr", s2_cm);
+
+            if (uses_sel_first || uses_sel_last || uses_sel_trans) {
+                ptx.line("  ld.param.u64 %t1, [p_selectors];");
+                ptx.line("  shl.b64 %t0, %r_sr, 3;");
+                ptx.line("  add.u64 %t1, %t1, %t0;");
+                if (uses_sel_first) ptx.line("  ld.global.nc.u64 %r_sfirst, [%t1];");
+                if (uses_sel_last || uses_sel_trans) {
+                    ptx.line("  ld.param.u64 %t2, [p_quotient_size];");
+                    ptx.line("  shl.b64 %t2, %t2, 3;");
+                    ptx.line("  add.u64 %t1, %t1, %t2;");
+                    if (uses_sel_last) ptx.line("  ld.global.nc.u64 %r_slast, [%t1];");
+                    if (uses_sel_trans) {
+                        ptx.line("  add.u64 %t1, %t1, %t2;");
+                        ptx.line("  ld.global.nc.u64 %r_strans, [%t1];");
+                    }
+                }
+            }
+
+            if (is_first) {
+                ptx.line("  mov.u64 %t0, 0;");
+                for (size_t k = 0; k < 3 * D; ++k) {
+                    emit_mem_store(acc_mem_base + k, "%t0");
+                }
+            }
+            for (size_t k = sb; k < se; ++k) {
+                ptx.line("  {");
+                for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                    ptx.fmt("    .param %s ca%zu;\n",
+                            chunk_params[pi].is_u32 ? ".b32" : ".b64", pi);
+                }
+                for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                    ptx.fmt("    st.param.%s [ca%zu], %s;\n",
+                            chunk_params[pi].is_u32 ? "u32" : "u64", pi, chunk_params[pi].reg_name);
+                }
+                ptx.fmt("    call.uni chunk_%zu, (", active_chunks[k].id);
+                for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
+                    ptx.fmt("ca%zu%s", pi, (pi + 1 < chunk_params.size()) ? ", " : "");
+                }
+                ptx.line(");");
+                ptx.line("  }");
+            }
+            if (is_last) {
                 for (size_t d = 0; d < D; ++d) {
                     char reg_lo[20], reg_hi[20];
                     snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
@@ -5631,24 +6072,84 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
                     emit_mem_load("%t0", acc_mem_base + 3 * d + 2);
                     ptx.fmt("  cvt.u32.u64 %%acc%zu_c, %%t0;\n", d);
                 }
-            }
-            if (!emit_node_range(c_begin, c_end, chunk_root_cursor, false)) {
-                return entry;
-            }
-            if (touches_acc) {
+                if (lookup_count == 0) {
+                    emit_canonical_load_ext(LS_REGS, "%r_s2cur", 0, s2_cm ? "%r_s2cs32" : nullptr);
+                    emit_canonical_load_ext(LT_REGS, "%r_s2next", 0, s2_cm ? "%r_s2cs32" : nullptr);
+                    ptx.line("  ld.param.u64 %vv, [p_delta];");
+                    char addr[64];
+                    for (size_t d = 0; d < D; ++d) {
+                        emit_canonical_sub(ptx, LT_REGS[d], LT_REGS[d], LS_REGS[d], "%ke");
+                        format_offset_addr(addr, sizeof(addr), "%vv", d * 8);
+                        ptx.fmt("  ld.global.nc.u64 %%va, %s;\n", addr);
+                        emit_canonicalize(ptx, "%va", "%kp");
+                        emit_canonical_mul(
+                            ptx, "%vb", "%va", "%r_slast", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                        emit_canonical_add(ptx, LT_REGS[d], LT_REGS[d], "%vb", "%t0", "%kp", "%ke");
+                    }
+                    emit_acc160_madd_ext(LT_REGS, 0);
+                }
+                ptx.line("  ld.param.u64 %t1, [p_quotient_size];");
+                ptx.line("  ld.param.u64 %t2, [p_selectors];");
+                ptx.line("  mad.lo.u64 %t0, %t1, 3, %r_sr;");
+                ptx.line("  shl.b64 %t0, %t0, 3;");
+                ptx.line("  add.u64 %t0, %t2, %t0;");
+                ptx.line("  ld.global.nc.u64 %vv, [%t0];");
+                ptx.line("  ld.param.u64 %t1, [p_output];");
+                ptx.fmt("  mul.lo.u64 %%t0, %%r_row, %zu;\n", D);
+                ptx.line("  shl.b64 %t0, %t0, 3;");
+                ptx.line("  add.u64 %va, %t1, %t0;");
                 for (size_t d = 0; d < D; ++d) {
-                    char reg_lo[20], reg_hi[20];
-                    snprintf(reg_lo, sizeof(reg_lo), "%%acc%zu_lo", d);
-                    snprintf(reg_hi, sizeof(reg_hi), "%%acc%zu_hi", d);
-                    emit_mem_store(acc_mem_base + 3 * d + 0, reg_lo);
-                    emit_mem_store(acc_mem_base + 3 * d + 1, reg_hi);
-                    ptx.fmt("  cvt.u64.u32 %%t0, %%acc%zu_c;\n", d);
-                    emit_mem_store(acc_mem_base + 3 * d + 2, "%t0");
+                    char lo_reg[16], hi_reg[16], c_reg[16], addr[32];
+                    snprintf(lo_reg, sizeof(lo_reg), "%%acc%zu_lo", d);
+                    snprintf(hi_reg, sizeof(hi_reg), "%%acc%zu_hi", d);
+                    snprintf(c_reg, sizeof(c_reg), "%%acc%zu_c", d);
+                    emit_reduce128(ptx, "%vb", lo_reg, hi_reg, "%t0", "%t1", "%t2", "%kp", "%ke");
+                    ptx.fmt("  cvt.u64.u32 %%t0, %s;\n", c_reg);
+                    ptx.line("  shl.b64 %t0, %t0, 32;");
+                    emit_canonical_sub(ptx, "%vb", "%vb", "%t0", "%ke");
+                    emit_canonical_mul(
+                        ptx, "%vb", "%vb", "%vv", "%tl", "%th", "%t0", "%t1", "%t2", "%kp", "%ke");
+                    format_offset_addr(addr, sizeof(addr), "%va", d * 8);
+                    ptx.fmt("  st.global.u64 %s, %%vb;\n", addr);
                 }
             }
+            ptx.line("DONE:");
             ptx.line("  ret;");
             ptx.line("}");
-            ptx.line("");
+
+            uint64_t sph0 = mix64(0x70747837ULL ^ ptx.s.size() ^ (s << 32));
+            uint64_t sph1 = mix64(0x637562696eULL ^ static_cast<uint64_t>(D) ^ (s << 16));
+            hash_bytes(sph0, sph1, ptx.s.data(), ptx.s.size());
+            combined_ph0 = mix64(combined_ph0 ^ sph0);
+            combined_ph1 = mix64(combined_ph1 ^ sph1);
+            entry->stage_ptx_hash0.push_back(sph0);
+            entry->stage_ptx_hash1.push_back(sph1);
+            entry->stage_ptx_sources.push_back(std::move(ptx.s));
+        }
+
+        entry->ptx_hash0 = combined_ph0;
+        entry->ptx_hash1 = combined_ph1;
+        entry->node_count = node_count;
+        entry->comp_count = comp_count;
+        entry->chunk_count = active_chunks.size();
+        entry->plan_slots = slot_count;
+        entry->max_reg_used = max_reg_used;
+        entry->smem_budget = smem_budget;
+        entry->mem_slots = jit_mem_slots;
+        entry->dynamic_shared = 0;
+        entry->tile = JIT_TILE;
+        entry->global = true;
+        entry->state = JitState::Pending;
+        return entry;
+    }
+
+    if (chunked) {
+        size_t chunk_root_cursor = 0;
+        for (const auto& ac : active_chunks) {
+            active_chunk_ids.push_back(ac.id);
+            if (!emit_chunk_func(ac, chunk_root_cursor)) {
+                return entry;
+            }
         }
     }
 
@@ -5694,10 +6195,13 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     }
     if (uses_prep_cur) ptx.line("  .reg .u64 %r_pcur;");
     if (uses_prep_next) ptx.line("  .reg .u64 %r_pnext;");
+    if (need_pcs) ptx.line("  .reg .u32 %r_pcs32;");
     if (uses_main_cur) ptx.line("  .reg .u64 %r_mcur;");
     if (uses_main_next) ptx.line("  .reg .u64 %r_mnext;");
+    if (need_mcs) ptx.line("  .reg .u32 %r_mcs32;");
     if (uses_s2_cur) ptx.line("  .reg .u64 %r_s2cur;");
     if (uses_s2_next) ptx.line("  .reg .u64 %r_s2next;");
+    if (need_s2cs) ptx.line("  .reg .u32 %r_s2cs32;");
     if (uses_sel_first) ptx.line("  .reg .u64 %r_sfirst;");
     if (uses_sel_last) ptx.line("  .reg .u64 %r_slast;");
     if (uses_sel_trans) ptx.line("  .reg .u64 %r_strans;");
@@ -5782,19 +6286,38 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     ptx.line("  shr.u64 %r_nr, %t0, %ursh;");
     ptx.line("  @%p_zlog mov.u64 %r_nr, 0;");
 
-    auto emit_row_ptr_from_param = [&](const char* dst, const char* vals_param, const char* width_param, const char* row_reg) {
+    if (need_pcs) {
+        ptx.line("  ld.param.u64 %t0, [p_prep_width];");
+        ptx.line("  cvt.u32.u64 %r_pcs32, %t0;");
+        ptx.line("  shl.b32 %r_pcs32, %r_pcs32, 3;");
+    }
+    if (need_mcs) {
+        ptx.line("  ld.param.u64 %t0, [p_main_width];");
+        ptx.line("  cvt.u32.u64 %r_mcs32, %t0;");
+        ptx.line("  shl.b32 %r_mcs32, %r_mcs32, 3;");
+    }
+    if (need_s2cs) {
+        ptx.line("  ld.param.u64 %t0, [p_s2_width];");
+        ptx.line("  cvt.u32.u64 %r_s2cs32, %t0;");
+        ptx.line("  shl.b32 %r_s2cs32, %r_s2cs32, 3;");
+    }
+    auto emit_row_ptr_from_param = [&](const char* dst, const char* vals_param, const char* width_param, const char* row_reg, bool is_cm) {
         ptx.fmt("  ld.param.u64 %%t1, [%s];\n", vals_param);
-        ptx.fmt("  ld.param.u64 %%t2, [%s];\n", width_param);
-        ptx.fmt("  mul.lo.u64 %%t0, %s, %%t2;\n", row_reg);
-        ptx.line("  shl.b64 %t0, %t0, 3;");
+        if (is_cm) {
+            ptx.fmt("  shl.b64 %%t0, %s, 3;\n", row_reg);
+        } else {
+            ptx.fmt("  ld.param.u64 %%t2, [%s];\n", width_param);
+            ptx.fmt("  mul.lo.u64 %%t0, %s, %%t2;\n", row_reg);
+            ptx.line("  shl.b64 %t0, %t0, 3;");
+        }
         ptx.fmt("  add.u64 %s, %%t1, %%t0;\n", dst);
     };
-    if (uses_prep_cur) emit_row_ptr_from_param("%r_pcur", "p_prep_vals", "p_prep_width", "%r_sr");
-    if (uses_prep_next) emit_row_ptr_from_param("%r_pnext", "p_prep_vals", "p_prep_width", "%r_nr");
-    if (uses_main_cur) emit_row_ptr_from_param("%r_mcur", "p_main_vals", "p_main_width", "%r_sr");
-    if (uses_main_next) emit_row_ptr_from_param("%r_mnext", "p_main_vals", "p_main_width", "%r_nr");
-    if (uses_s2_cur) emit_row_ptr_from_param("%r_s2cur", "p_s2_vals", "p_s2_width", "%r_sr");
-    if (uses_s2_next) emit_row_ptr_from_param("%r_s2next", "p_s2_vals", "p_s2_width", "%r_nr");
+    if (uses_prep_cur) emit_row_ptr_from_param("%r_pcur", "p_prep_vals", "p_prep_width", "%r_sr", prep_cm);
+    if (uses_prep_next) emit_row_ptr_from_param("%r_pnext", "p_prep_vals", "p_prep_width", "%r_nr", prep_cm);
+    if (uses_main_cur) emit_row_ptr_from_param("%r_mcur", "p_main_vals", "p_main_width", "%r_sr", main_cm);
+    if (uses_main_next) emit_row_ptr_from_param("%r_mnext", "p_main_vals", "p_main_width", "%r_nr", main_cm);
+    if (uses_s2_cur) emit_row_ptr_from_param("%r_s2cur", "p_s2_vals", "p_s2_width", "%r_sr", s2_cm);
+    if (uses_s2_next) emit_row_ptr_from_param("%r_s2next", "p_s2_vals", "p_s2_width", "%r_nr", s2_cm);
 
     if (uses_sel_first || uses_sel_last || uses_sel_trans) {
         ptx.line("  ld.param.u64 %t1, [p_selectors];");
@@ -5821,10 +6344,12 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
         for (size_t c : active_chunk_ids) {
             ptx.line("  {");
             for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
-                ptx.fmt("    .param .b64 ca%zu;\n", pi);
+                ptx.fmt("    .param %s ca%zu;\n",
+                        chunk_params[pi].is_u32 ? ".b32" : ".b64", pi);
             }
             for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
-                ptx.fmt("    st.param.u64 [ca%zu], %s;\n", pi, chunk_params[pi].reg_name);
+                ptx.fmt("    st.param.%s [ca%zu], %s;\n",
+                        chunk_params[pi].is_u32 ? "u32" : "u64", pi, chunk_params[pi].reg_name);
             }
             ptx.fmt("    call.uni chunk_%zu, (", c);
             for (size_t pi = 0; pi < chunk_params.size(); ++pi) {
@@ -5855,8 +6380,8 @@ multi_stark_quotient_jit::JitCompiledKernel* compile_quotient_jit_t(
     }
 
     if (lookup_count == 0) {
-        emit_canonical_load_ext(LS_REGS, "%r_s2cur", 0);
-        emit_canonical_load_ext(LT_REGS, "%r_s2next", 0);
+        emit_canonical_load_ext(LS_REGS, "%r_s2cur", 0, s2_cm ? "%r_s2cs32" : nullptr);
+        emit_canonical_load_ext(LT_REGS, "%r_s2next", 0, s2_cm ? "%r_s2cs32" : nullptr);
         ptx.line("  ld.param.u64 %vv, [p_delta];");
         char addr[64];
         for (size_t d = 0; d < D; ++d) {
@@ -5933,6 +6458,114 @@ inline bool load_jit_module_on_gpu_thread(
     if (!api.ready || !entry) return false;
 
     const uint64_t t_load_ns = monotonic_ns();
+    if (!entry->stage_cubins.empty() || !entry->stage_ptx_sources.empty()) {
+        const size_t n = from_cubin ? entry->stage_cubins.size() : entry->stage_ptx_sources.size();
+        if (n == 0) return false;
+        std::vector<CUmodule> mods;
+        std::vector<CUfunction> fns;
+        mods.reserve(n);
+        fns.reserve(n);
+        int min_max_blk = 64;
+        int worst_regs = 0;
+        int worst_local = 0;
+        auto cleanup = [&]() {
+            for (CUmodule m : mods) {
+                if (m != nullptr) api.module_unload(m);
+            }
+            std::vector<std::vector<uint8_t>>().swap(entry->stage_cubins);
+            std::vector<std::string>().swap(entry->stage_ptx_sources);
+        };
+        const unsigned int opt_level = configured_jit_opt_level();
+        const unsigned int max_regs = configured_jit_max_regs(entry->ext_degree);
+        for (size_t s = 0; s < n; ++s) {
+            CUmodule mod = nullptr;
+            CUresult cr = CUDA_DRV_SUCCESS;
+            if (from_cubin) {
+                if (entry->stage_cubins[s].empty()) {
+                    cleanup();
+                    return false;
+                }
+                cr = api.module_load_data_ex(&mod, entry->stage_cubins[s].data(), 0, nullptr, nullptr);
+                std::vector<uint8_t>().swap(entry->stage_cubins[s]);
+            } else {
+                if (entry->stage_ptx_sources[s].empty()) {
+                    cleanup();
+                    return false;
+                }
+                char err_log[2048] = {};
+                int opts[4] = {};
+                void* opt_vals[4] = {};
+                unsigned int num_opts = 0;
+                opts[num_opts] = CU_JIT_OPTIMIZATION_LEVEL;
+                opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(opt_level));
+                ++num_opts;
+                if (max_regs > 0) {
+                    opts[num_opts] = CU_JIT_MAX_REGISTERS;
+                    opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(max_regs));
+                    ++num_opts;
+                }
+                opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER;
+                opt_vals[num_opts] = static_cast<void*>(err_log);
+                ++num_opts;
+                opts[num_opts] = CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES;
+                opt_vals[num_opts] = reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(err_log)));
+                ++num_opts;
+                cr = api.module_load_data_ex(&mod, entry->stage_ptx_sources[s].c_str(), num_opts, opts, opt_vals);
+                std::string().swap(entry->stage_ptx_sources[s]);
+            }
+            if (cr != CUDA_DRV_SUCCESS || mod == nullptr) {
+                if (cuda_memory_log_enabled()) {
+                    fprintf(stderr,
+                            "[multi-stark cuda] quotient jit stage %zu/%zu load FAILED (cr=%d nodes=%zu chunks=%zu)\n",
+                            s, n, cr, entry->node_count, entry->chunk_count);
+                }
+                cleanup();
+                return false;
+            }
+            CUfunction fn = nullptr;
+            cr = api.module_get_function(&fn, mod, "quotient_jit_kernel");
+            if (cr != CUDA_DRV_SUCCESS || fn == nullptr) {
+                api.module_unload(mod);
+                cleanup();
+                return false;
+            }
+            int num_regs = 0, local_bytes = 0;
+            (void)api.func_get_attribute(&num_regs, CU_FUNC_ATTRIBUTE_NUM_REGS, fn);
+            (void)api.func_get_attribute(&local_bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, fn);
+            (void)api.func_set_attribute(fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 0);
+            int max_blk = 1;
+            if (api.occ_max_active_blocks(&max_blk, fn, static_cast<int>(JIT_TILE), 0) != CUDA_DRV_SUCCESS ||
+                max_blk <= 0) {
+                max_blk = 1;
+            }
+            if (max_blk < min_max_blk) min_max_blk = max_blk;
+            if (num_regs > worst_regs) worst_regs = num_regs;
+            if (local_bytes > worst_local) worst_local = local_bytes;
+            mods.push_back(mod);
+            fns.push_back(fn);
+        }
+        std::vector<std::vector<uint8_t>>().swap(entry->stage_cubins);
+        std::vector<std::string>().swap(entry->stage_ptx_sources);
+        entry->stage_modules = std::move(mods);
+        entry->stage_funcs = std::move(fns);
+        entry->max_active_blocks_per_sm = min_max_blk;
+        entry->num_regs = worst_regs;
+        entry->local_bytes = worst_local;
+        if (!from_cubin) {
+            entry->compile_ms = static_cast<double>(monotonic_ns() - t_load_ns) / 1e6;
+        }
+        if (cuda_memory_log_enabled()) {
+            const double load_ms = static_cast<double>(monotonic_ns() - t_load_ns) / 1e6;
+            fprintf(stderr,
+                    "[multi-stark cuda] quotient jit compile: ext=Ext%u nodes=%zu comp=%zu chunks=%zu stages=%zu plan_slots=%zu jit_regs=%zu jit_mem=%zu ptxas_regs=%d local=%d smem=0 global=1 max_blk_sm=%d compile_ms=%.1f load_ms=%.2f\n",
+                    entry->ext_degree, entry->node_count, entry->comp_count, entry->chunk_count, n,
+                    entry->plan_slots, entry->max_reg_used, entry->mem_slots,
+                    worst_regs, worst_local, min_max_blk,
+                    entry->compile_ms, from_cubin ? load_ms : 0.0);
+        }
+        return true;
+    }
+
     CUmodule mod = nullptr;
     CUresult cr = CUDA_DRV_SUCCESS;
     if (from_cubin) {
@@ -6036,7 +6669,8 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
     const QuotientRoot* roots, size_t root_count,
     const QuotientLookup* lookups, size_t lookup_count,
     const uint32_t* lookup_args, size_t lookup_arg_count,
-    size_t group_size, const PackedQuotientProgram& prog, size_t quotient_size) {
+    size_t group_size, const PackedQuotientProgram& prog, size_t quotient_size,
+    uint32_t col_major_mask = 0) {
     using namespace multi_stark_quotient_jit;
     if (!prog.packed || !jit_enabled() || node_count == 0) {
         return nullptr;
@@ -6057,7 +6691,8 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
     }
 
     uint64_t h0 = mix64(static_cast<uint64_t>(device_id) ^ (static_cast<uint64_t>(D) << 16) ^
-                        (static_cast<uint64_t>(group_size) << 32));
+                        (static_cast<uint64_t>(group_size) << 32) ^
+                        (static_cast<uint64_t>(col_major_mask) << 48));
     uint64_t h1 = mix64(node_count ^ (root_nodes_key.size() << 24) ^ (lookup_count << 40));
     for (size_t i = 0; i < node_count; ++i) {
         ConstraintNode clean = nodes[i];
@@ -6091,6 +6726,7 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         return e->device_id == device_id &&
                e->ext_degree == D &&
                e->group_size == static_cast<uint32_t>(group_size) &&
+               e->col_major_mask == col_major_mask &&
                e->hash0 == h0 && e->hash1 == h1 &&
                e->root_nodes == root_nodes_key &&
                e->lookups_bytes.size() == lookup_count * sizeof(QuotientLookup) &&
@@ -6132,6 +6768,7 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         for (auto& ctr : cache.counters) {
             if (ctr.device_id == device_id && ctr.ext_degree == D &&
                 ctr.group_size == static_cast<uint32_t>(group_size) &&
+                ctr.col_major_mask == col_major_mask &&
                 ctr.hash0 == h0 && ctr.hash1 == h1) {
                 ctr.cumulative_work = (ctr.cumulative_work > UINT64_MAX - work)
                     ? UINT64_MAX : (ctr.cumulative_work + work);
@@ -6141,7 +6778,7 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
             }
         }
         if (!found && cache.counters.size() < 4096) {
-            cache.counters.push_back({device_id, D, static_cast<uint32_t>(group_size), h0, h1, work});
+            cache.counters.push_back({device_id, D, static_cast<uint32_t>(group_size), col_major_mask, h0, h1, 0, 0, work});
         }
         should_compile = (total_work >= threshold);
     }
@@ -6153,7 +6790,7 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
     JitCompiledKernel* prepared = compile_quotient_jit_t<Ext>(
         device_id, nodes, node_count, slot_count, roots, root_count,
         lookups, lookup_count, lookup_args, lookup_arg_count,
-        group_size, prog.unique_root_count, h0, h1, root_nodes_key);
+        group_size, prog.unique_root_count, col_major_mask, h0, h1, root_nodes_key);
     if (!prepared) {
         return nullptr;
     }
@@ -6166,12 +6803,31 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         // Check opt-in on-disk CUBIN cache first: instant (<0.5 ms) load even in async mode.
         bool disk_hit = false;
         if (has_ptxas) {
-            const std::string cpath = jit_disk_cache_path(
-                prepared, configured_jit_opt_level(),
-                configured_jit_max_regs(prepared->ext_degree));
-            if (!cpath.empty() && jit_read_file(cpath.c_str(), &prepared->cubin_bytes)) {
-                std::string().swap(prepared->ptx_source);
-                disk_hit = true;
+            const unsigned int opt_level = configured_jit_opt_level();
+            const unsigned int max_regs = configured_jit_max_regs(prepared->ext_degree);
+            if (!prepared->stage_ptx_sources.empty()) {
+                const size_t n = prepared->stage_ptx_sources.size();
+                std::vector<std::vector<uint8_t>> cached(n);
+                bool all_cached = true;
+                for (size_t s = 0; s < n; ++s) {
+                    const std::string cpath =
+                        jit_stage_disk_cache_path(prepared, s, n, opt_level, max_regs);
+                    if (cpath.empty() || !jit_read_file(cpath.c_str(), &cached[s])) {
+                        all_cached = false;
+                        break;
+                    }
+                }
+                if (all_cached) {
+                    prepared->stage_cubins = std::move(cached);
+                    std::vector<std::string>().swap(prepared->stage_ptx_sources);
+                    disk_hit = true;
+                }
+            } else {
+                const std::string cpath = jit_disk_cache_path(prepared, opt_level, max_regs);
+                if (!cpath.empty() && jit_read_file(cpath.c_str(), &prepared->cubin_bytes)) {
+                    std::string().swap(prepared->ptx_source);
+                    disk_hit = true;
+                }
             }
         }
         if (disk_hit) {
@@ -6214,11 +6870,17 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         }
     }
 
+    auto unload_prepared = [&]() {
+        if (prepared->module != nullptr) driver_api().module_unload(prepared->module);
+        for (CUmodule m : prepared->stage_modules) {
+            if (m != nullptr) driver_api().module_unload(m);
+        }
+    };
     pthread_mutex_lock(&cache.lock);
     for (const auto* e : cache.entries) {
         if (matches(e)) {
             pthread_mutex_unlock(&cache.lock);
-            if (prepared->module != nullptr) driver_api().module_unload(prepared->module);
+            unload_prepared();
             delete prepared;
             return e->state == JitState::Loaded ? e : nullptr;
         }
@@ -6229,7 +6891,7 @@ const multi_stark_quotient_jit::JitCompiledKernel* lookup_or_compile_quotient_ji
         return prepared->state == JitState::Loaded ? prepared : nullptr;
     }
     pthread_mutex_unlock(&cache.lock);
-    if (prepared->module != nullptr) driver_api().module_unload(prepared->module);
+    unload_prepared();
     delete prepared;
     return nullptr;
 }
@@ -6280,11 +6942,11 @@ inline cudaError_t launch_quotient_jit(
     uint64_t p1 = reinterpret_cast<uint64_t>(root_alpha);
     uint64_t p2 = reinterpret_cast<uint64_t>(lookup_alpha);
     uint64_t p3 = reinterpret_cast<uint64_t>(prep.values);
-    uint64_t p4 = static_cast<uint64_t>(prep.width);
+    uint64_t p4 = static_cast<uint64_t>(prep.col_stride ? prep.col_stride : prep.width);
     uint64_t p5 = reinterpret_cast<uint64_t>(main.values);
-    uint64_t p6 = static_cast<uint64_t>(main.width);
+    uint64_t p6 = static_cast<uint64_t>(main.col_stride ? main.col_stride : main.width);
     uint64_t p7 = reinterpret_cast<uint64_t>(stage2.values);
-    uint64_t p8 = static_cast<uint64_t>(stage2.width);
+    uint64_t p8 = static_cast<uint64_t>(stage2.col_stride ? stage2.col_stride : stage2.width);
     uint64_t p9 = reinterpret_cast<uint64_t>(publics);
     uint64_t p10 = reinterpret_cast<uint64_t>(selectors);
     uint64_t p11 = reinterpret_cast<uint64_t>(delta);
@@ -6298,6 +6960,30 @@ inline cudaError_t launch_quotient_jit(
         &p0, &p1, &p2, &p3, &p4, &p5, &p6, &p7, &p8,
         &p9, &p10, &p11, &p12, &p13, &p14, &p15, &p16, &p17,
     };
+    if (!jit->stage_funcs.empty()) {
+        const size_t wave_rows = blocks * jit->tile;
+        if (wave_rows == 0) return cudaErrorInvalidValue;
+        for (size_t off = 0; off < work_count; off += wave_rows) {
+            const size_t cur = std::min(wave_rows, work_count - off);
+            const size_t cur_blocks = (cur + jit->tile - 1) / jit->tile;
+            p16 = static_cast<uint64_t>(work_start + off);
+            p17 = static_cast<uint64_t>(cur);
+            for (auto fn : jit->stage_funcs) {
+                const auto cr = multi_stark_quotient_jit::driver_api().launch_kernel(
+                    fn,
+                    static_cast<unsigned int>(cur_blocks), 1, 1,
+                    static_cast<unsigned int>(jit->tile), 1, 1,
+                    0,
+                    reinterpret_cast<void*>(stream),
+                    params,
+                    nullptr);
+                if (cr != multi_stark_quotient_jit::CUDA_DRV_SUCCESS) {
+                    return cudaErrorLaunchFailure;
+                }
+            }
+        }
+        return cudaSuccess;
+    }
     const auto cr = multi_stark_quotient_jit::driver_api().launch_kernel(
         jit->func,
         static_cast<unsigned int>(blocks), 1, 1,
@@ -6377,13 +7063,17 @@ __global__ void scale_rows_by_relative_shift(uint64_t* values, size_t height,
 
 __global__ void gather_lde_rows(uint64_t* output, const uint64_t* values,
                                 const uint64_t* rows, size_t row_count,
-                                size_t width) {
-    const size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+                                size_t width, size_t col_stride) {
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
     const size_t elements = row_count * width;
-    if (index < elements) {
+    for (size_t index = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         index < elements; index += stride) {
         const size_t output_row = index / width;
         const size_t column = index - output_row * width;
-        output[index] = values[rows[output_row] * width + column];
+        const size_t src_row = rows[output_row];
+        output[index] = col_stride
+            ? __ldg(values + column * col_stride + src_row)
+            : __ldg(values + src_row * width + column);
     }
 }
 
@@ -7478,11 +8168,11 @@ static int coset_lde_create(
     const size_t input_bytes=input_elements*sizeof(uint64_t);
     const bool prof = s1_profile_enabled();
     uint64_t t0 = prof ? monotonic_ns() : 0;
-    status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
-                        output_elements * sizeof(uint64_t));
+    status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->values),
+                                    output_elements * sizeof(uint64_t));
     if (status == cudaSuccess) {
-        status = cudaMalloc(reinterpret_cast<void**>(&lde->trace_values),
-                            input_elements * sizeof(uint64_t));
+        status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->trace_values),
+                                        input_elements * sizeof(uint64_t));
     }
     if (status == cudaSuccess) lde->trace_height = height;
     if (prof) {
@@ -7626,8 +8316,8 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
     uint64_t temp_t0 = prof ? monotonic_ns() : 0;
     uint64_t* temp_traces = nullptr;
     if (release_traces) {
-        status = cudaMalloc(reinterpret_cast<void**>(&temp_traces),
-                            height * total_width * sizeof(uint64_t));
+        status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&temp_traces),
+                                        height * total_width * sizeof(uint64_t));
     }
 
     size_t trace_offset = 0;
@@ -7643,15 +8333,16 @@ extern "C" int multi_stark_cuda_coset_lde_create_batch(
         const size_t input_elements = height * width;
         const size_t output_elements = extended_height * width;
         const size_t input_bytes = input_elements * sizeof(uint64_t);
-        status = cudaMalloc(reinterpret_cast<void**>(&ldes[i]->values),
-                            output_elements * sizeof(uint64_t));
+        status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&ldes[i]->values),
+                                        output_elements * sizeof(uint64_t));
         uint64_t* dst_trace = nullptr;
         if (status == cudaSuccess) {
             if (release_traces) {
                 dst_trace = temp_traces + trace_offset;
                 trace_offset += input_elements;
             } else {
-                status = cudaMalloc(
+                status = cuda_malloc_retry_trim(
+                    device_id,
                     reinterpret_cast<void**>(&ldes[i]->trace_values),
                     input_bytes);
                 if (status == cudaSuccess) {
@@ -8409,7 +9100,7 @@ extern "C" int multi_stark_cuda_lde_copy_rows(
     if (status == cudaSuccess) {
         gather_lde_rows<<<blocks_for(row_count * lde->width), THREADS>>>(
             device_output.get(), lde->values, device_rows.get(), row_count,
-            lde->width);
+            lde->width, lde->col_stride);
         status = cudaGetLastError();
     }
     if (status == cudaSuccess) {
@@ -10014,17 +10705,28 @@ extern "C" int multi_stark_cuda_quotient_jit_prewarm(
         (void)lookup_or_compile_quotient_jit<Ext2>(
             device_id, c_nodes, node_count, slot_count, c_roots, root_count,
             c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
-            dummy, total_quotient_rows);
+            dummy, total_quotient_rows, 0U);
     } else if (ext_degree == 3) {
         (void)lookup_or_compile_quotient_jit<Ext3>(
             device_id, c_nodes, node_count, slot_count, c_roots, root_count,
             c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
-            dummy, total_quotient_rows);
+            dummy, total_quotient_rows, 0U);
     } else if (ext_degree == 5) {
+        // Prewarm col-major regenerated `(main + s2)` (mask=6), hybrid
+        // `(main col-major + s2 resident)` (mask=2), and resident row-major
+        // (mask=0) layouts in parallel during Round 0.
         (void)lookup_or_compile_quotient_jit<Ext5>(
             device_id, c_nodes, node_count, slot_count, c_roots, root_count,
             c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
-            dummy, total_quotient_rows);
+            dummy, total_quotient_rows, 6U);
+        (void)lookup_or_compile_quotient_jit<Ext5>(
+            device_id, c_nodes, node_count, slot_count, c_roots, root_count,
+            c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
+            dummy, total_quotient_rows, 2U);
+        (void)lookup_or_compile_quotient_jit<Ext5>(
+            device_id, c_nodes, node_count, slot_count, c_roots, root_count,
+            c_lookups, lookup_count, lookup_args, lookup_arg_count, group_size,
+            dummy, total_quotient_rows, 0U);
     }
     return static_cast<int>(cudaSuccess);
 }
@@ -10197,28 +10899,11 @@ int quotient_eval_blocks_impl(
     if (device_blocks) {
         const size_t block_rows = effective_device_block_rows;
         const size_t num_blocks = quotient_size / block_rows;
-        const multi_stark_quotient_jit::JitCompiledKernel* jit =
-            (device_loader != nullptr && !logup_use_first)
-                ? lookup_or_compile_quotient_jit<Ext>(
-                      device_id, static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
-                      static_cast<const QuotientRoot*>(roots), root_count,
-                      static_cast<const QuotientLookup*>(lookups), lookup_count,
-                      lookup_args, lookup_arg_count, group_size, prog, quotient_size)
-                : nullptr;
+        const multi_stark_quotient_jit::JitCompiledKernel* jit = nullptr;
+        uint32_t jit_cm_mask = 0U;
+        bool launch_initialized = false;
         uint64_t* scratch = nullptr;
         size_t blocks = 0;
-        if (status == cudaSuccess && jit != nullptr) {
-            size_t scratch_bytes = 0;
-            status = compute_jit_launch(device_id, jit, block_rows, &blocks, &scratch_bytes);
-            if (status == cudaSuccess && jit->global && scratch_bytes > 0) {
-                status = cudaMalloc(reinterpret_cast<void**>(&scratch), scratch_bytes);
-            }
-        } else {
-            blocks = (block_rows + launch.tile - 1) / launch.tile;
-            if (blocks > launch.block_cap) blocks = launch.block_cap;
-            if (status == cudaSuccess && launch.global)
-                status = cudaMalloc(reinterpret_cast<void**>(&scratch), blocks * launch.mem_slots * launch.tile * sizeof(uint64_t));
-        }
         for (size_t block = 0; status == cudaSuccess && block < num_blocks; ++block) {
             // The previous block's LDEs are released by the next loader call.
             status = cudaStreamSynchronize(cudaStreamPerThread);
@@ -10246,20 +10931,22 @@ int quotient_eval_blocks_impl(
                 const auto* lde = static_cast<const ResidentLde*>(handle);
                 if (lde == nullptr) {
                     if (!optional || width != 0) valid = false;
-                    return QuotientMatrix{nullptr, 0, false, false};
+                    return QuotientMatrix{nullptr, 0, false, false, 0};
                 }
                 if (lde->width != width || lde->values == nullptr ||
                     (lde->height != block_rows && lde->height < quotient_size)) {
                     valid = false;
-                    return QuotientMatrix{nullptr, 0, false, false};
+                    return QuotientMatrix{nullptr, 0, false, false, 0};
                 }
+                const size_t col_stride = lde->col_stride;
                 const uint64_t* values = lde->values;
                 if (lde->height == block_rows && block_base != 0) {
+                    const size_t row_step = (col_stride != 0) ? size_t(1) : width;
                     values = reinterpret_cast<const uint64_t*>(
                         reinterpret_cast<uintptr_t>(values) -
-                        block_base * width * sizeof(uint64_t));
+                        block_base * row_step * sizeof(uint64_t));
                 }
-                return QuotientMatrix{values, width, false, false};
+                return QuotientMatrix{values, width, false, false, col_stride};
             };
             const QuotientMatrix prep = source(prep_handle_block, preprocessed_width, true);
             const QuotientMatrix main = source(main_handle_block, main_width, false);
@@ -10283,20 +10970,66 @@ int quotient_eval_blocks_impl(
                 status = cudaErrorInvalidValue;
                 break;
             }
-            if (jit != nullptr) {
+            const uint32_t block_cm_mask =
+                (prep.col_stride ? 1U : 0U) |
+                (main.col_stride ? 2U : 0U) |
+                (stage2.col_stride ? 4U : 0U);
+            const bool cm_stride_u32_ok =
+                prep.col_stride < (size_t(1) << 29) &&
+                main.col_stride < (size_t(1) << 29) &&
+                stage2.col_stride < (size_t(1) << 29);
+            if (!launch_initialized) {
+                launch_initialized = true;
+                jit_cm_mask = block_cm_mask;
+                jit = (device_loader != nullptr && !logup_use_first && cm_stride_u32_ok)
+                    ? lookup_or_compile_quotient_jit<Ext>(
+                          device_id, static_cast<const ConstraintNode*>(nodes), node_count, slot_count,
+                          static_cast<const QuotientRoot*>(roots), root_count,
+                          static_cast<const QuotientLookup*>(lookups), lookup_count,
+                          lookup_args, lookup_arg_count, group_size, prog, quotient_size,
+                          jit_cm_mask)
+                    : nullptr;
+                if (status == cudaSuccess && jit != nullptr) {
+                    size_t scratch_bytes = 0;
+                    status = compute_jit_launch(device_id, jit, block_rows, &blocks, &scratch_bytes);
+                    if (status == cudaSuccess && jit->global && scratch_bytes > 0) {
+                        status = cudaMalloc(reinterpret_cast<void**>(&scratch), scratch_bytes);
+                    }
+                } else {
+                    blocks = (block_rows + launch.tile - 1) / launch.tile;
+                    if (blocks > launch.block_cap) blocks = launch.block_cap;
+                    if (status == cudaSuccess && launch.global)
+                        status = cudaMalloc(reinterpret_cast<void**>(&scratch), blocks * launch.mem_slots * launch.tile * sizeof(uint64_t));
+                }
+                if (status != cudaSuccess) break;
+            }
+            if (jit != nullptr && block_cm_mask == jit_cm_mask) {
                 status = launch_quotient_jit(
                     jit, blocks, cudaStreamPerThread, quotient,
                     d_root_alpha, d_lookup_alpha,
                     prep, main, stage2, dp, ds, dd, ext_w, quotient_size, next_step,
                     jit->global ? scratch : nullptr, block_base, block_rows);
             } else {
-                status = launch_quotient_eval<Ext>(
-                    launch, blocks, cudaStreamPerThread, prog.packed, quotient,
-                    dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
-                    dn_raw, eff_nodes, eff_slots,
-                    dr, root_count, dl, lookup_count, da, group_size,
-                    prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step,
-                    scratch, block_base, block_rows, true, delta_rows_ptr, logup_use_first);
+                size_t eval_blocks = (block_rows + launch.tile - 1) / launch.tile;
+                if (eval_blocks > launch.block_cap) eval_blocks = launch.block_cap;
+                uint64_t* eval_scratch = (jit == nullptr) ? scratch : nullptr;
+                uint64_t* temp_scratch = nullptr;
+                if (jit != nullptr && launch.global) {
+                    status = cudaMalloc(
+                        reinterpret_cast<void**>(&temp_scratch),
+                        eval_blocks * launch.mem_slots * launch.tile * sizeof(uint64_t));
+                    eval_scratch = temp_scratch;
+                }
+                if (status == cudaSuccess) {
+                    status = launch_quotient_eval<Ext>(
+                        launch, eval_blocks, cudaStreamPerThread, prog.packed, quotient,
+                        dn_packed, dc_pool, d_root_alpha, d_lookup_alpha,
+                        dn_raw, eff_nodes, eff_slots,
+                        dr, root_count, dl, lookup_count, da, group_size,
+                        prep, main, stage2, dp, ds, dal, dd, ext_w, quotient_size, next_step,
+                        eval_scratch, block_base, block_rows, true, delta_rows_ptr, logup_use_first);
+                }
+                if (temp_scratch) cudaFree(temp_scratch);
             }
         }
         const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
@@ -12210,6 +12943,23 @@ extern "C" int multi_stark_cuda_lde_inspect(const void* handle,
     return static_cast<int>(cudaSuccess);
 }
 
+extern "C" int multi_stark_cuda_lde_inspect_layout(const void* handle,
+                                                   const uint64_t** values_out,
+                                                   size_t* height_out,
+                                                   size_t* width_out,
+                                                   size_t* col_stride_out) {
+    if (handle == nullptr || values_out == nullptr || height_out == nullptr ||
+        width_out == nullptr || col_stride_out == nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const auto* lde = static_cast<const ResidentLde*>(handle);
+    *values_out = lde->values;
+    *height_out = lde->height;
+    *width_out = lde->width;
+    *col_stride_out = lde->col_stride;
+    return static_cast<int>(cudaSuccess);
+}
+
 extern "C" int multi_stark_cuda_lde_inspect_trace(
     const void* handle, const uint64_t** trace_values_out,
     size_t* trace_height_out, size_t* width_out) {
@@ -12221,6 +12971,22 @@ extern "C" int multi_stark_cuda_lde_inspect_trace(
     *trace_values_out = lde->trace_values;
     *trace_height_out = lde->trace_height;
     *width_out = lde->width;
+    return static_cast<int>(cudaSuccess);
+}
+
+extern "C" int multi_stark_cuda_lde_inspect_trace_layout(
+    const void* handle, const uint64_t** trace_values_out,
+    size_t* trace_height_out, size_t* width_out, size_t* trace_col_stride_out) {
+    if (handle == nullptr || trace_values_out == nullptr ||
+        trace_height_out == nullptr || width_out == nullptr ||
+        trace_col_stride_out == nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const auto* lde = static_cast<const ResidentLde*>(handle);
+    *trace_values_out = lde->trace_values;
+    *trace_height_out = lde->trace_height;
+    *width_out = lde->width;
+    *trace_col_stride_out = lde->trace_col_stride;
     return static_cast<int>(cudaSuccess);
 }
 
@@ -14312,6 +15078,10 @@ extern "C" int multi_stark_cuda_vandermonde_sums(
     return static_cast<int>(status);
 }
 
+extern "C" int multi_stark_cuda_vandermonde_device_sums_batch(
+    int device_id, const void* const* trace_handles, size_t matrix_count,
+    const uint64_t* u_points, size_t query_count, uint64_t* const* outs);
+
 // Direct Vandermonde evaluation on a device-resident 1x shifted-coefficient handle.
 extern "C" int multi_stark_cuda_vandermonde_device_sums(
     int device_id, const void* trace_handle, const uint64_t* u_points,
@@ -14321,6 +15091,10 @@ extern "C" int multi_stark_cuda_vandermonde_device_sums(
         out == nullptr || source->width == 0 || query_count == 0 ||
         !is_power_of_two(source->trace_height)) {
         return static_cast<int>(cudaErrorInvalidValue);
+    }
+    if (source->trace_col_stride != 0) {
+        return multi_stark_cuda_vandermonde_device_sums_batch(
+            device_id, &trace_handle, 1, u_points, query_count, &out);
     }
     const size_t height = source->trace_height;
     const size_t width = source->width;
@@ -14367,14 +15141,14 @@ extern "C" int multi_stark_cuda_vandermonde_device_sums(
     uint64_t* d_partial = nullptr;
     uint64_t* d_result = nullptr;
     const cudaStream_t stream = cudaStreamPerThread;
-    status = cudaMalloc(reinterpret_cast<void**>(&d_points), query_count * sizeof(uint64_t));
+    status = cudaMallocAsync(reinterpret_cast<void**>(&d_points), query_count * sizeof(uint64_t), stream);
     if (status == cudaSuccess)
-        status = cudaMalloc(reinterpret_cast<void**>(&d_weights),
-                            chunk_rows * query_count * sizeof(uint64_t));
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_weights),
+                                 chunk_rows * query_count * sizeof(uint64_t), stream);
     if (status == cudaSuccess)
-        status = cudaMalloc(reinterpret_cast<void**>(&d_partial), lanes * count * sizeof(uint64_t));
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_partial), lanes * count * sizeof(uint64_t), stream);
     if (status == cudaSuccess)
-        status = cudaMalloc(reinterpret_cast<void**>(&d_result), count * sizeof(uint64_t));
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_result), count * sizeof(uint64_t), stream);
     if (status == cudaSuccess)
         status = cudaMemcpyAsync(d_points, u_points, query_count * sizeof(uint64_t),
                                  cudaMemcpyHostToDevice, stream);
@@ -14414,12 +15188,724 @@ extern "C" int multi_stark_cuda_vandermonde_device_sums(
     if (status == cudaSuccess)
         status = cudaMemcpyAsync(out, d_result, count * sizeof(uint64_t), cudaMemcpyDeviceToHost,
                                  stream);
+    if (d_points) (void)cudaFreeAsync(d_points, stream);
+    if (d_weights) (void)cudaFreeAsync(d_weights, stream);
+    if (d_partial) (void)cudaFreeAsync(d_partial, stream);
+    if (d_result) (void)cudaFreeAsync(d_result, stream);
     const cudaError_t sync = cudaStreamSynchronize(stream);
     if (status == cudaSuccess) status = sync;
-    cudaFree(d_points);
-    cudaFree(d_weights);
-    cudaFree(d_partial);
-    cudaFree(d_result);
+    return static_cast<int>(status);
+}
+
+namespace {
+
+struct BatchColDesc {
+    // Pointer to row 0 of this column:
+    //   row-major (`row_stride = width`): `src->trace_values + local_col`
+    //   col-major (`row_stride = 1`):     `src->trace_values + local_col * src->trace_col_stride`
+    const uint64_t* col_base;
+    size_t row_stride;
+};
+
+// Multi-matrix 2D shared-memory tiled barycentric/Vandermonde accumulator
+// (register-blocked 2 cols x 8 queries per thread, TILE_C=64, TILE_Q=64, TILE_R=32)
+// supporting row-major or mixed layouts.
+__global__ void barycentric_accumulate_batch_tiled_kernel(
+    const BatchColDesc* __restrict__ col_descs, size_t total_width, size_t chunk_row_offset,
+    size_t rows, const uint64_t* __restrict__ weights, size_t query_count, size_t lanes,
+    uint64_t* __restrict__ partial) {
+    constexpr unsigned int TILE_C = 64;
+    constexpr unsigned int TILE_Q = 64;
+    constexpr unsigned int TILE_R = 32;
+    const size_t col_base = static_cast<size_t>(blockIdx.x) * TILE_C;
+    const size_t q_base = static_cast<size_t>(blockIdx.y) * TILE_Q;
+    const size_t lane = static_cast<size_t>(blockIdx.z);
+    const unsigned int tx = threadIdx.x;
+    const unsigned int ty = threadIdx.y;
+    const size_t col0 = col_base + tx;
+    const size_t col1 = col_base + tx + 32U;
+    const unsigned int q_local_base = ty * 8U;
+
+    const uint64_t* ptr0 = nullptr;
+    size_t stride0 = 0;
+    if (col0 < total_width) {
+        const BatchColDesc d = col_descs[col0];
+        stride0 = d.row_stride;
+        ptr0 = d.col_base + chunk_row_offset * stride0;
+    }
+    const uint64_t* ptr1 = nullptr;
+    size_t stride1 = 0;
+    if (col1 < total_width) {
+        const BatchColDesc d = col_descs[col1];
+        stride1 = d.row_stride;
+        ptr1 = d.col_base + chunk_row_offset * stride1;
+    }
+
+    __shared__ uint64_t s_trace[TILE_R][TILE_C + 1];
+    __shared__ uint64_t s_weights[TILE_Q][TILE_R + 1];
+
+    Acc160 acc0[8];
+    Acc160 acc1[8];
+#pragma unroll
+    for (unsigned int k = 0; k < 8; ++k) {
+        acc0[k] = Acc160{0, 0, 0};
+        acc1[k] = Acc160{0, 0, 0};
+    }
+
+    const size_t row_stride = lanes * TILE_R;
+    for (size_t row_base = lane * TILE_R; row_base < rows; row_base += row_stride) {
+        const unsigned int r_len =
+            rows - row_base < TILE_R ? static_cast<unsigned int>(rows - row_base) : TILE_R;
+#pragma unroll
+        for (unsigned int r = ty; r < TILE_R; r += 8U) {
+            s_trace[r][tx] =
+                (r < r_len && col0 < total_width) ? __ldg(ptr0 + (row_base + r) * stride0) : 0ULL;
+            s_trace[r][tx + 32U] =
+                (r < r_len && col1 < total_width) ? __ldg(ptr1 + (row_base + r) * stride1) : 0ULL;
+        }
+#pragma unroll
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            s_weights[q_local_base + k][tx] =
+                (q < query_count && tx < r_len) ? __ldg(weights + q * rows + row_base + tx) : 0ULL;
+        }
+        __syncthreads();
+        if (col0 < total_width) {
+            if (col1 < total_width) {
+                for (unsigned int r = 0; r < r_len; ++r) {
+                    const uint64_t v0 = s_trace[r][tx];
+                    const uint64_t v1 = s_trace[r][tx + 32U];
+#pragma unroll
+                    for (unsigned int k = 0; k < 8U; ++k) {
+                        const uint64_t w = s_weights[q_local_base + k][r];
+                        acc160_madd(acc0[k], w, v0);
+                        acc160_madd(acc1[k], w, v1);
+                    }
+                }
+            } else {
+                for (unsigned int r = 0; r < r_len; ++r) {
+                    const uint64_t v0 = s_trace[r][tx];
+#pragma unroll
+                    for (unsigned int k = 0; k < 8U; ++k) {
+                        acc160_madd(acc0[k], s_weights[q_local_base + k][r], v0);
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+    if (col0 < total_width) {
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            if (q < query_count) {
+                partial[(lane * query_count + q) * total_width + col0] = acc160_reduce(acc0[k]);
+            }
+        }
+    }
+    if (col1 < total_width) {
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            if (q < query_count) {
+                partial[(lane * query_count + q) * total_width + col1] = acc160_reduce(acc1[k]);
+            }
+        }
+    }
+}
+
+// Column-major coalesced variant: `tx` reads 32 consecutive rows per column
+// (`col_base + chunk_row_offset + row_base + tx`) for 100% coalesced 256-byte
+// global loads, then register-blocks 2 cols x 8 queries per thread!
+__global__ void barycentric_accumulate_batch_tiled_colmajor_kernel(
+    const BatchColDesc* __restrict__ col_descs, size_t total_width, size_t chunk_row_offset,
+    size_t rows, const uint64_t* __restrict__ weights, size_t query_count, size_t lanes,
+    uint64_t* __restrict__ partial) {
+    constexpr unsigned int TILE_C = 64;
+    constexpr unsigned int TILE_Q = 64;
+    constexpr unsigned int TILE_R = 32;
+    const size_t col_base = static_cast<size_t>(blockIdx.x) * TILE_C;
+    const size_t q_base = static_cast<size_t>(blockIdx.y) * TILE_Q;
+    const size_t lane = static_cast<size_t>(blockIdx.z);
+    const unsigned int tx = threadIdx.x;
+    const unsigned int ty = threadIdx.y;
+    const unsigned int tid = ty * 32U + tx;
+    const size_t col0 = col_base + tx;
+    const size_t col1 = col_base + tx + 32U;
+    const unsigned int q_local_base = ty * 8U;
+
+    __shared__ const uint64_t* s_col_ptr[TILE_C];
+    __shared__ uint64_t s_trace[TILE_R][TILE_C + 1];
+    __shared__ uint64_t s_weights[TILE_Q][TILE_R + 1];
+
+    if (tid < TILE_C) {
+        const size_t gc = col_base + tid;
+        s_col_ptr[tid] = (gc < total_width) ? (col_descs[gc].col_base + chunk_row_offset) : nullptr;
+    }
+    __syncthreads();
+
+    Acc160 acc0[8];
+    Acc160 acc1[8];
+#pragma unroll
+    for (unsigned int k = 0; k < 8; ++k) {
+        acc0[k] = Acc160{0, 0, 0};
+        acc1[k] = Acc160{0, 0, 0};
+    }
+
+    const size_t row_stride = lanes * TILE_R;
+    for (size_t row_base = lane * TILE_R; row_base < rows; row_base += row_stride) {
+        const unsigned int r_len =
+            rows - row_base < TILE_R ? static_cast<unsigned int>(rows - row_base) : TILE_R;
+        // 100% coalesced: warp `ty` reads 32 consecutive rows (`tx = 0..31`) of
+        // each of its 8 assigned columns (`c = ty, ty+8, ..., ty+56`).
+#pragma unroll
+        for (unsigned int c = ty; c < TILE_C; c += 8U) {
+            const uint64_t* cp = s_col_ptr[c];
+            s_trace[tx][c] = (cp != nullptr && tx < r_len) ? __ldg(cp + row_base + tx) : 0ULL;
+        }
+#pragma unroll
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            s_weights[q_local_base + k][tx] =
+                (q < query_count && tx < r_len) ? __ldg(weights + q * rows + row_base + tx) : 0ULL;
+        }
+        __syncthreads();
+        if (col0 < total_width) {
+            if (col1 < total_width) {
+                for (unsigned int r = 0; r < r_len; ++r) {
+                    const uint64_t v0 = s_trace[r][tx];
+                    const uint64_t v1 = s_trace[r][tx + 32U];
+#pragma unroll
+                    for (unsigned int k = 0; k < 8U; ++k) {
+                        const uint64_t w = s_weights[q_local_base + k][r];
+                        acc160_madd(acc0[k], w, v0);
+                        acc160_madd(acc1[k], w, v1);
+                    }
+                }
+            } else {
+                for (unsigned int r = 0; r < r_len; ++r) {
+                    const uint64_t v0 = s_trace[r][tx];
+#pragma unroll
+                    for (unsigned int k = 0; k < 8U; ++k) {
+                        acc160_madd(acc0[k], s_weights[q_local_base + k][r], v0);
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+    if (col0 < total_width) {
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            if (q < query_count) {
+                partial[(lane * query_count + q) * total_width + col0] = acc160_reduce(acc0[k]);
+            }
+        }
+    }
+    if (col1 < total_width) {
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            if (q < query_count) {
+                partial[(lane * query_count + q) * total_width + col1] = acc160_reduce(acc1[k]);
+            }
+        }
+    }
+}
+
+// Evaluates a batch of same-height device-resident 1x trace (or shifted-coeff)
+// matrices at identical `points`, computing `d_weights` ONCE per row chunk and
+// accumulating ALL columns across all matrices in ONE coalesced 2D tiled pass.
+int eval_device_sums_batch_impl(
+    bool is_vandermonde, int device_id,
+    const void* const* trace_handles, size_t matrix_count,
+    const uint64_t* points, size_t query_count, uint64_t omega,
+    uint64_t* const* outs) {
+    if (matrix_count == 0 || trace_handles == nullptr || points == nullptr ||
+        outs == nullptr || query_count == 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const auto* first = static_cast<const ResidentLde*>(trace_handles[0]);
+    if (first == nullptr || first->trace_values == nullptr || first->width == 0 ||
+        !is_power_of_two(first->trace_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t height = first->trace_height;
+
+    constexpr size_t CHUNK_BYTES = size_t(1) << 30;
+    size_t chunk_rows = height;
+    while (chunk_rows > 1 && (!product_fits(chunk_rows, query_count) ||
+                              !product_fits(chunk_rows * query_count, sizeof(uint64_t)) ||
+                              chunk_rows * query_count * sizeof(uint64_t) > CHUNK_BYTES)) {
+        chunk_rows >>= 1;
+    }
+    if (!product_fits(chunk_rows, query_count) ||
+        !product_fits(chunk_rows * query_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    struct MatrixSpan {
+        uint64_t* out;
+        size_t width;
+        size_t col_offset;
+    };
+    std::vector<MatrixSpan> spans;
+    spans.reserve(matrix_count);
+    size_t total_width = 0;
+    bool all_col_major = true;
+    for (size_t m = 0; m < matrix_count; ++m) {
+        const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
+        if (src == nullptr || src->trace_values == nullptr || outs[m] == nullptr ||
+            src->width == 0 || src->trace_height != height) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        if (src->trace_col_stride == 0) all_col_major = false;
+        if (total_width > SIZE_MAX - src->width) return static_cast<int>(cudaErrorInvalidValue);
+        spans.push_back(MatrixSpan{outs[m], src->width, total_width});
+        total_width += src->width;
+    }
+    if (!product_fits(query_count, total_width) ||
+        !product_fits(query_count * total_width, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    std::vector<BatchColDesc> h_descs;
+    h_descs.reserve(total_width);
+    for (size_t m = 0; m < matrix_count; ++m) {
+        const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
+        const size_t tcs = src->trace_col_stride;
+        for (size_t c = 0; c < src->width; ++c) {
+            if (tcs != 0) {
+                h_descs.push_back(BatchColDesc{src->trace_values + c * tcs, size_t(1)});
+            } else {
+                h_descs.push_back(BatchColDesc{src->trace_values + c, src->width});
+            }
+        }
+    }
+
+    const size_t total_count = query_count * total_width;
+    const size_t col_tiles = (total_width + 63) / 64;
+    const size_t q_tiles = (query_count + 63) / 64;
+    const size_t row_tiles = (chunk_rows + 31) / 32;
+    const size_t max_mem_lanes =
+        std::max<size_t>(1, (size_t(128) << 20) / (total_count * sizeof(uint64_t)));
+    size_t lanes = std::max<size_t>(1, size_t(2048) / (col_tiles * q_tiles));
+    if (lanes > row_tiles) lanes = row_tiles;
+    if (lanes > max_mem_lanes) lanes = max_mem_lanes;
+    if (lanes > 65535) lanes = 65535;
+    if (!product_fits(lanes, total_count) || !product_fits(lanes * total_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+
+    BatchColDesc* d_descs = nullptr;
+    uint64_t* d_points = nullptr;
+    uint64_t* d_weights = nullptr;
+    uint64_t* d_partial = nullptr;
+    uint64_t* d_results = nullptr;
+    const cudaStream_t stream = cudaStreamPerThread;
+    status = cudaMallocAsync(reinterpret_cast<void**>(&d_descs),
+                             total_width * sizeof(BatchColDesc), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_points),
+                                 query_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_weights),
+                                 chunk_rows * query_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_partial),
+                                 lanes * total_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_results),
+                                 total_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_descs, h_descs.data(), total_width * sizeof(BatchColDesc),
+                                 cudaMemcpyHostToDevice, stream);
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_points, points, query_count * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, stream);
+    if (status == cudaSuccess)
+        status = cudaMemsetAsync(d_results, 0, total_count * sizeof(uint64_t), stream);
+
+    const size_t chunks = height / chunk_rows;
+    const size_t w_blocks =
+        blocks_for(query_count * ((chunk_rows + BARYCENTRIC_SEGMENT - 1) / BARYCENTRIC_SEGMENT));
+    for (size_t chunk = 0; status == cudaSuccess && chunk < chunks; ++chunk) {
+        if (is_vandermonde) {
+            vandermonde_weights_kernel<<<w_blocks, THREADS, 0, stream>>>(
+                d_points, query_count, chunk * chunk_rows, chunk_rows, d_weights);
+        } else {
+            barycentric_weights_kernel<<<w_blocks, THREADS, 0, stream>>>(
+                d_points, query_count, chunk * chunk_rows, chunk_rows, omega, d_weights);
+        }
+        status = cudaGetLastError();
+        if (status == cudaSuccess) {
+            dim3 grid(static_cast<unsigned int>(col_tiles),
+                      static_cast<unsigned int>(q_tiles),
+                      static_cast<unsigned int>(lanes));
+            dim3 block(32, 8);
+            if (all_col_major) {
+                barycentric_accumulate_batch_tiled_colmajor_kernel<<<grid, block, 0, stream>>>(
+                    d_descs, total_width, chunk * chunk_rows, chunk_rows, d_weights, query_count,
+                    lanes, d_partial);
+            } else {
+                barycentric_accumulate_batch_tiled_kernel<<<grid, block, 0, stream>>>(
+                    d_descs, total_width, chunk * chunk_rows, chunk_rows, d_weights, query_count,
+                    lanes, d_partial);
+            }
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess) {
+            barycentric_reduce_kernel<<<blocks_for(total_count), THREADS, 0, stream>>>(
+                d_partial, lanes, total_count, d_results);
+            status = cudaGetLastError();
+        }
+    }
+    std::vector<uint64_t> h_results(total_count);
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(h_results.data(), d_results, total_count * sizeof(uint64_t),
+                                 cudaMemcpyDeviceToHost, stream);
+    }
+    if (d_descs) (void)cudaFreeAsync(d_descs, stream);
+    if (d_points) (void)cudaFreeAsync(d_points, stream);
+    if (d_weights) (void)cudaFreeAsync(d_weights, stream);
+    if (d_partial) (void)cudaFreeAsync(d_partial, stream);
+    if (d_results) (void)cudaFreeAsync(d_results, stream);
+    const cudaError_t sync = cudaStreamSynchronize(stream);
+    if (status == cudaSuccess) status = sync;
+    if (status == cudaSuccess) {
+        for (size_t m = 0; m < matrix_count; ++m) {
+            const MatrixSpan& sp = spans[m];
+            for (size_t q = 0; q < query_count; ++q) {
+                memcpy(sp.out + q * sp.width,
+                       h_results.data() + q * total_width + sp.col_offset,
+                       sp.width * sizeof(uint64_t));
+            }
+        }
+    }
+    return static_cast<int>(status);
+}
+
+}  // namespace
+
+extern "C" int multi_stark_cuda_barycentric_device_sums_batch(
+    int device_id, const void* const* trace_handles, size_t matrix_count,
+    const uint64_t* points, size_t query_count, uint64_t omega, uint64_t* const* outs) {
+    return eval_device_sums_batch_impl(
+        false, device_id, trace_handles, matrix_count, points, query_count, omega, outs);
+}
+
+extern "C" int multi_stark_cuda_vandermonde_device_sums_batch(
+    int device_id, const void* const* trace_handles, size_t matrix_count,
+    const uint64_t* u_points, size_t query_count, uint64_t* const* outs) {
+    return eval_device_sums_batch_impl(
+        true, device_id, trace_handles, matrix_count, u_points, query_count, 0, outs);
+}
+
+namespace {
+
+// Coset-factored Vandermonde accumulator for bit-reversed truncated-Merkle
+// subtrees of size M in {2, 4, 8}.
+//
+// Given col-major 1x shifted-coefficient columns c[0..height-1] (height = M * sub_rows),
+// evaluates for each subtree q in [0, subtree_count) and phase s in [0, M):
+//     S[q, col, s] = sum_{m=0}^{sub_rows - 1} c[M * m + s] * (u0(q)^M)^{chunk_sub_offset + m}
+// where `weights[q * sub_rows + m] = (u0(q)^M)^{chunk_sub_offset + m}`.
+//
+// Each block processes REAL_C = 64 / M real columns = TILE_VC = 64 virtual
+// (real_col, phase) columns, loading 32 * M consecutive words per real column
+// with 100% coalesced 256-byte warp transactions, then executing the same
+// 2 virtual cols x 8 subtrees register-blocked Acc160 inner loop.
+template <unsigned int M>
+__global__ void vandermonde_coset_batch_colmajor_kernel(
+    const BatchColDesc* __restrict__ col_descs, size_t total_width, size_t chunk_sub_offset,
+    size_t sub_rows, const uint64_t* __restrict__ weights, size_t subtree_count, size_t lanes,
+    uint64_t* __restrict__ partial) {
+    static_assert(M == 2U || M == 4U || M == 8U, "coset size M must be 2, 4, or 8");
+    constexpr unsigned int TILE_VC = 64;
+    constexpr unsigned int REAL_C = TILE_VC / M;
+    constexpr unsigned int TILE_Q = 64;
+    constexpr unsigned int TILE_R = 32;
+    const size_t real_col_base = static_cast<size_t>(blockIdx.x) * REAL_C;
+    const size_t vc_base = real_col_base * M;
+    const size_t total_virtual_width = total_width * M;
+    const size_t q_base = static_cast<size_t>(blockIdx.y) * TILE_Q;
+    const size_t lane = static_cast<size_t>(blockIdx.z);
+    const unsigned int tx = threadIdx.x;
+    const unsigned int ty = threadIdx.y;
+    const unsigned int tid = ty * 32U + tx;
+    const size_t vc0 = vc_base + tx;
+    const size_t vc1 = vc_base + tx + 32U;
+    const unsigned int q_local_base = ty * 8U;
+
+    __shared__ const uint64_t* s_col_ptr[REAL_C];
+    __shared__ uint64_t s_trace[TILE_R][TILE_VC + 1];
+    __shared__ uint64_t s_weights[TILE_Q][TILE_R + 1];
+
+    if (tid < REAL_C) {
+        const size_t rc = real_col_base + tid;
+        s_col_ptr[tid] =
+            (rc < total_width) ? (col_descs[rc].col_base + chunk_sub_offset * M) : nullptr;
+    }
+    __syncthreads();
+
+    Acc160 acc0[8];
+    Acc160 acc1[8];
+#pragma unroll
+    for (unsigned int k = 0; k < 8U; ++k) {
+        acc0[k] = Acc160{0, 0, 0};
+        acc1[k] = Acc160{0, 0, 0};
+    }
+
+    const size_t row_stride = lanes * TILE_R;
+    for (size_t row_base = lane * TILE_R; row_base < sub_rows; row_base += row_stride) {
+        const unsigned int m_len =
+            sub_rows - row_base < TILE_R ? static_cast<unsigned int>(sub_rows - row_base) : TILE_R;
+        // 64 coalesced 32-word warp loads across `REAL_C` real columns x `M`
+        // consecutive 32-word stripes (`32 * M` consecutive elements per column).
+#pragma unroll
+        for (unsigned int chunk_idx = ty; chunk_idx < TILE_VC; chunk_idx += 8U) {
+            const unsigned int rc_local = chunk_idx / M;
+            const unsigned int part = chunk_idx % M;
+            const unsigned int elem = part * 32U + tx;
+            const unsigned int m = elem / M;
+            const unsigned int s = elem % M;
+            const uint64_t* cp = s_col_ptr[rc_local];
+            s_trace[m][rc_local * M + s] =
+                (cp != nullptr && m < m_len) ? __ldg(cp + row_base * M + elem) : 0ULL;
+        }
+#pragma unroll
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            s_weights[q_local_base + k][tx] = (q < subtree_count && tx < m_len)
+                                                  ? __ldg(weights + q * sub_rows + row_base + tx)
+                                                  : 0ULL;
+        }
+        __syncthreads();
+        if (vc0 < total_virtual_width) {
+            if (vc1 < total_virtual_width) {
+                for (unsigned int r = 0; r < m_len; ++r) {
+                    const uint64_t v0 = s_trace[r][tx];
+                    const uint64_t v1 = s_trace[r][tx + 32U];
+#pragma unroll
+                    for (unsigned int k = 0; k < 8U; ++k) {
+                        const uint64_t w = s_weights[q_local_base + k][r];
+                        acc160_madd(acc0[k], w, v0);
+                        acc160_madd(acc1[k], w, v1);
+                    }
+                }
+            } else {
+                for (unsigned int r = 0; r < m_len; ++r) {
+                    const uint64_t v0 = s_trace[r][tx];
+#pragma unroll
+                    for (unsigned int k = 0; k < 8U; ++k) {
+                        acc160_madd(acc0[k], s_weights[q_local_base + k][r], v0);
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+    if (vc0 < total_virtual_width) {
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            if (q < subtree_count) {
+                partial[(lane * subtree_count + q) * total_virtual_width + vc0] =
+                    acc160_reduce(acc0[k]);
+            }
+        }
+    }
+    if (vc1 < total_virtual_width) {
+        for (unsigned int k = 0; k < 8U; ++k) {
+            const size_t q = q_base + q_local_base + k;
+            if (q < subtree_count) {
+                partial[(lane * subtree_count + q) * total_virtual_width + vc1] =
+                    acc160_reduce(acc1[k]);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" int multi_stark_cuda_vandermonde_coset_device_sums_batch(
+    int device_id, const void* const* trace_handles, size_t matrix_count,
+    const uint64_t* u0_pow_m, size_t subtree_count, size_t coset_size,
+    uint64_t* const* outs, int* supported_out) {
+    if (supported_out == nullptr) return static_cast<int>(cudaErrorInvalidValue);
+    *supported_out = 0;
+    if (matrix_count == 0 || trace_handles == nullptr || u0_pow_m == nullptr ||
+        outs == nullptr || subtree_count == 0 ||
+        (coset_size != 2 && coset_size != 4 && coset_size != 8)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const auto* first = static_cast<const ResidentLde*>(trace_handles[0]);
+    if (first == nullptr || first->trace_values == nullptr || first->width == 0 ||
+        !is_power_of_two(first->trace_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t height = first->trace_height;
+    if (height < coset_size || (height % coset_size) != 0) {
+        return static_cast<int>(cudaSuccess);
+    }
+    const size_t sub_height = height / coset_size;
+
+    struct MatrixSpan {
+        uint64_t* out;
+        size_t width;
+        size_t col_offset;
+    };
+    std::vector<MatrixSpan> spans;
+    spans.reserve(matrix_count);
+    size_t total_width = 0;
+    for (size_t m = 0; m < matrix_count; ++m) {
+        const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
+        if (src == nullptr || src->trace_values == nullptr || outs[m] == nullptr ||
+            src->width == 0 || src->trace_height != height) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        if (src->trace_col_stride == 0) {
+            // Row-major fallback handled cleanly by the caller.
+            return static_cast<int>(cudaSuccess);
+        }
+        if (total_width > SIZE_MAX - src->width) return static_cast<int>(cudaErrorInvalidValue);
+        spans.push_back(MatrixSpan{outs[m], src->width, total_width});
+        total_width += src->width;
+    }
+    if (!product_fits(total_width, coset_size)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t total_virtual_width = total_width * coset_size;
+    if (!product_fits(subtree_count, total_virtual_width) ||
+        !product_fits(subtree_count * total_virtual_width, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    constexpr size_t CHUNK_BYTES = size_t(1) << 30;
+    size_t chunk_sub_rows = sub_height;
+    while (chunk_sub_rows > 1 && (!product_fits(chunk_sub_rows, subtree_count) ||
+                                  !product_fits(chunk_sub_rows * subtree_count, sizeof(uint64_t)) ||
+                                  chunk_sub_rows * subtree_count * sizeof(uint64_t) > CHUNK_BYTES)) {
+        chunk_sub_rows >>= 1;
+    }
+    if (!product_fits(chunk_sub_rows, subtree_count) ||
+        !product_fits(chunk_sub_rows * subtree_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    std::vector<BatchColDesc> h_descs;
+    h_descs.reserve(total_width);
+    for (size_t m = 0; m < matrix_count; ++m) {
+        const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
+        const size_t tcs = src->trace_col_stride;
+        for (size_t c = 0; c < src->width; ++c) {
+            h_descs.push_back(BatchColDesc{src->trace_values + c * tcs, size_t(1)});
+        }
+    }
+
+    const size_t total_count = subtree_count * total_virtual_width;
+    const size_t col_tiles = (total_virtual_width + 63) / 64;
+    const size_t q_tiles = (subtree_count + 63) / 64;
+    const size_t row_tiles = (chunk_sub_rows + 31) / 32;
+    const size_t max_mem_lanes =
+        std::max<size_t>(1, (size_t(128) << 20) / (total_count * sizeof(uint64_t)));
+    size_t lanes = std::max<size_t>(1, size_t(2048) / (col_tiles * q_tiles));
+    if (lanes > row_tiles) lanes = row_tiles;
+    if (lanes > max_mem_lanes) lanes = max_mem_lanes;
+    if (lanes > 65535) lanes = 65535;
+    if (!product_fits(lanes, total_count) || !product_fits(lanes * total_count, sizeof(uint64_t))) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    *supported_out = 1;
+
+    BatchColDesc* d_descs = nullptr;
+    uint64_t* d_points = nullptr;
+    uint64_t* d_weights = nullptr;
+    uint64_t* d_partial = nullptr;
+    uint64_t* d_results = nullptr;
+    const cudaStream_t stream = cudaStreamPerThread;
+    status = cudaMallocAsync(reinterpret_cast<void**>(&d_descs),
+                             total_width * sizeof(BatchColDesc), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_points),
+                                 subtree_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_weights),
+                                 chunk_sub_rows * subtree_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_partial),
+                                 lanes * total_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMallocAsync(reinterpret_cast<void**>(&d_results),
+                                 total_count * sizeof(uint64_t), stream);
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_descs, h_descs.data(), total_width * sizeof(BatchColDesc),
+                                 cudaMemcpyHostToDevice, stream);
+    if (status == cudaSuccess)
+        status = cudaMemcpyAsync(d_points, u0_pow_m, subtree_count * sizeof(uint64_t),
+                                 cudaMemcpyHostToDevice, stream);
+    if (status == cudaSuccess)
+        status = cudaMemsetAsync(d_results, 0, total_count * sizeof(uint64_t), stream);
+
+    const size_t chunks = sub_height / chunk_sub_rows;
+    const size_t w_blocks =
+        blocks_for(subtree_count * ((chunk_sub_rows + BARYCENTRIC_SEGMENT - 1) / BARYCENTRIC_SEGMENT));
+    for (size_t chunk = 0; status == cudaSuccess && chunk < chunks; ++chunk) {
+        vandermonde_weights_kernel<<<w_blocks, THREADS, 0, stream>>>(
+            d_points, subtree_count, chunk * chunk_sub_rows, chunk_sub_rows, d_weights);
+        status = cudaGetLastError();
+        if (status == cudaSuccess) {
+            dim3 grid(static_cast<unsigned int>(col_tiles),
+                      static_cast<unsigned int>(q_tiles),
+                      static_cast<unsigned int>(lanes));
+            dim3 block(32, 8);
+            if (coset_size == 8) {
+                vandermonde_coset_batch_colmajor_kernel<8U><<<grid, block, 0, stream>>>(
+                    d_descs, total_width, chunk * chunk_sub_rows, chunk_sub_rows, d_weights,
+                    subtree_count, lanes, d_partial);
+            } else if (coset_size == 4) {
+                vandermonde_coset_batch_colmajor_kernel<4U><<<grid, block, 0, stream>>>(
+                    d_descs, total_width, chunk * chunk_sub_rows, chunk_sub_rows, d_weights,
+                    subtree_count, lanes, d_partial);
+            } else {
+                vandermonde_coset_batch_colmajor_kernel<2U><<<grid, block, 0, stream>>>(
+                    d_descs, total_width, chunk * chunk_sub_rows, chunk_sub_rows, d_weights,
+                    subtree_count, lanes, d_partial);
+            }
+            status = cudaGetLastError();
+        }
+        if (status == cudaSuccess) {
+            barycentric_reduce_kernel<<<blocks_for(total_count), THREADS, 0, stream>>>(
+                d_partial, lanes, total_count, d_results);
+            status = cudaGetLastError();
+        }
+    }
+    std::vector<uint64_t> h_results(total_count);
+    if (status == cudaSuccess) {
+        status = cudaMemcpyAsync(h_results.data(), d_results, total_count * sizeof(uint64_t),
+                                 cudaMemcpyDeviceToHost, stream);
+    }
+    if (d_descs) (void)cudaFreeAsync(d_descs, stream);
+    if (d_points) (void)cudaFreeAsync(d_points, stream);
+    if (d_weights) (void)cudaFreeAsync(d_weights, stream);
+    if (d_partial) (void)cudaFreeAsync(d_partial, stream);
+    if (d_results) (void)cudaFreeAsync(d_results, stream);
+    const cudaError_t sync = cudaStreamSynchronize(stream);
+    if (status == cudaSuccess) status = sync;
+    if (status == cudaSuccess) {
+        for (size_t m = 0; m < matrix_count; ++m) {
+            const MatrixSpan& sp = spans[m];
+            const size_t row_words = sp.width * coset_size;
+            const size_t vc_offset = sp.col_offset * coset_size;
+            for (size_t q = 0; q < subtree_count; ++q) {
+                memcpy(sp.out + q * row_words,
+                       h_results.data() + q * total_virtual_width + vc_offset,
+                       row_words * sizeof(uint64_t));
+            }
+        }
+    }
     return static_cast<int>(status);
 }
 
@@ -14432,17 +15918,27 @@ extern "C" int multi_stark_cuda_vandermonde_device_sums(
 namespace {
 
 template <typename Ext>
-__global__ void fri_combine_trace_kernel(const uint64_t* trace, size_t rows, size_t width,
-                                         const Ext* weights, const Ext* offsets, const Ext* ys,
-                                         const size_t* slots, size_t terms, Ext* combined,
+__global__ void fri_combine_trace_kernel(const uint64_t* __restrict__ trace, size_t rows,
+                                         size_t width, size_t col_stride,
+                                         const Ext* __restrict__ weights,
+                                         const Ext* __restrict__ offsets,
+                                         const Ext* __restrict__ ys,
+                                         const size_t* __restrict__ slots, size_t terms,
+                                         Ext* __restrict__ combined,
                                          size_t height, size_t row_start, uint64_t ext_w) {
     using Ops = ExtOps<Ext>;
     for (size_t row = blockIdx.x * size_t(blockDim.x) + threadIdx.x; row < rows;
          row += size_t(gridDim.x) * blockDim.x) {
         Ext g = Ops::zero();
-        const uint64_t* values = trace + row * width;
-        for (size_t column = 0; column < width; ++column) {
-            g = Ops::fmadd_base(g, weights[column], values[column]);
+        if (col_stride != 0) {
+            for (size_t column = 0; column < width; ++column) {
+                g = Ops::fmadd_base(g, weights[column], __ldg(trace + column * col_stride + row));
+            }
+        } else {
+            const uint64_t* values = trace + row * width;
+            for (size_t column = 0; column < width; ++column) {
+                g = Ops::fmadd_base(g, weights[column], __ldg(values + column));
+            }
         }
         for (size_t term = 0; term < terms; ++term) {
             Ext* out = combined + slots[term] * height + row_start + row;
@@ -14551,7 +16047,7 @@ int fri_combine_traces_impl(int device_id, uint64_t ext_w, size_t height, size_t
         if (status == cudaSuccess) status = cudaStreamWaitEvent(stream, copied[slot], 0);
         if (status == cudaSuccess && term_counts[m]) {
             fri_combine_trace_kernel<Ext><<<blocks_for(chunk_rows), THREADS, 0, stream>>>(
-                d_trace[slot], chunk_rows, widths[m], d_weights, d_offsets + first_term,
+                d_trace[slot], chunk_rows, widths[m], 0, d_weights, d_offsets + first_term,
                 d_ys + first_term, d_slots + first_term, term_counts[m], d_combined, height,
                 chunk * chunk_rows, ext_w);
             status = cudaGetLastError();
@@ -14645,9 +16141,9 @@ int fri_combine_device_traces_impl(
         const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
         if (term_counts[m]) {
             fri_combine_trace_kernel<Ext><<<blocks_for(height), THREADS, 0, stream>>>(
-                src->trace_values, height, src->width, d_weights, d_offsets + first_term,
-                d_ys + first_term, d_slots + first_term, term_counts[m], d_combined, height, 0,
-                ext_w);
+                src->trace_values, height, src->width, src->trace_col_stride, d_weights,
+                d_offsets + first_term, d_ys + first_term, d_slots + first_term, term_counts[m],
+                d_combined, height, 0, ext_w);
             status = cudaGetLastError();
             first_term += term_counts[m];
         }
@@ -14793,9 +16289,9 @@ int fri_combine_device_traces_resident_impl(
         const auto* src = static_cast<const ResidentLde*>(trace_handles[m]);
         if (term_counts[m]) {
             fri_combine_trace_kernel<Ext><<<blocks_for(height), THREADS, 0, stream>>>(
-                src->trace_values, height, src->width, d_weights, d_offsets + first_term,
-                d_ys + first_term, d_slots + first_term, term_counts[m], d_combined, height, 0,
-                ext_w);
+                src->trace_values, height, src->width, src->trace_col_stride, d_weights,
+                d_offsets + first_term, d_ys + first_term, d_slots + first_term, term_counts[m],
+                d_combined, height, 0, ext_w);
             status = cudaGetLastError();
             first_term += term_counts[m];
         }
@@ -14815,7 +16311,8 @@ int fri_combine_device_traces_resident_impl(
             lde->height = height;
             lde->width = D;
             lde->trace_height = height;
-            status = cudaMalloc(reinterpret_cast<void**>(&lde->trace_values), slot_bytes);
+            status = cuda_malloc_retry_trim(
+                device_id, reinterpret_cast<void**>(&lde->trace_values), slot_bytes);
             if (status == cudaSuccess) {
                 status = cudaMemcpyAsync(lde->trace_values, d_combined + s * height, slot_bytes,
                                          cudaMemcpyDeviceToDevice, stream);
@@ -14903,7 +16400,7 @@ extern "C" int multi_stark_cuda_trace_upload(
     lde->height = height;
     lde->width = width;
     const size_t bytes = height * width * sizeof(uint64_t);
-    status = cudaMalloc(reinterpret_cast<void**>(&lde->trace_values), bytes);
+    status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->trace_values), bytes);
     if (status == cudaSuccess) {
         lde->trace_height = height;
         status = staged_upload(lde->trace_values, host, bytes);
@@ -14935,7 +16432,7 @@ extern "C" int multi_stark_cuda_trace_generate(
     lde->height = height;
     lde->width = width;
     const size_t bytes = height * width * sizeof(uint64_t);
-    status = cudaMalloc(reinterpret_cast<void**>(&lde->trace_values), bytes);
+    status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->trace_values), bytes);
     if (status == cudaSuccess) {
         lde->trace_height = height;
         status = static_cast<cudaError_t>(
@@ -15003,13 +16500,13 @@ extern "C" int multi_stark_cuda_coset_lde_from_trace(
     if (status != cudaSuccess) return static_cast<int>(status);
     lde->height = extended_height;
     lde->width = columns;
-    status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
-                        extended_height * columns * sizeof(uint64_t));
+    status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->values),
+                                    extended_height * columns * sizeof(uint64_t));
     const uint64_t* input = source->trace_values;
     uint64_t* gathered = nullptr;
     if (status == cudaSuccess && columns != source->width) {
-        status = cudaMalloc(reinterpret_cast<void**>(&gathered),
-                            height * columns * sizeof(uint64_t));
+        status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&gathered),
+                                        height * columns * sizeof(uint64_t));
         if (status == cudaSuccess) {
             const size_t total = height * columns;
             const unsigned threads = 256;
@@ -15063,10 +16560,11 @@ extern "C" int multi_stark_cuda_trace_to_shifted_coeffs(
     out->height = height;
     out->width = width;
     out->trace_height = height;
-    status = cudaMalloc(reinterpret_cast<void**>(&out->trace_values),
-                        height * width * sizeof(uint64_t));
+    out->trace_col_stride = height;
+    status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&out->trace_values),
+                                    height * width * sizeof(uint64_t));
     if (status == cudaSuccess) {
-        status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift(
+        status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift_colmajor(
             device_id, source->trace_values, out->trace_values, plan, powers));
     }
     if (status == cudaSuccess) {
@@ -15080,8 +16578,11 @@ extern "C" int multi_stark_cuda_trace_to_shifted_coeffs(
     return static_cast<int>(cudaSuccess);
 }
 
-// In-place variant of `multi_stark_cuda_trace_to_shifted_coeffs` (ZERO extra VRAM
-// for `header_only` Round-1 commitments that do not retain evaluation-basis traces).
+// In-place variant of `multi_stark_cuda_trace_to_shifted_coeffs`: prefers
+// allocating a fresh column-major buffer and freeing the old row-major trace
+// (eliminating `scatter_panel` AND future `gather_scale_zero_tiles` across all
+// 8 coset blocks!), falling back to true zero-extra-VRAM row-major in-place on
+// tight VRAM.
 extern "C" int multi_stark_cuda_trace_to_shifted_coeffs_in_place(
     int device_id, void* trace_handle, const MultiStarkNttPlan* plan) {
     auto* source = static_cast<ResidentLde*>(trace_handle);
@@ -15095,8 +16596,34 @@ extern "C" int multi_stark_cuda_trace_to_shifted_coeffs_in_place(
     const uint64_t* powers = nullptr;
     status = plan_constants(device_id, plan, &powers);
     if (status == cudaSuccess) {
-        status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift(
-            device_id, source->trace_values, source->trace_values, plan, powers));
+        const size_t height = source->trace_height;
+        const size_t bytes = height * source->width * sizeof(uint64_t);
+        uint64_t* cm_buf = nullptr;
+        if (source->trace_col_stride == 0 &&
+            cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&cm_buf), bytes) ==
+                cudaSuccess) {
+            status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift_colmajor(
+                device_id, source->trace_values, cm_buf, plan, powers));
+            if (status == cudaSuccess) {
+                uint64_t* old_buf = source->trace_values;
+                source->trace_values = cm_buf;
+                source->trace_col_stride = height;
+                cm_buf = nullptr;
+                const cudaError_t freed = cudaFree(old_buf);
+                if (status == cudaSuccess) status = freed;
+            } else {
+                (void)cudaFree(cm_buf);
+                cm_buf = nullptr;
+                // Clear transient OOM and retry true in-place row-major path.
+                (void)cudaGetLastError();
+                status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift(
+                    device_id, source->trace_values, source->trace_values, plan, powers));
+            }
+        } else {
+            (void)cudaGetLastError();
+            status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift(
+                device_id, source->trace_values, source->trace_values, plan, powers));
+        }
     }
     if (status == cudaSuccess) {
         status = cudaStreamSynchronize(cudaStreamPerThread);
@@ -15138,16 +16665,77 @@ extern "C" int multi_stark_cuda_shifted_coeffs_from_trace(
     if (status != cudaSuccess) return static_cast<int>(status);
     lde->height = lde_height;
     lde->width = columns;
-    status = cudaMalloc(reinterpret_cast<void**>(&lde->values),
-                        lde_height * columns * sizeof(uint64_t));
+    status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->values),
+                                    lde_height * columns * sizeof(uint64_t));
     uint64_t* d_powers = nullptr;
     if (status == cudaSuccess) {
         status = build_relative_shift_powers(coeff_height, relative_shift, &d_powers);
     }
     if (status == cudaSuccess) {
-        status = static_cast<cudaError_t>(multi_stark_sppark_shifted_forward(
+        status = static_cast<cudaError_t>(multi_stark_sppark_shifted_forward_ex(
             device_id, source->trace_values, coeff_height, source->width,
-            column_start, lde->values, lde_plan, d_powers));
+            source->trace_col_stride, column_start, lde->values, lde_plan, d_powers));
+    }
+    if (d_powers != nullptr) {
+        const cudaError_t freed = cudaFree(d_powers);
+        if (status == cudaSuccess) status = freed;
+    }
+    if (status == cudaSuccess) {
+        status = cudaStreamSynchronize(cudaStreamPerThread);
+    }
+    if (status != cudaSuccess) {
+        destroy_resident_lde(lde);
+        return static_cast<int>(status);
+    }
+    *handle = lde;
+    return static_cast<int>(cudaSuccess);
+}
+
+// Column-major output variant of `multi_stark_cuda_shifted_coeffs_from_trace`:
+// computes the forward NTT directly in-place inside `lde->values` (`columns * p_stride`
+// elements, `lde->col_stride = p_stride`), eliminating `panel` scratch allocation,
+// `scatter_tiles`, and (when `source->trace_col_stride != 0`) `gather_scale_zero_tiles`!
+extern "C" int multi_stark_cuda_shifted_coeffs_from_trace_colmajor(
+    int device_id, void** handle, const void* trace_handle, size_t column_start,
+    size_t columns, size_t added_bits, uint64_t relative_shift,
+    const MultiStarkNttPlan* lde_plan) {
+    const auto* source = static_cast<const ResidentLde*>(trace_handle);
+    if (handle == nullptr || source == nullptr || source->trace_values == nullptr ||
+        lde_plan == nullptr || columns == 0 ||
+        column_start > source->width || columns > source->width - column_start ||
+        added_bits >= sizeof(size_t) * 8) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    *handle = nullptr;
+    const size_t coeff_height = source->trace_height;
+    if (!is_power_of_two(coeff_height) || coeff_height > (SIZE_MAX >> added_bits)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t lde_height = coeff_height << added_bits;
+    const size_t p_stride = multi_stark_sppark_padded_column_stride(lde_height);
+    if (!product_fits(p_stride, columns) ||
+        !plan_matches(lde_plan, lde_height, columns, lde_height) ||
+        lde_plan->shift_powers != nullptr) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    ResidentLde* lde = nullptr;
+    status = create_resident_lde(&lde);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    lde->height = lde_height;
+    lde->width = columns;
+    lde->col_stride = p_stride;
+    status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->values),
+                                    p_stride * columns * sizeof(uint64_t));
+    uint64_t* d_powers = nullptr;
+    if (status == cudaSuccess) {
+        status = build_relative_shift_powers(coeff_height, relative_shift, &d_powers);
+    }
+    if (status == cudaSuccess) {
+        status = static_cast<cudaError_t>(multi_stark_sppark_shifted_forward_colmajor(
+            device_id, source->trace_values, coeff_height, source->width,
+            source->trace_col_stride, column_start, lde->values, lde_plan, d_powers));
     }
     if (d_powers != nullptr) {
         const cudaError_t freed = cudaFree(d_powers);

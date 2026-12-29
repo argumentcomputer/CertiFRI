@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use itertools::Itertools;
 use p3_commit::{BatchOpening, BatchOpeningRef, ExtensionMmcs, Mmcs};
-use p3_field::{BasedVectorSpace, ExtensionField, PrimeField64};
+use p3_field::{BasedVectorSpace, ExtensionField, Field, PrimeField64};
 use p3_goldilocks::Goldilocks;
 use p3_matrix::dense::RowMajorMatrix;
 use p3_matrix::{Dimensions, Matrix};
@@ -1445,13 +1445,22 @@ pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
     };
     let mut gpu_slot = vec![None; group.len()];
     let mut recomp_rows: Vec<Option<Vec<Vec<Goldilocks>>>> = vec![None; group.len()];
+    let mut recomp_positions: Vec<usize> = Vec::new();
+    let mut recomp_sources: Vec<&RecomputeLde> = Vec::new();
     let mut gpos = 0usize;
     for (pos, &i) in group.iter().enumerate() {
         if resident[i].is_some() && resident_active[i].load(Ordering::Acquire) {
             gpu_slot[pos] = Some(gpos);
             gpos += 1;
         } else if let Some(source) = recompute.get(i) {
-            recomp_rows[pos] = Some(source.rows(rows));
+            recomp_positions.push(pos);
+            recomp_sources.push(source);
+        }
+    }
+    if !recomp_sources.is_empty() {
+        let batched = RecomputeLde::rows_batch(&recomp_sources, rows);
+        for (pos, mat_rows) in recomp_positions.into_iter().zip(batched) {
+            recomp_rows[pos] = Some(mat_rows);
         }
     }
 
@@ -1633,6 +1642,59 @@ impl<M> CudaV7MmcsData<M> {
                 }
             }
             Self::Cpu(_) => {}
+        }
+    }
+
+    /// Converts all device-backed `1×` evaluation-basis [`RecomputeLde`]s in
+    /// this commitment IN PLACE into shifted polynomial coefficients
+    /// (`c[r] = IDFT(trace)[r] * g^r`, ZERO extra VRAM) once evaluation-basis
+    /// consumers (Stage-2 lookup scans) have finished.
+    pub(crate) fn convert_recompute_traces_to_shifted_coeffs(&self) {
+        let Self::Hybrid {
+            dimensions,
+            recompute,
+            ..
+        } = self
+        else {
+            return;
+        };
+        let mut unique: Vec<&RecomputeLde> = Vec::new();
+        for i in 0..dimensions.len() {
+            if let Some(src) = recompute.get(i)
+                && src.is_device_backed()
+                && !src.is_shifted_coeffs()
+                && src.shift() == Goldilocks::GENERATOR
+                && !unique.iter().any(|u| u.same_lde(src))
+            {
+                unique.push(src);
+            }
+        }
+        if unique.is_empty() {
+            return;
+        }
+        let device_id = unique[0].device_id();
+        let (free_now, _) = super::device_memory_info(device_id);
+        let avail = free_now.saturating_sub(super::minimum_free_bytes());
+        let max_scratch = unique
+            .iter()
+            .map(|s| s.idft_in_place_scratch_bytes())
+            .max()
+            .unwrap_or(0);
+        let par_streams = if unique.len() >= 2 && max_scratch > 0 {
+            (avail / max_scratch).min(4).min(unique.len())
+        } else {
+            1
+        };
+        if par_streams >= 2 {
+            let mut order: Vec<usize> = (0..unique.len()).collect();
+            order.sort_unstable_by_key(|&i| Reverse(unique[i].width()));
+            let _ = super::bounded_parallel_map(&order, par_streams, |&u_idx| {
+                unique[u_idx].convert_device_trace_to_shifted_coeffs_in_place()
+            });
+        } else {
+            for src in unique {
+                let _ = src.convert_device_trace_to_shifted_coeffs_in_place();
+            }
         }
     }
 }
@@ -2783,17 +2845,26 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                 } else {
                     mixed_lde_open_rows_at_height(active_ldes, max_height, indices).into_iter()
                 };
-                // Batch all query openings per recomputed matrix into ONE GPU pass
-                // (100% cache hit in `recent_rows` when `tree` was truncated!).
+                // Batch all query openings across same-height recomputed matrices
+                // into ONE shared-weights GPU pass per height group (100% cache hit
+                // in `recent_rows` when `tree` was truncated!).
                 let mut recomputed_queries: Vec<Option<Vec<Vec<Goldilocks>>>> =
                     (0..dimensions.len()).map(|_| None).collect();
-                for (i, slot) in recomputed_queries.iter_mut().enumerate() {
+                let mut by_height: std::collections::BTreeMap<usize, Vec<(usize, &RecomputeLde)>> =
+                    std::collections::BTreeMap::new();
+                for i in 0..dimensions.len() {
                     if let Some(source) = recompute.get(i) {
-                        let shift =
-                            max_height.trailing_zeros() - source.height().trailing_zeros();
-                        let local_rows: Vec<usize> =
-                            indices.iter().map(|&idx| idx >> shift).collect();
-                        *slot = Some(source.rows(&local_rows));
+                        by_height.entry(source.height()).or_default().push((i, source));
+                    }
+                }
+                for (h, entries) in by_height {
+                    let shift = max_height.trailing_zeros() - h.trailing_zeros();
+                    let local_rows: Vec<usize> =
+                        indices.iter().map(|&idx| idx >> shift).collect();
+                    let sources: Vec<&RecomputeLde> = entries.iter().map(|&(_, s)| s).collect();
+                    let batched = RecomputeLde::rows_batch(&sources, &local_rows);
+                    for ((i, _), mat_rows) in entries.into_iter().zip(batched) {
+                        recomputed_queries[i] = Some(mat_rows);
                     }
                 }
                 let opened = indices
@@ -2945,5 +3016,184 @@ where
             .collect();
         let pruned = round.tree.open_pruned_siblings(rows);
         (opened_rows, pruned)
+    }
+}
+
+#[cfg(test)]
+mod colmajor_streaming_tests {
+    use super::*;
+    use p3_field::PrimeCharacteristicRing;
+    use rand::rngs::SmallRng;
+    use rand::{RngExt, SeedableRng};
+
+    #[test]
+    fn cuda_v7_colmajor_streaming_panels_match_single_panel() {
+        let device_id = super::super::configured_device();
+        let dft = super::super::CudaDft::new(device_id);
+        let height = 256usize;
+        let blowup = 3usize;
+        let mut rng = SmallRng::seed_from_u64(0x77c0_1a57);
+        let mk_recomp = |rng: &mut SmallRng, w: usize| {
+            let vals: Vec<Goldilocks> = (0..height * w)
+                .map(|_| Goldilocks::from_u64(rng.random::<u64>() % Goldilocks::ORDER_U64))
+                .collect();
+            let host = RowMajorMatrix::new(vals, w);
+            let dev = Arc::new(dft.upload_trace(&host));
+            dft.trace_to_shifted_coeffs_in_place(&dev, Goldilocks::GENERATOR);
+            RecomputeLde::from_device_shifted_coeffs(dft.clone(), dev, blowup)
+        };
+
+        let root_of = |buf: CudaV7DeviceDigestBuffer, width: usize, salt_opt: Option<&[u8; 32]>| {
+            let mut groups = vec![(height, buf)];
+            let tree = CudaV7MixedMerkleTree::from_hybrid_device(
+                device_id,
+                &[None],
+                &[None],
+                &[Some(Dimensions { width, height })],
+                &[],
+                &mut groups,
+                Blake2bDomain::V7MerkleLeaf,
+                Blake2bDomain::V7MerkleCompress,
+                salt_opt,
+            );
+            tree.root()
+        };
+
+        // Test exact 16-word multiple panels (`32`, `20+12`) and both
+        // non-multiple (`+21`) & exact-16 (`+16`) final tails in transparent & ZK modes.
+        let m0 = mk_recomp(&mut rng, 32);
+        let m1 = mk_recomp(&mut rng, 20);
+        let m2 = mk_recomp(&mut rng, 12);
+        let m3 = mk_recomp(&mut rng, 21);
+        let full_panels: Vec<CudaLde> = [&m0, &m1, &m2, &m3]
+            .iter()
+            .map(|m| m.block_panel_colmajor(0, 0, 0..m.width()))
+            .collect();
+        let full_refs: Vec<&CudaLde> = full_panels.iter().collect();
+
+        let salt = [0x5Au8; 32];
+        for salt_opt in [None, Some(&salt)] {
+            let mut ref_buf =
+                CudaV7DeviceDigestBuffer::try_new(device_id, height, height * 2).unwrap();
+            ref_buf.hash_device_panel(
+                0,
+                height,
+                &full_refs,
+                None,
+                Blake2bDomain::V7MerkleLeaf,
+                salt_opt,
+                height << blowup,
+                0,
+                true,
+                true,
+                0,
+            );
+            let expected = root_of(ref_buf, 32 + 20 + 12 + 21, salt_opt);
+
+            // Panel 0: `m0` (32 cols = 2*16, triggers reg32 col-major fast path
+            // on the very last 16 words leaving `buf_len == 0` with `!is_last_panel`!).
+            // Panel 1: `m1` (20) + `m2` (12) = 32 cols (ends with `buf_len == 16`).
+            // Panel 2: `m3` (21 cols, `is_last_panel == true`).
+            let mut stream_buf =
+                CudaV7DeviceDigestBuffer::try_new(device_id, height, height * 2).unwrap();
+            stream_buf.hash_device_panel(
+                0,
+                height,
+                &[&full_panels[0]],
+                None,
+                Blake2bDomain::V7MerkleLeaf,
+                salt_opt,
+                height << blowup,
+                0,
+                true,
+                false,
+                0,
+            );
+            stream_buf.hash_device_panel(
+                0,
+                height,
+                &[&full_panels[1], &full_panels[2]],
+                None,
+                Blake2bDomain::V7MerkleLeaf,
+                salt_opt,
+                height << blowup,
+                0,
+                false,
+                false,
+                32 * 8,
+            );
+            stream_buf.hash_device_panel(
+                0,
+                height,
+                &[&full_panels[3]],
+                None,
+                Blake2bDomain::V7MerkleLeaf,
+                salt_opt,
+                height << blowup,
+                0,
+                false,
+                true,
+                64 * 8,
+            );
+            let actual = root_of(stream_buf, 32 + 20 + 12 + 21, salt_opt);
+            assert_eq!(
+                actual,
+                expected,
+                "col-major streaming panel mismatch (zk={})",
+                salt_opt.is_some()
+            );
+
+            // Also test final panel ending on an exact 16-word multiple (`32` + `16`).
+            let sub_m2 = m3.block_panel_colmajor(0, 0, 0..16);
+            let mut ref2 =
+                CudaV7DeviceDigestBuffer::try_new(device_id, height, height * 2).unwrap();
+            ref2.hash_device_panel(
+                0,
+                height,
+                &[&full_panels[0], &sub_m2],
+                None,
+                Blake2bDomain::V7MerkleLeaf,
+                salt_opt,
+                height << blowup,
+                0,
+                true,
+                true,
+                0,
+            );
+            let mut st2 =
+                CudaV7DeviceDigestBuffer::try_new(device_id, height, height * 2).unwrap();
+            st2.hash_device_panel(
+                0,
+                height,
+                &[&full_panels[0]],
+                None,
+                Blake2bDomain::V7MerkleLeaf,
+                salt_opt,
+                height << blowup,
+                0,
+                true,
+                false,
+                0,
+            );
+            st2.hash_device_panel(
+                0,
+                height,
+                &[&sub_m2],
+                None,
+                Blake2bDomain::V7MerkleLeaf,
+                salt_opt,
+                height << blowup,
+                0,
+                false,
+                true,
+                32 * 8,
+            );
+            assert_eq!(
+                root_of(st2, 48, salt_opt),
+                root_of(ref2, 48, salt_opt),
+                "col-major exact-16 final streaming panel mismatch (zk={})",
+                salt_opt.is_some()
+            );
+        }
     }
 }

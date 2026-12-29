@@ -15,6 +15,13 @@ extern "C" {
 int multi_stark_cuda_lde_inspect(const void* handle, const uint64_t** values_out,
                                  size_t* height_out, size_t* width_out);
 
+// Layout-aware variant of `multi_stark_cuda_lde_inspect`: `col_stride_out` is
+// 0 for row-major storage (`values[row * width + col]`) or >= `height` for
+// column-major storage (`values[col * col_stride + row]`).
+int multi_stark_cuda_lde_inspect_layout(const void* handle, const uint64_t** values_out,
+                                        size_t* height_out, size_t* width_out,
+                                        size_t* col_stride_out);
+
 // Inspects a `ResidentLde` handle's retained 1x device trace (`trace_values`,
 // `trace_height`, and `width`). `trace_values_out` is set to nullptr when no
 // device trace is retained.
@@ -22,6 +29,14 @@ int multi_stark_cuda_lde_inspect_trace(const void* handle,
                                        const uint64_t** trace_values_out,
                                        size_t* trace_height_out,
                                        size_t* width_out);
+
+// Layout-aware variant of `multi_stark_cuda_lde_inspect_trace`:
+// `trace_col_stride_out` is 0 for row-major or >= `trace_height` for col-major.
+int multi_stark_cuda_lde_inspect_trace_layout(const void* handle,
+                                              const uint64_t** trace_values_out,
+                                              size_t* trace_height_out,
+                                              size_t* width_out,
+                                              size_t* trace_col_stride_out);
 
 // Wraps a stream-allocated (`cudaMallocAsync` on `cudaStreamPerThread`)
 // `uint64_t*` device buffer into a `ResidentLde` handle owned by `kernels.cu`.

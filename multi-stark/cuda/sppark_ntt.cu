@@ -985,18 +985,133 @@ __global__ void gather_scale_rows(
     }
 }
 
-__global__ void zero_panel_tail(uint64_t* __restrict__ panel, size_t coeff_height,
-                                size_t lde_height, size_t column_stride,
-                                size_t count) {
+__global__ void zero_panel_tail_2d(uint64_t* __restrict__ panel, size_t coeff_height,
+                                   size_t lde_height, size_t column_stride,
+                                   bool col_on_x) {
+    const size_t col = col_on_x ? static_cast<size_t>(blockIdx.x)
+                                : static_cast<size_t>(blockIdx.y);
+    const size_t rblk = col_on_x ? static_cast<size_t>(blockIdx.y)
+                                 : static_cast<size_t>(blockIdx.x);
     const size_t tail = lde_height - coeff_height;
-    const size_t total = count * tail;
-    const size_t stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-    for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         idx < total; idx += stride) {
-        const size_t col = idx / tail;
-        const size_t off = idx - col * tail;
-        panel[col * column_stride + coeff_height + off] = 0ULL;
+    uint64_t* __restrict__ dst = panel + col * column_stride + coeff_height;
+    // Fast 128-bit vectorized stores when aligned (`tail >= 2` and 16-byte aligned).
+    const bool aligned16 = ((reinterpret_cast<uintptr_t>(dst) & 15U) == 0U) && ((tail & 1U) == 0U);
+    if (aligned16) {
+        const size_t pairs = tail >> 1;
+        const size_t stride = static_cast<size_t>(blockDim.x) * (col_on_x ? gridDim.y : gridDim.x);
+        ulonglong2* __restrict__ dst2 = reinterpret_cast<ulonglong2*>(dst);
+        const ulonglong2 z = make_ulonglong2(0ULL, 0ULL);
+        for (size_t i = rblk * blockDim.x + threadIdx.x; i < pairs; i += stride) {
+            dst2[i] = z;
+        }
+    } else {
+        const size_t stride = static_cast<size_t>(blockDim.x) * (col_on_x ? gridDim.y : gridDim.x);
+        for (size_t i = rblk * blockDim.x + threadIdx.x; i < tail; i += stride) {
+            dst[i] = 0ULL;
+        }
     }
+}
+
+cudaError_t launch_zero_panel_tail(uint64_t* panel, size_t coeff_height,
+                                   size_t lde_height, size_t column_stride,
+                                   size_t count) {
+    if (coeff_height >= lde_height || count == 0) return cudaSuccess;
+    const size_t tail = lde_height - coeff_height;
+    const size_t work = (tail >= 2 && (tail & 1U) == 0U) ? (tail >> 1) : tail;
+    size_t rblks = (work + PANEL_THREADS - 1) / PANEL_THREADS;
+    if (rblks == 0) rblks = 1;
+    if (rblks > 4096) rblks = 4096;
+    const bool col_on_x = (count > 65535);
+    const dim3 grid = col_on_x
+        ? dim3(static_cast<unsigned>(count), static_cast<unsigned>(rblks))
+        : dim3(static_cast<unsigned>(rblks), static_cast<unsigned>(count));
+    zero_panel_tail_2d<<<grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
+        panel, coeff_height, lde_height, column_stride, col_on_x);
+    return cudaGetLastError();
+}
+
+// Fused 1D coalesced copy + optional `row_powers[r]` scaling + tail zero-fill
+// from column-major `source[col * src_stride + r]` directly into column-major
+// `panel[col * dst_stride + r]` (zero SMEM transpose, 128-bit vectorized when
+// aligned!).
+__global__ void copy_scale_zero_cols_2d(
+    const uint64_t* __restrict__ source, size_t src_stride, size_t first_col,
+    size_t coeff_height, size_t lde_height, size_t dst_stride,
+    const uint64_t* __restrict__ row_powers, uint64_t* __restrict__ panel,
+    bool col_on_x) {
+    const size_t c = col_on_x ? static_cast<size_t>(blockIdx.x)
+                              : static_cast<size_t>(blockIdx.y);
+    const size_t rblk = col_on_x ? static_cast<size_t>(blockIdx.y)
+                                 : static_cast<size_t>(blockIdx.x);
+    const size_t rstride = static_cast<size_t>(blockDim.x) * (col_on_x ? gridDim.y : gridDim.x);
+    const uint64_t* __restrict__ src = source + (first_col + c) * src_stride;
+    uint64_t* __restrict__ dst = panel + c * dst_stride;
+
+    const bool vec_ok =
+        ((reinterpret_cast<uintptr_t>(src) & 15U) == 0U) &&
+        ((reinterpret_cast<uintptr_t>(dst) & 15U) == 0U) &&
+        ((coeff_height & 1U) == 0U) && ((lde_height & 1U) == 0U);
+    if (vec_ok) {
+        const size_t coeff_pairs = coeff_height >> 1;
+        const size_t lde_pairs = lde_height >> 1;
+        const ulonglong2* __restrict__ src2 = reinterpret_cast<const ulonglong2*>(src);
+        ulonglong2* __restrict__ dst2 = reinterpret_cast<ulonglong2*>(dst);
+        const ulonglong2* __restrict__ pow2 =
+            row_powers != nullptr ? reinterpret_cast<const ulonglong2*>(row_powers) : nullptr;
+        const ulonglong2 zero2 = make_ulonglong2(0ULL, 0ULL);
+        for (size_t i = rblk * blockDim.x + threadIdx.x; i < lde_pairs; i += rstride) {
+            if (i < coeff_pairs) {
+                ulonglong2 v = __ldg(src2 + i);
+                v.x = multi_stark_cuda::canonicalize(v.x);
+                v.y = multi_stark_cuda::canonicalize(v.y);
+                if (pow2 != nullptr) {
+                    const ulonglong2 p = __ldg(pow2 + i);
+                    v.x = multi_stark_cuda::goldilocks_mul(v.x, p.x);
+                    v.y = multi_stark_cuda::goldilocks_mul(v.y, p.y);
+                }
+                dst2[i] = v;
+            } else {
+                dst2[i] = zero2;
+            }
+        }
+    } else {
+        for (size_t r = rblk * blockDim.x + threadIdx.x; r < lde_height; r += rstride) {
+            if (r < coeff_height) {
+                uint64_t v = multi_stark_cuda::canonicalize(__ldg(src + r));
+                if (row_powers != nullptr) {
+                    v = multi_stark_cuda::goldilocks_mul(v, __ldg(row_powers + r));
+                }
+                dst[r] = v;
+            } else {
+                dst[r] = 0ULL;
+            }
+        }
+    }
+}
+
+cudaError_t launch_copy_scale_zero_cols(
+    const uint64_t* source, size_t src_stride, size_t first_col,
+    size_t coeff_height, size_t lde_height, size_t dst_stride,
+    const uint64_t* row_powers, uint64_t* panel, size_t count) {
+    if (count == 0 || lde_height == 0) return cudaSuccess;
+    const size_t work = (lde_height >= 2 && (lde_height & 1U) == 0U && (coeff_height & 1U) == 0U)
+                            ? (lde_height >> 1)
+                            : lde_height;
+    size_t rblks = (work + PANEL_THREADS - 1) / PANEL_THREADS;
+    if (rblks == 0) rblks = 1;
+    if (rblks > 4096) rblks = 4096;
+    const bool col_on_x = (count > 65535);
+    const dim3 grid = col_on_x
+        ? dim3(static_cast<unsigned>(count), static_cast<unsigned>(rblks))
+        : dim3(static_cast<unsigned>(rblks), static_cast<unsigned>(count));
+    copy_scale_zero_cols_2d<<<grid, PANEL_THREADS, 0, cudaStreamPerThread>>>(
+        source, src_stride, first_col, coeff_height, lde_height, dst_stride,
+        row_powers, panel, col_on_x);
+    return cudaGetLastError();
+}
+
+extern "C" size_t multi_stark_sppark_padded_column_stride(size_t rows) noexcept {
+    return padded_column_stride(rows);
 }
 
 extern "C" int multi_stark_sppark_idft_shift(int device, const uint64_t* trace,
@@ -1042,13 +1157,56 @@ extern "C" int multi_stark_sppark_idft_shift(int device, const uint64_t* trace,
     return caught_cuda_status(device);
 }
 
-extern "C" int multi_stark_sppark_shifted_forward(
+extern "C" int multi_stark_sppark_idft_shift_colmajor(int device, const uint64_t* trace,
+                                                      uint64_t* out, const MultiStarkNttPlan* plan,
+                                                      const uint64_t* shift_powers) noexcept try {
+    if (!trace || !out || trace == out || !plan || !shift_powers ||
+        plan->height != plan->extended_height) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t height = plan->height, width = plan->width, columns = plan->columns;
+    const size_t a_stride = padded_column_stride(height);
+    if (columns == 0 || plan->scratch_bytes < columns * a_stride * sizeof(uint64_t)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const unsigned log_height = log2_exact(height);
+    cudaError_t status = cudaSetDevice(device);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    // Only need `1x` panel `a`: `launch_shift_columns` writes directly into
+    // column-major `out + first * height` (zero `b` buffer, zero `scatter_panel`!).
+    const size_t a_bytes = columns * a_stride * sizeof(uint64_t);
+    uint64_t* a = nullptr;
+    status = cudaMallocAsync(reinterpret_cast<void**>(&a), a_bytes, cudaStreamPerThread);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    int result = 0;
+    for (size_t first = 0; result == 0 && first < width; first += columns) {
+        const size_t count = width - first < columns ? width - first : columns;
+        result = static_cast<int>(gather_panel(trace, height, width, first, count, a_stride, a));
+        if (result == 0) {
+            result = transform_columns(device, a, log_height, 1, 1, count, a_stride,
+                                       plan->inverse_group);
+        }
+        if (result == 0) {
+            result = static_cast<int>(launch_shift_columns(
+                a, a_stride, shift_powers, height, log_height, height, height,
+                out + first * height, count));
+        }
+    }
+    const cudaError_t freed = cudaFreeAsync(a, cudaStreamPerThread);
+    if (result == 0) result = static_cast<int>(freed);
+    return result;
+} catch (...) {
+    return caught_cuda_status(device);
+}
+
+extern "C" int multi_stark_sppark_shifted_forward_ex(
     int device, const uint64_t* source, size_t coeff_height, size_t source_width,
-    size_t column_start, uint64_t* values, const MultiStarkNttPlan* lde_plan,
-    const uint64_t* row_powers) noexcept try {
+    size_t source_col_stride, size_t column_start, uint64_t* values,
+    const MultiStarkNttPlan* lde_plan, const uint64_t* row_powers) noexcept try {
     if (!source || !values || !lde_plan || coeff_height == 0 ||
         lde_plan->height != lde_plan->extended_height || coeff_height > lde_plan->height ||
-        column_start > source_width || lde_plan->width > source_width - column_start) {
+        column_start > source_width || lde_plan->width > source_width - column_start ||
+        (source_col_stride != 0 && source_col_stride < coeff_height)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
     const size_t lde_height = lde_plan->height;
@@ -1068,24 +1226,27 @@ extern "C" int multi_stark_sppark_shifted_forward(
     int result = 0;
     for (size_t first = 0; result == 0 && first < width; first += columns) {
         const size_t count = width - first < columns ? width - first : columns;
-        if (source_width < NARROW_MATRIX || count < NARROW_MATRIX) {
-            gather_scale_rows<<<blocks_for_total(coeff_height), PANEL_THREADS, 0,
-                                cudaStreamPerThread>>>(
-                source, coeff_height, source_width, column_start + first,
-                static_cast<unsigned>(count), p_stride, row_powers, panel);
+        if (source_col_stride != 0) {
+            result = static_cast<int>(launch_copy_scale_zero_cols(
+                source, source_col_stride, column_start + first, coeff_height,
+                lde_height, p_stride, row_powers, panel, count));
         } else {
-            const SwizzledTileGrid tg = make_tile_grid(coeff_height, count);
-            gather_scale_zero_tiles<<<tg.grid, dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
-                source, coeff_height, source_width, column_start + first, count, lde_height,
-                p_stride, row_powers, panel, tg.col_tiles, tg.row_blocks, tg.row_strips);
-        }
-        result = static_cast<int>(cudaGetLastError());
-        if (result == 0 && coeff_height < lde_height) {
-            const size_t tail_total = count * (lde_height - coeff_height);
-            zero_panel_tail<<<blocks_for_total(tail_total), PANEL_THREADS, 0,
-                              cudaStreamPerThread>>>(
-                panel, coeff_height, lde_height, p_stride, count);
+            if (source_width < NARROW_MATRIX || count < NARROW_MATRIX) {
+                gather_scale_rows<<<blocks_for_total(coeff_height), PANEL_THREADS, 0,
+                                    cudaStreamPerThread>>>(
+                    source, coeff_height, source_width, column_start + first,
+                    static_cast<unsigned>(count), p_stride, row_powers, panel);
+            } else {
+                const SwizzledTileGrid tg = make_tile_grid(coeff_height, count);
+                gather_scale_zero_tiles<<<tg.grid, dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
+                    source, coeff_height, source_width, column_start + first, count, lde_height,
+                    p_stride, row_powers, panel, tg.col_tiles, tg.row_blocks, tg.row_strips);
+            }
             result = static_cast<int>(cudaGetLastError());
+            if (result == 0 && coeff_height < lde_height) {
+                result = static_cast<int>(
+                    launch_zero_panel_tail(panel, coeff_height, lde_height, p_stride, count));
+            }
         }
         if (result == 0) {
             result = transform_columns(device, panel, log_lde, 1, 0, count, p_stride,
@@ -1098,6 +1259,73 @@ extern "C" int multi_stark_sppark_shifted_forward(
     }
     const cudaError_t freed = cudaFreeAsync(panel, cudaStreamPerThread);
     if (result == 0) result = static_cast<int>(freed);
+    return result;
+} catch (...) {
+    return caught_cuda_status(device);
+}
+
+extern "C" int multi_stark_sppark_shifted_forward(
+    int device, const uint64_t* source, size_t coeff_height, size_t source_width,
+    size_t column_start, uint64_t* values, const MultiStarkNttPlan* lde_plan,
+    const uint64_t* row_powers) noexcept {
+    return multi_stark_sppark_shifted_forward_ex(
+        device, source, coeff_height, source_width, 0, column_start, values,
+        lde_plan, row_powers);
+}
+
+extern "C" int multi_stark_sppark_shifted_forward_colmajor(
+    int device, const uint64_t* source, size_t coeff_height, size_t source_width,
+    size_t source_col_stride, size_t column_start, uint64_t* values,
+    const MultiStarkNttPlan* lde_plan, const uint64_t* row_powers) noexcept try {
+    if (!source || !values || !lde_plan || coeff_height == 0 ||
+        lde_plan->height != lde_plan->extended_height || coeff_height > lde_plan->height ||
+        column_start > source_width || lde_plan->width > source_width - column_start ||
+        (source_col_stride != 0 && source_col_stride < coeff_height)) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const size_t lde_height = lde_plan->height;
+    const size_t width = lde_plan->width;
+    const size_t columns = lde_plan->columns;
+    const size_t p_stride = padded_column_stride(lde_height);
+    if (columns == 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
+    const unsigned log_lde = log2_exact(lde_height);
+    cudaError_t status = cudaSetDevice(device);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    // Transform directly inside column-major `values` (`width * p_stride`
+    // elements): ZERO `panel` scratch allocation AND ZERO `scatter_tiles`!
+    int result = 0;
+    for (size_t first = 0; result == 0 && first < width; first += columns) {
+        const size_t count = width - first < columns ? width - first : columns;
+        uint64_t* dst_panel = values + first * p_stride;
+        if (source_col_stride != 0) {
+            result = static_cast<int>(launch_copy_scale_zero_cols(
+                source, source_col_stride, column_start + first, coeff_height,
+                lde_height, p_stride, row_powers, dst_panel, count));
+        } else {
+            if (source_width < NARROW_MATRIX || count < NARROW_MATRIX) {
+                gather_scale_rows<<<blocks_for_total(coeff_height), PANEL_THREADS, 0,
+                                    cudaStreamPerThread>>>(
+                    source, coeff_height, source_width, column_start + first,
+                    static_cast<unsigned>(count), p_stride, row_powers, dst_panel);
+            } else {
+                const SwizzledTileGrid tg = make_tile_grid(coeff_height, count);
+                gather_scale_zero_tiles<<<tg.grid, dim3(TILE, TILE_ROWS), 0, cudaStreamPerThread>>>(
+                    source, coeff_height, source_width, column_start + first, count, lde_height,
+                    p_stride, row_powers, dst_panel, tg.col_tiles, tg.row_blocks, tg.row_strips);
+            }
+            result = static_cast<int>(cudaGetLastError());
+            if (result == 0 && coeff_height < lde_height) {
+                result = static_cast<int>(
+                    launch_zero_panel_tail(dst_panel, coeff_height, lde_height, p_stride, count));
+            }
+        }
+        if (result == 0) {
+            result = transform_columns(device, dst_panel, log_lde, 1, 0, count, p_stride,
+                                       lde_plan->forward_group);
+        }
+    }
     return result;
 } catch (...) {
     return caught_cuda_status(device);

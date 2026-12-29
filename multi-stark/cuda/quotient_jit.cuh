@@ -137,11 +137,11 @@ inline size_t configured_jit_min_rows() {
     static const size_t val = []() -> size_t {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_MIN_ROWS");
         if (raw == nullptr || raw[0] == '\0') {
-            return 524288ULL;
+            return 65536ULL;
         }
         char* end = nullptr;
         const unsigned long long parsed = strtoull(raw, &end, 10);
-        return end == raw ? 524288ULL : static_cast<size_t>(parsed);
+        return end == raw ? 65536ULL : static_cast<size_t>(parsed);
     }();
     return val;
 }
@@ -150,11 +150,11 @@ inline uint64_t configured_jit_cum_work() {
     static const uint64_t val = []() -> uint64_t {
         const char* raw = getenv("MULTI_STARK_QUOTIENT_JIT_CUM_WORK");
         if (raw == nullptr || raw[0] == '\0') {
-            return 4000000000ULL;
+            return 500000000ULL;
         }
         char* end = nullptr;
         const unsigned long long parsed = strtoull(raw, &end, 10);
-        return end == raw ? 4000000000ULL : static_cast<uint64_t>(parsed);
+        return end == raw ? 500000000ULL : static_cast<uint64_t>(parsed);
     }();
     return val;
 }
@@ -726,6 +726,7 @@ struct JitCompiledKernel {
     int sm_minor = 0;
     uint32_t ext_degree = 0;
     uint32_t group_size = 0;
+    uint32_t col_major_mask = 0;
     uint64_t hash0 = 0;
     uint64_t hash1 = 0;
     uint64_t ptx_hash0 = 0;
@@ -739,6 +740,14 @@ struct JitCompiledKernel {
     // Compilation payload (cleared once compiled / loaded):
     std::string ptx_source;
     std::vector<uint8_t> cubin_bytes;
+    // Multi-stage compilation for mega-circuits (`active_chunks > 16`):
+    // each stage holds <=12 chunks as an independent PTX module sharing
+    // `global_scratch`, compiling in parallel in ~3s instead of blowing up
+    // `ptxas -O1` superlinearly on one giant 50 MB PTX module.
+    std::vector<std::string> stage_ptx_sources;
+    std::vector<std::vector<uint8_t>> stage_cubins;
+    std::vector<uint64_t> stage_ptx_hash0;
+    std::vector<uint64_t> stage_ptx_hash1;
     uint64_t priority_work = 0;
     size_t node_count = 0;
     size_t comp_count = 0;
@@ -750,6 +759,8 @@ struct JitCompiledKernel {
 
     CUmodule module = nullptr;
     CUfunction func = nullptr;
+    std::vector<CUmodule> stage_modules;
+    std::vector<CUfunction> stage_funcs;
     size_t mem_slots = 0;
     size_t dynamic_shared = 0;
     size_t tile = JIT_TILE;
@@ -764,6 +775,7 @@ struct JitWorkCounter {
     int device_id = -1;
     uint32_t ext_degree = 0;
     uint32_t group_size = 0;
+    uint32_t col_major_mask = 0;
     uint64_t hash0 = 0;
     uint64_t hash1 = 0;
     uint64_t ptx_hash0 = 0;
@@ -822,22 +834,32 @@ inline std::string jit_disk_cache_path(const JitCompiledKernel* e,
     return std::string(buf);
 }
 
-// Lock-free out-of-process PTX -> CUBIN compilation via `posix_spawn(ptxas)`.
-// Never touches CUDA driver locks or `fork()` page tables, so GPU execution
-// proceeds at 100% utilization while multiple background threads compile in parallel.
-inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
-    const std::string& ptxas = find_ptxas_path();
-    if (ptxas.empty() || e->sm_major <= 0) {
-        return false;
-    }
-    const unsigned int opt_level = configured_jit_opt_level();
-    const unsigned int max_regs = configured_jit_max_regs(e->ext_degree);
-    const uint64_t t0 = jit_monotonic_ns();
+inline std::string jit_stage_disk_cache_path(const JitCompiledKernel* e,
+                                             size_t stage_idx, size_t stage_count,
+                                             unsigned int opt_level, unsigned int max_regs) {
+    const std::string& dir = configured_jit_cache_dir();
+    if (dir.empty()) return std::string();
+    const uint64_t sh = e->stage_ptx_hash0[stage_idx] ^ e->stage_ptx_hash1[stage_idx];
+    char buf[352];
+    snprintf(buf, sizeof(buf),
+             "%s/qjit_v7_sm%d%d_e%u_o%u_r%u_c%zu_s%zuof%zu_%016llx_%016llx_%016llx.cubin",
+             dir.c_str(), e->sm_major, e->sm_minor, e->ext_degree,
+             opt_level, max_regs, configured_jit_chunk_nodes(),
+             stage_idx, stage_count,
+             static_cast<unsigned long long>(e->hash0),
+             static_cast<unsigned long long>(e->hash1),
+             static_cast<unsigned long long>(sh));
+    return std::string(buf);
+}
 
-    const std::string cache_path = jit_disk_cache_path(e, opt_level, max_regs);
-    if (!cache_path.empty() && jit_read_file(cache_path.c_str(), &e->cubin_bytes)) {
-        e->compile_ms = static_cast<double>(jit_monotonic_ns() - t0) / 1e6;
-        std::string().swap(e->ptx_source);
+inline bool compile_one_ptx_via_ptxas(
+    const std::string& ptxas, int sm_major, int sm_minor,
+    unsigned int opt_level, unsigned int max_regs,
+    std::string& ptx_source, const std::string& cache_path,
+    std::vector<uint8_t>* cubin_out, bool log_errors,
+    size_t node_count, size_t chunk_count) {
+    if (!cache_path.empty() && jit_read_file(cache_path.c_str(), cubin_out)) {
+        std::string().swap(ptx_source);
         return true;
     }
 
@@ -852,14 +874,14 @@ inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
     snprintf(err_path, sizeof(err_path), "/tmp/ms_qjit_%lu_%llu.err",
              pid_ul, static_cast<unsigned long long>(seq));
 
-    if (!jit_write_file(ptx_path, e->ptx_source.data(), e->ptx_source.size())) {
+    if (!jit_write_file(ptx_path, ptx_source.data(), ptx_source.size())) {
         unlink(ptx_path);
         return false;
     }
-    std::string().swap(e->ptx_source);
+    std::string().swap(ptx_source);
 
     char arch_val[32], opt_arg[16], maxr_val[16];
-    snprintf(arch_val, sizeof(arch_val), "sm_%d%d", e->sm_major, e->sm_minor);
+    snprintf(arch_val, sizeof(arch_val), "sm_%d%d", sm_major, sm_minor);
     snprintf(opt_arg, sizeof(opt_arg), "-O%u", opt_level);
     snprintf(maxr_val, sizeof(maxr_val), "%u", max_regs);
 
@@ -898,10 +920,10 @@ inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
         int wstatus = 0;
         while (waitpid(child, &wstatus, 0) < 0 && errno == EINTR) {}
         if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) {
-            ok = jit_read_file(cubin_path, &e->cubin_bytes);
+            ok = jit_read_file(cubin_path, cubin_out);
             if (ok && !cache_path.empty()) {
                 std::string tmp_cache = cache_path + ".tmp." + std::to_string(seq);
-                if (jit_write_file(tmp_cache.c_str(), e->cubin_bytes.data(), e->cubin_bytes.size())) {
+                if (jit_write_file(tmp_cache.c_str(), cubin_out->data(), cubin_out->size())) {
                     if (rename(tmp_cache.c_str(), cache_path.c_str()) != 0) {
                         unlink(tmp_cache.c_str());
                     }
@@ -916,7 +938,7 @@ inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
                 fprintf(stderr,
                         "[multi-stark cuda] quotient jit ptxas FAILED (rc=%d nodes=%zu chunks=%zu): %s\n",
                         WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : -1,
-                        e->node_count, e->chunk_count,
+                        node_count, chunk_count,
                         reinterpret_cast<const char*>(err_bytes.data()));
             }
         }
@@ -924,6 +946,86 @@ inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
     unlink(ptx_path);
     unlink(cubin_path);
     if (log_errors) unlink(err_path);
+    return ok;
+}
+
+struct StageCompilePool {
+    const std::string* ptxas = nullptr;
+    JitCompiledKernel* entry = nullptr;
+    size_t stage_count = 0;
+    unsigned int opt_level = 1;
+    unsigned int max_regs = 0;
+    bool log_errors = false;
+    size_t next_stage = 0;
+    int all_ok = 1;
+};
+
+inline void* stage_compile_worker_main(void* arg) {
+    auto* p = static_cast<StageCompilePool*>(arg);
+    for (;;) {
+        const size_t s = __atomic_fetch_add(&p->next_stage, 1, __ATOMIC_RELAXED);
+        if (s >= p->stage_count) break;
+        const std::string cpath = jit_stage_disk_cache_path(
+            p->entry, s, p->stage_count, p->opt_level, p->max_regs);
+        const bool ok = compile_one_ptx_via_ptxas(
+            *p->ptxas, p->entry->sm_major, p->entry->sm_minor,
+            p->opt_level, p->max_regs,
+            p->entry->stage_ptx_sources[s],
+            cpath, &p->entry->stage_cubins[s],
+            p->log_errors, p->entry->node_count, p->entry->chunk_count);
+        if (!ok) {
+            __atomic_store_n(&p->all_ok, 0, __ATOMIC_RELAXED);
+        }
+    }
+    return nullptr;
+}
+
+// Lock-free out-of-process PTX -> CUBIN compilation via `posix_spawn(ptxas)`.
+// Never touches CUDA driver locks or `fork()` page tables, so GPU execution
+// proceeds at 100% utilization while multiple background threads compile in parallel.
+inline bool compile_ptx_via_ptxas(JitCompiledKernel* e, bool log_errors) {
+    const std::string& ptxas = find_ptxas_path();
+    if (ptxas.empty() || e->sm_major <= 0) {
+        return false;
+    }
+    const unsigned int opt_level = configured_jit_opt_level();
+    const unsigned int max_regs = configured_jit_max_regs(e->ext_degree);
+    const uint64_t t0 = jit_monotonic_ns();
+
+    if (!e->stage_ptx_sources.empty()) {
+        const size_t n = e->stage_ptx_sources.size();
+        e->stage_cubins.assign(n, {});
+        StageCompilePool pool{&ptxas, e, n, opt_level, max_regs, log_errors, 0, 1};
+        const size_t workers = n < 8 ? n : 8;
+        std::vector<pthread_t> tids(workers);
+        std::vector<bool> spawned(workers, false);
+        for (size_t w = 0; w < workers; ++w) {
+            if (pthread_create(&tids[w], nullptr, stage_compile_worker_main, &pool) == 0) {
+                spawned[w] = true;
+            } else {
+                stage_compile_worker_main(&pool);
+                break;
+            }
+        }
+        for (size_t w = 0; w < workers; ++w) {
+            if (spawned[w]) {
+                (void)pthread_join(tids[w], nullptr);
+            }
+        }
+        const bool all_ok = (__atomic_load_n(&pool.all_ok, __ATOMIC_RELAXED) != 0);
+        std::vector<std::string>().swap(e->stage_ptx_sources);
+        if (!all_ok) {
+            std::vector<std::vector<uint8_t>>().swap(e->stage_cubins);
+        }
+        e->compile_ms = static_cast<double>(jit_monotonic_ns() - t0) / 1e6;
+        return all_ok;
+    }
+
+    const std::string cache_path = jit_disk_cache_path(e, opt_level, max_regs);
+    const bool ok = compile_one_ptx_via_ptxas(
+        ptxas, e->sm_major, e->sm_minor, opt_level, max_regs,
+        e->ptx_source, cache_path, &e->cubin_bytes,
+        log_errors, e->node_count, e->chunk_count);
     e->compile_ms = static_cast<double>(jit_monotonic_ns() - t0) / 1e6;
     return ok;
 }

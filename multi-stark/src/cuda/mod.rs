@@ -383,12 +383,17 @@ impl CudaDft {
         )
     }
 
-    pub(crate) fn coset_lde_batch_resident(
+    /// Fallible resident bit-reversed coset LDE: retries once after trimming
+    /// idle async CUDA mempool pages on `cudaErrorMemoryAllocation (2)`, and
+    /// returns `Err(2)` instead of panicking if VRAM is still exhausted so
+    /// callers can fall back to `RecomputeLde` streaming cleanly.
+    pub(crate) fn try_coset_lde_batch_resident(
         &self,
         matrix: &RowMajorMatrix<Goldilocks>,
         added_bits: usize,
         shift: Goldilocks,
-    ) -> CudaLde {
+    ) -> Result<CudaLde, i32> {
+        const CUDA_ERROR_MEMORY_ALLOCATION: i32 = 2;
         let height = matrix.height();
         let width = matrix.width();
         let _span = tracing::info_span!(
@@ -411,7 +416,7 @@ impl CudaDft {
         let mut handle = core::ptr::null_mut();
         // SAFETY: every host buffer has the exact dimensions validated above;
         // successful creation transfers the device allocation to `CudaLde`.
-        let status = unsafe {
+        let mut status = unsafe {
             multi_stark_cuda_coset_lde_create(
                 self.device_id,
                 &mut handle,
@@ -422,33 +427,63 @@ impl CudaDft {
                 plan.raw(),
             )
         };
+        if status == CUDA_ERROR_MEMORY_ALLOCATION {
+            release_device_memory();
+            handle = core::ptr::null_mut();
+            status = unsafe {
+                multi_stark_cuda_coset_lde_create(
+                    self.device_id,
+                    &mut handle,
+                    matrix.values.as_ptr().cast(),
+                    height,
+                    width,
+                    added_bits,
+                    plan.raw(),
+                )
+            };
+        }
+        if status == CUDA_ERROR_MEMORY_ALLOCATION {
+            return Err(status);
+        }
         check_cuda(status, "resident coset LDE");
-        CudaLde::from_raw(
+        Ok(CudaLde::from_raw(
             self.device_id,
             NonNull::new(handle).expect("CUDA returned a null LDE handle"),
             extended_height,
             width,
-        )
+        ))
     }
 
-    /// Computes resident bit-reversed coset LDEs for a batch of same-height
-    /// host matrices sharing `(added_bits, shift)` in minimal GPU batches.
-    ///
-    /// When `release_traces` is true, returned [`CudaLde`] handles hold no
-    /// retained 1× device trace allocation. `max_batch_temp_bytes` bounds
-    /// multi-matrix sub-batch temporary workspace + upload buffers; any single
-    /// matrix that exceeds the cap runs individually.
-    #[must_use]
-    pub(crate) fn coset_lde_batch_resident_many(
+    pub(crate) fn coset_lde_batch_resident(
+        &self,
+        matrix: &RowMajorMatrix<Goldilocks>,
+        added_bits: usize,
+        shift: Goldilocks,
+    ) -> CudaLde {
+        match self.try_coset_lde_batch_resident(matrix, added_bits, shift) {
+            Ok(lde) => lde,
+            Err(status) => {
+                check_cuda(status, "resident coset LDE");
+                unreachable!()
+            }
+        }
+    }
+
+    /// Fallible variant of [`Self::coset_lde_batch_resident_many`]: trims the
+    /// CUDA async mempool and retries (falling back to single-matrix launches
+    /// if a multi-matrix batch OOMs), returning `Err(2)` if device VRAM is
+    /// still exhausted so callers can switch cleanly to `RecomputeLde`.
+    pub(crate) fn try_coset_lde_batch_resident_many(
         &self,
         matrices: &[&RowMajorMatrix<Goldilocks>],
         added_bits: usize,
         shift: Goldilocks,
         release_traces: bool,
         max_batch_temp_bytes: usize,
-    ) -> Vec<CudaLde> {
+    ) -> Result<Vec<CudaLde>, i32> {
+        const CUDA_ERROR_MEMORY_ALLOCATION: i32 = 2;
         if matrices.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let height = matrices[0].height();
         let extended_height = height
@@ -476,9 +511,9 @@ impl CudaDft {
             }
             let slice = &matrices[start..end];
             if slice.len() == 1 {
-                let lde = self.coset_lde_batch_resident(slice[0], added_bits, shift);
+                let lde = self.try_coset_lde_batch_resident(slice[0], added_bits, shift)?;
                 if release_traces {
-                    // SAFETY: `coset_lde_batch_resident` completed synchronously.
+                    // SAFETY: `try_coset_lde_batch_resident` completed synchronously.
                     unsafe { lde.release_trace() };
                 }
                 out.push(lde);
@@ -515,7 +550,7 @@ impl CudaDft {
                 // SAFETY: every host matrix has validated dimensions and stays
                 // live across the synchronous batch call; `Option<NonNull<c_void>>`
                 // has the exact layout of `*mut c_void` (checked by const asserts).
-                let status = unsafe {
+                let mut status = unsafe {
                     multi_stark_cuda_coset_lde_create_batch(
                         self.device_id,
                         handles.as_mut_ptr().cast(),
@@ -528,19 +563,78 @@ impl CudaDft {
                         release_traces,
                     )
                 };
-                check_cuda(status, "batched resident coset LDE");
-                for (handle, matrix) in handles.into_iter().zip(slice.iter()) {
-                    out.push(CudaLde::from_raw(
-                        self.device_id,
-                        handle.expect("CUDA returned a null LDE handle"),
-                        extended_height,
-                        matrix.width(),
-                    ));
+                if status == CUDA_ERROR_MEMORY_ALLOCATION {
+                    release_device_memory();
+                    handles.fill(None);
+                    status = unsafe {
+                        multi_stark_cuda_coset_lde_create_batch(
+                            self.device_id,
+                            handles.as_mut_ptr().cast(),
+                            inputs.as_ptr(),
+                            widths.as_ptr(),
+                            slice.len(),
+                            height,
+                            added_bits,
+                            plan.raw(),
+                            release_traces,
+                        )
+                    };
+                }
+                if status == CUDA_ERROR_MEMORY_ALLOCATION {
+                    for matrix in slice {
+                        let lde = self.try_coset_lde_batch_resident(matrix, added_bits, shift)?;
+                        if release_traces {
+                            // SAFETY: `try_coset_lde_batch_resident` completed synchronously.
+                            unsafe { lde.release_trace() };
+                        }
+                        out.push(lde);
+                    }
+                } else {
+                    check_cuda(status, "batched resident coset LDE");
+                    for (handle, matrix) in handles.into_iter().zip(slice.iter()) {
+                        out.push(CudaLde::from_raw(
+                            self.device_id,
+                            handle.expect("CUDA returned a null LDE handle"),
+                            extended_height,
+                            matrix.width(),
+                        ));
+                    }
                 }
             }
             start = end;
         }
-        out
+        Ok(out)
+    }
+
+    /// Computes resident bit-reversed coset LDEs for a batch of same-height
+    /// host matrices sharing `(added_bits, shift)` in minimal GPU batches.
+    ///
+    /// When `release_traces` is true, returned [`CudaLde`] handles hold no
+    /// retained 1× device trace allocation. `max_batch_temp_bytes` bounds
+    /// multi-matrix sub-batch temporary workspace + upload buffers; any single
+    /// matrix that exceeds the cap runs individually.
+    #[must_use]
+    pub(crate) fn coset_lde_batch_resident_many(
+        &self,
+        matrices: &[&RowMajorMatrix<Goldilocks>],
+        added_bits: usize,
+        shift: Goldilocks,
+        release_traces: bool,
+        max_batch_temp_bytes: usize,
+    ) -> Vec<CudaLde> {
+        match self.try_coset_lde_batch_resident_many(
+            matrices,
+            added_bits,
+            shift,
+            release_traces,
+            max_batch_temp_bytes,
+        ) {
+            Ok(out) => out,
+            Err(status) => {
+                check_cuda(status, "batched resident coset LDE");
+                unreachable!()
+            }
+        }
     }
 
     /// Applies an in-place coset LDE across same-height resident handles whose
@@ -956,6 +1050,50 @@ impl CudaDft {
         )
     }
 
+    /// Fallible variant of [`Self::shifted_coeffs_from_device_trace_colmajor`]
+    /// returning `Err(status)` (e.g. `cudaErrorMemoryAllocation == 2`) so
+    /// callers such as `hash_height_group_v7_device` can fall back cleanly to
+    /// bounded Lever-3C column-panel streaming instead of panicking on tight VRAM.
+    pub(crate) fn try_shifted_coeffs_from_device_trace_colmajor(
+        &self,
+        trace: &CudaLde,
+        columns: core::ops::Range<usize>,
+        added_bits: usize,
+        relative_shift: Goldilocks,
+    ) -> Result<CudaLde, i32> {
+        assert!(columns.start < columns.end && columns.end <= trace.width);
+        let coeff_height = trace.height;
+        let lde_height = coeff_height
+            .checked_shl(u32::try_from(added_bits).expect("LDE blowup exceeds u32"))
+            .expect("LDE height overflows usize");
+        Self::validate_dimensions(lde_height, columns.len());
+        let plan = self.forward_plan(lde_height, columns.len());
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: `trace` holds device shifted coefficients of its dimensions,
+        // alive for the synchronous call; success transfers the new allocation.
+        let status = unsafe {
+            multi_stark_cuda_shifted_coeffs_from_trace_colmajor(
+                self.device_id,
+                &mut handle,
+                trace.raw_handle(),
+                columns.start,
+                columns.len(),
+                added_bits,
+                raw_u64(relative_shift),
+                plan.raw(),
+            )
+        };
+        if status != 0 {
+            return Err(status);
+        }
+        Ok(CudaLde::from_raw(
+            self.device_id,
+            NonNull::new(handle).expect("CUDA returned a null col-major LDE handle"),
+            lde_height,
+            columns.len(),
+        ))
+    }
+
     /// Computes `1x` shifted polynomial coefficients (`c[r] = IDFT(trace)[r] * shift^r`)
     /// from a device-resident `1x` trace handle, returning a new trace-only `CudaLde`
     /// so coset blocks `0..B` can be generated via forward NTTs alone (eliminating
@@ -1054,9 +1192,10 @@ impl CudaDft {
                 .saturating_add(plan.constant_bytes())
                 .saturating_add(reserve);
             let (free_bytes, _) = device_memory_info(self.device_id);
-            if full_needed <= free_bytes {
-                let lde = self.coset_lde_batch_resident(matrix, added_bits, shift);
-                // SAFETY: `coset_lde_batch_resident` is synchronous.
+            if full_needed <= free_bytes
+                && let Ok(lde) = self.try_coset_lde_batch_resident(matrix, added_bits, shift)
+            {
+                // SAFETY: `try_coset_lde_batch_resident` is synchronous.
                 unsafe { lde.release_trace() };
                 let digests = unique_leaf_hash.and_then(|(domain, salt_seed)| {
                     hash_single_resident_lde_if_admitted(&lde, domain, salt_seed)
@@ -1066,6 +1205,7 @@ impl CudaDft {
                 return (spilled, digests);
             }
             // Single matrix exceeds free VRAM: compute on GPU in column panels!
+            let (free_bytes, _) = device_memory_info(self.device_id);
             let one_col_plan = self.lde_plan(height, 1, added_bits, shift);
             let col_bytes = lde_height
                 .saturating_add(height)
@@ -1104,16 +1244,23 @@ impl CudaDft {
                         );
                     }
                     let mut panels = Vec::with_capacity(width.div_ceil(panel_cols));
+                    let mut panel_ok = true;
                     for col_start in (0..width).step_by(panel_cols) {
                         let count = (width - col_start).min(panel_cols);
                         let sub = extract_column_panel(matrix, col_start, count);
-                        let lde = self.coset_lde_batch_resident(&sub, added_bits, shift);
-                        // SAFETY: `coset_lde_batch_resident` is synchronous.
+                        let Ok(lde) = self.try_coset_lde_batch_resident(&sub, added_bits, shift)
+                        else {
+                            panel_ok = false;
+                            break;
+                        };
+                        // SAFETY: `try_coset_lde_batch_resident` is synchronous.
                         unsafe { lde.release_trace() };
                         panels.push(lde.spill_panel_to_pack(pack));
                         drop(lde);
                     }
-                    return (SpilledMatrix::from_panels(lde_height, panels), None);
+                    if panel_ok {
+                        return (SpilledMatrix::from_panels(lde_height, panels), None);
+                    }
                 }
             }
         }
@@ -1302,9 +1449,10 @@ impl CudaDft {
                 .saturating_add(plan.constant_bytes())
                 .saturating_add(reserve);
             let (free_bytes, _) = device_memory_info(self.device_id);
-            if full_needed <= free_bytes {
-                let lde = self.coset_lde_batch_resident(matrix, added_bits, shift);
-                // SAFETY: `coset_lde_batch_resident` is synchronous.
+            if full_needed <= free_bytes
+                && let Ok(lde) = self.try_coset_lde_batch_resident(matrix, added_bits, shift)
+            {
+                // SAFETY: `try_coset_lde_batch_resident` is synchronous.
                 unsafe { lde.release_trace() };
                 let digests = unique_leaf_hash.and_then(|(domain, salt_seed)| {
                     hash_single_resident_lde_if_admitted(&lde, domain, salt_seed)
@@ -1313,6 +1461,7 @@ impl CudaDft {
                 drop(lde);
                 return (host, digests);
             }
+            let (free_bytes, _) = device_memory_info(self.device_id);
             let one_col_plan = self.lde_plan(height, 1, added_bits, shift);
             let col_bytes = lde_height
                 .saturating_add(height)
@@ -1354,16 +1503,23 @@ impl CudaDft {
                         ),
                         width,
                     );
+                    let mut panel_ok = true;
                     for col_start in (0..width).step_by(panel_cols) {
                         let count = (width - col_start).min(panel_cols);
                         let sub = extract_column_panel(matrix, col_start, count);
-                        let lde = self.coset_lde_batch_resident(&sub, added_bits, shift);
-                        // SAFETY: `coset_lde_batch_resident` is synchronous.
+                        let Ok(lde) = self.try_coset_lde_batch_resident(&sub, added_bits, shift)
+                        else {
+                            panel_ok = false;
+                            break;
+                        };
+                        // SAFETY: `try_coset_lde_batch_resident` is synchronous.
                         unsafe { lde.release_trace() };
                         scatter_lde_panel(&mut out, &lde, col_start);
                         drop(lde);
                     }
-                    return (out, None);
+                    if panel_ok {
+                        return (out, None);
+                    }
                 }
             }
         }
@@ -5070,7 +5226,7 @@ unsafe extern "C" fn quotient_device_block_loader_cb(
             None => core::ptr::null(),
             Some(QuotientBlockSource::Resident(lde)) => lde.raw_handle(),
             Some(QuotientBlockSource::Regenerated(source)) => {
-                let regenerated = source.block_panel(0, block_index, 0..source.width());
+                let regenerated = source.block_panel_colmajor(0, block_index, 0..source.width());
                 let handle = regenerated.raw_handle();
                 *block = Some(regenerated);
                 handle
@@ -7554,6 +7710,154 @@ pub(crate) fn vandermonde_device_sums(
     out.chunks_exact(width)
         .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
         .collect()
+}
+
+/// Batched [`barycentric_device_sums`] over multiple same-height device-resident
+/// 1× traces evaluated at identical `points`, computing `d_weights` once per
+/// row chunk and sharing it across all matrices on a single stream.
+pub(crate) fn barycentric_device_sums_batch(
+    device_id: i32,
+    traces: &[&CudaLde],
+    points: &[Goldilocks],
+) -> Vec<Vec<Vec<Goldilocks>>> {
+    if traces.is_empty() {
+        return Vec::new();
+    }
+    if points.is_empty() {
+        return vec![Vec::new(); traces.len()];
+    }
+    let height = traces[0].height();
+    debug_assert!(traces.iter().all(|t| t.height() == height));
+    let omega = Goldilocks::two_adic_generator(log2_strict_usize(height));
+    let raw_points: Vec<u64> = points.iter().map(|x| x.as_canonical_u64()).collect();
+    let handles: Vec<*const c_void> = traces.iter().map(|t| t.raw_handle()).collect();
+    let mut buffers: Vec<Vec<u64>> = traces
+        .iter()
+        .map(|t| vec![0u64; points.len() * t.width()])
+        .collect();
+    let mut out_ptrs: Vec<*mut u64> = buffers.iter_mut().map(Vec::as_mut_ptr).collect();
+    // SAFETY: all handles are live same-height `CudaLde` device traces and each
+    // `buffers[m]` holds `points.len() * traces[m].width()` `u64` words.
+    let status = unsafe {
+        multi_stark_cuda_barycentric_device_sums_batch(
+            device_id,
+            handles.as_ptr(),
+            handles.len(),
+            raw_points.as_ptr(),
+            raw_points.len(),
+            omega.as_canonical_u64(),
+            out_ptrs.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "batched barycentric LDE rows from device traces");
+    buffers
+        .into_iter()
+        .zip(traces)
+        .map(|(buf, trace)| {
+            buf.chunks_exact(trace.width())
+                .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
+                .collect()
+        })
+        .collect()
+}
+
+/// Batched [`vandermonde_device_sums`] over multiple same-height device-resident
+/// 1× shifted-coefficient matrices evaluated at identical `u_points`, computing
+/// `d_weights` once per row chunk and sharing it across all matrices on one stream.
+pub(crate) fn vandermonde_device_sums_batch(
+    device_id: i32,
+    traces: &[&CudaLde],
+    u_points: &[Goldilocks],
+) -> Vec<Vec<Vec<Goldilocks>>> {
+    if traces.is_empty() {
+        return Vec::new();
+    }
+    if u_points.is_empty() {
+        return vec![Vec::new(); traces.len()];
+    }
+    let height = traces[0].height();
+    debug_assert!(traces.iter().all(|t| t.height() == height));
+    let raw_points: Vec<u64> = u_points.iter().map(|x| x.as_canonical_u64()).collect();
+    let handles: Vec<*const c_void> = traces.iter().map(|t| t.raw_handle()).collect();
+    let mut buffers: Vec<Vec<u64>> = traces
+        .iter()
+        .map(|t| vec![0u64; u_points.len() * t.width()])
+        .collect();
+    let mut out_ptrs: Vec<*mut u64> = buffers.iter_mut().map(Vec::as_mut_ptr).collect();
+    // SAFETY: all handles are live same-height `CudaLde` device traces and each
+    // `buffers[m]` holds `u_points.len() * traces[m].width()` `u64` words.
+    let status = unsafe {
+        multi_stark_cuda_vandermonde_device_sums_batch(
+            device_id,
+            handles.as_ptr(),
+            handles.len(),
+            raw_points.as_ptr(),
+            raw_points.len(),
+            out_ptrs.as_mut_ptr(),
+        )
+    };
+    check_cuda(status, "batched vandermonde LDE rows from device traces");
+    buffers
+        .into_iter()
+        .zip(traces)
+        .map(|(buf, trace)| {
+            buf.chunks_exact(trace.width())
+                .map(|row| row.iter().map(|&word| Goldilocks::new(word)).collect())
+                .collect()
+        })
+        .collect()
+}
+
+/// Coset-factored batched Vandermonde partial sums over same-height col-major
+/// device-resident 1× shifted-coefficient matrices for aligned bit-reversed
+/// subtrees of size `coset_size` in `{2, 4, 8}`.
+///
+/// Returns `None` if any device trace is not col-major or its height is below
+/// `coset_size`. Otherwise returns per-matrix flat `u64` buffers laid out as
+/// `[(q * width + col) * coset_size + s]` for `q in 0..u0_pow_m.len()`,
+/// `col in 0..width`, `s in 0..coset_size`.
+pub(crate) fn vandermonde_coset_device_sums_batch(
+    device_id: i32,
+    traces: &[&CudaLde],
+    u0_pow_m: &[Goldilocks],
+    coset_size: usize,
+) -> Option<Vec<Vec<u64>>> {
+    if traces.is_empty() {
+        return Some(Vec::new());
+    }
+    if u0_pow_m.is_empty() {
+        return Some(vec![Vec::new(); traces.len()]);
+    }
+    debug_assert!(matches!(coset_size, 2 | 4 | 8));
+    let height = traces[0].height();
+    debug_assert!(traces.iter().all(|t| t.height() == height));
+    let raw_points: Vec<u64> = u0_pow_m.iter().map(|x| x.as_canonical_u64()).collect();
+    let handles: Vec<*const c_void> = traces.iter().map(|t| t.raw_handle()).collect();
+    let mut buffers: Vec<Vec<u64>> = traces
+        .iter()
+        .map(|t| vec![0u64; u0_pow_m.len() * t.width() * coset_size])
+        .collect();
+    let mut out_ptrs: Vec<*mut u64> = buffers.iter_mut().map(Vec::as_mut_ptr).collect();
+    let mut supported: i32 = 0;
+    // SAFETY: all handles are live same-height `CudaLde` device traces and each
+    // `buffers[m]` holds `u0_pow_m.len() * traces[m].width() * coset_size` words.
+    let status = unsafe {
+        multi_stark_cuda_vandermonde_coset_device_sums_batch(
+            device_id,
+            handles.as_ptr(),
+            handles.len(),
+            raw_points.as_ptr(),
+            raw_points.len(),
+            coset_size,
+            out_ptrs.as_mut_ptr(),
+            &mut supported,
+        )
+    };
+    check_cuda(
+        status,
+        "batched coset-factored vandermonde LDE rows from device traces",
+    );
+    (supported != 0).then_some(buffers)
 }
 
 /// One term of [`fri_combine_traces`]: a matrix's contribution
@@ -10554,6 +10858,36 @@ unsafe extern "C" {
         out: *mut u64,
     ) -> i32;
 
+    fn multi_stark_cuda_barycentric_device_sums_batch(
+        device_id: i32,
+        trace_handles: *const *const c_void,
+        matrix_count: usize,
+        points: *const u64,
+        query_count: usize,
+        omega: u64,
+        outs: *const *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_vandermonde_device_sums_batch(
+        device_id: i32,
+        trace_handles: *const *const c_void,
+        matrix_count: usize,
+        u_points: *const u64,
+        query_count: usize,
+        outs: *const *mut u64,
+    ) -> i32;
+
+    fn multi_stark_cuda_vandermonde_coset_device_sums_batch(
+        device_id: i32,
+        trace_handles: *const *const c_void,
+        matrix_count: usize,
+        u0_pow_m: *const u64,
+        subtree_count: usize,
+        coset_size: usize,
+        outs: *const *mut u64,
+        supported_out: *mut i32,
+    ) -> i32;
+
     fn multi_stark_cuda_trace_to_shifted_coeffs(
         device_id: i32,
         handle: *mut *mut c_void,
@@ -10704,6 +11038,17 @@ unsafe extern "C" {
     ) -> i32;
 
     fn multi_stark_cuda_shifted_coeffs_from_trace(
+        device_id: i32,
+        handle: *mut *mut c_void,
+        trace: *const c_void,
+        column_start: usize,
+        columns: usize,
+        added_bits: usize,
+        relative_shift: u64,
+        lde_plan: *const RawPlan,
+    ) -> i32;
+
+    fn multi_stark_cuda_shifted_coeffs_from_trace_colmajor(
         device_id: i32,
         handle: *mut *mut c_void,
         trace: *const c_void,

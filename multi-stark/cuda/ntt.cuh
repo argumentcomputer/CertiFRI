@@ -52,6 +52,12 @@ extern "C" int multi_stark_sppark_coset_lde_group(int device,
 extern "C" int multi_stark_sppark_idft_shift(int device, const uint64_t* trace,
                                              uint64_t* out, const MultiStarkNttPlan* plan,
                                              const uint64_t* device_shift_powers) noexcept;
+// Column-major variant of `multi_stark_sppark_idft_shift` (`out != trace`):
+// writes shifted polynomial coefficients directly into column-major `out`
+// (`out[c * height + r]`, zero `scatter_panel` and 2x less NTT scratch).
+extern "C" int multi_stark_sppark_idft_shift_colmajor(int device, const uint64_t* trace,
+                                                      uint64_t* out, const MultiStarkNttPlan* plan,
+                                                      const uint64_t* device_shift_powers) noexcept;
 // Computes a bit-reversed forward NTT coset block of columns
 // `[column_start, column_start + columns)` from row-major shifted coefficients
 // (`coeff_height x source_width`) directly into row-major `values`
@@ -62,5 +68,22 @@ extern "C" int multi_stark_sppark_shifted_forward(
     int device, const uint64_t* source, size_t coeff_height, size_t source_width,
     size_t column_start, uint64_t* values, const MultiStarkNttPlan* lde_plan,
     const uint64_t* row_powers) noexcept;
+// Generalized variant of `multi_stark_sppark_shifted_forward` supporting either
+// row-major (`source_col_stride == 0`) or column-major (`source_col_stride >= coeff_height`)
+// shifted-coefficient input, outputting row-major `values`.
+extern "C" int multi_stark_sppark_shifted_forward_ex(
+    int device, const uint64_t* source, size_t coeff_height, size_t source_width,
+    size_t source_col_stride, size_t column_start, uint64_t* values,
+    const MultiStarkNttPlan* lde_plan, const uint64_t* row_powers) noexcept;
+// Column-major output variant of `multi_stark_sppark_shifted_forward_ex`:
+// writes the bit-reversed forward NTT directly into pre-allocated column-major
+// `values` (`columns * padded_column_stride(lde_height)` elements, stride
+// `padded_column_stride(lde_height)`), eliminating `panel` scratch allocation
+// AND `scatter_tiles` completely!
+extern "C" int multi_stark_sppark_shifted_forward_colmajor(
+    int device, const uint64_t* source, size_t coeff_height, size_t source_width,
+    size_t source_col_stride, size_t column_start, uint64_t* values,
+    const MultiStarkNttPlan* lde_plan, const uint64_t* row_powers) noexcept;
+extern "C" size_t multi_stark_sppark_padded_column_stride(size_t rows) noexcept;
 extern "C" int multi_stark_sppark_parallel_memcpy(int device, void* destination,
                                                  const void* source, size_t bytes) noexcept;

@@ -1057,6 +1057,35 @@ def hop4Cdhz25TransWhirLadder : WhirLadderCert :=
     logFinalPolyLen := 7, oodSamples := 2, qpow := 28,
     rounds := [hop4Cdhz25TransRound0, hop4Cdhz25TransRound1, hop4Cdhz25TransRound2, hop4Cdhz25TransRound3, hop4Cdhz25TransRound4] }
 
+/-! ### Option D2 `Hop 3` (`S = 1, b0 = 8`) & `Hop 4` `m = 24` Transparent Ladders
+(`R = 5`, `m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, qpow = 32, d0 = 32`, `< 512,000 B`) -/
+
+def hop4V7JM24TransRound0 : WhirRoundCert := ⟨⟨24,  8, 109800, 68719474687⟩, 65, 32⟩
+def hop4V7JM24TransRound1 : WhirRoundCert := ⟨⟨21, 10,  37547, 34359730175⟩, 49, 32⟩
+def hop4V7JM24TransRound2 : WhirRoundCert := ⟨⟨18, 12,  24531, 17179836415⟩, 41, 32⟩
+def hop4V7JM24TransRound3 : WhirRoundCert := ⟨⟨15, 14,  13856,  8589803518⟩, 35, 32⟩
+def hop4V7JM24TransRound4 : WhirRoundCert := ⟨⟨12, 16,  14196,  4294442975⟩, 32, 32⟩
+
+def hop4V7JM24TransWhirLadder : WhirLadderCert :=
+  { initLogMsg := 24, initLogBlowup := 8, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 9, oodSamples := 2, qpow := 32,
+    rounds := [hop4V7JM24TransRound0, hop4V7JM24TransRound1, hop4V7JM24TransRound2,
+               hop4V7JM24TransRound3, hop4V7JM24TransRound4] }
+
+abbrev hop3V7J1ShB8WhirLadder : WhirLadderCert := hop4V7JM24TransWhirLadder
+
+def hop4Cdhz25M24TransRound0 : WhirRoundCert := ⟨⟨24,  8, 123707, 68719474687⟩, 66, 32⟩
+def hop4Cdhz25M24TransRound1 : WhirRoundCert := ⟨⟨21, 10,  48742, 34359730175⟩, 50, 32⟩
+def hop4Cdhz25M24TransRound2 : WhirRoundCert := ⟨⟨18, 12,  33156, 17179836415⟩, 42, 32⟩
+def hop4Cdhz25M24TransRound3 : WhirRoundCert := ⟨⟨15, 14,  20063,  8589803518⟩, 36, 32⟩
+def hop4Cdhz25M24TransRound4 : WhirRoundCert := ⟨⟨12, 16,  19114,  4294442975⟩, 33, 32⟩
+
+def hop4Cdhz25M24TransWhirLadder : WhirLadderCert :=
+  { initLogMsg := 24, initLogBlowup := 8, foldK := 3, domainShrink := 1,
+    logFinalPolyLen := 9, oodSamples := 2, qpow := 32,
+    rounds := [hop4Cdhz25M24TransRound0, hop4Cdhz25M24TransRound1, hop4Cdhz25M24TransRound2,
+               hop4Cdhz25M24TransRound3, hop4Cdhz25M24TransRound4] }
+
 /-! ### Option D2 `Hop 3` Transparent Ladders (`R ∈ {5, 6}`, `C = 20, k = 3, s = 1, qpow = 28`) -/
 
 def hop3V7J1ShRound0 : WhirRoundCert := ⟨⟨24,  5, 103241, 194368026205⟩, 100, 28⟩
@@ -1153,6 +1182,25 @@ theorem hop4Cdhz25TransWhirLadder_fullQrom259_ok : hop4Cdhz25TransWhirLadder.Ful
   · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
   · intro r hr
     simp only [hop4Cdhz25TransWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop4V7JM24TransWhirLadder_fullQrom259_ok : hop4V7JM24TransWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop4V7JM24TransWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem hop3V7J1ShB8WhirLadder_fullQrom259_ok : hop3V7J1ShB8WhirLadder.FullQrom259OK :=
+  hop4V7JM24TransWhirLadder_fullQrom259_ok
+
+theorem hop4Cdhz25M24TransWhirLadder_fullQrom259_ok : hop4Cdhz25M24TransWhirLadder.FullQrom259OK := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro rc0 rest h; injection h with h1 _; subst h1; decide +kernel
+  · intro r hr
+    simp only [hop4Cdhz25M24TransWhirLadder, List.mem_cons, List.not_mem_nil, or_false] at hr
     rcases hr with rfl | rfl | rfl | rfl | rfl <;>
       exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 

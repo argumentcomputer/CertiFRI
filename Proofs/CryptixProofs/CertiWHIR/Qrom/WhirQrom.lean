@@ -3205,9 +3205,47 @@ theorem qrom_soundness_whir_cdhz25_zk_128 {W_aux : Type*} [Fintype W_aux]
       whirForgeZk_implies_bad_of_allQueries (cdhz25ZkCtx_ok evalPointArr targetsArr) rfl
         (fun s' => proofOf (verSavedAdv s')) s D hAll hf)).trans mul_63_64_le_sq
 
-/-! ## 8. Generalized `R`-Round Causal Reduction & All 9 Option D2 Presets (`R ∈ {5, 6}`) -/
+/-! ## 8. Generalized `R`-Round Causal Reduction & All 9 Option D2 Presets (`2 ≤ R ≤ 6`, locked `R ∈ {5, 6}`) -/
 
-/-- Direct generalized transparent forgery event (`R ∈ {4, 5, 6}`) over `whirOracleOfDbFor ctx.numRounds`. -/
+/-- Option D2 generalized QROM contexts (`Hop 4` `R = 5` & `Hop 3` `R ∈ {5, 6}`). -/
+def hop4V7JZkCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4V7JParams .zk, hop4V7JZkWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4Cdhz25ZkCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4Cdhz25Params .zk, hop4Cdhz25ZkWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4V7JTransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4V7JParams .transparent, hop4V7JTransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4Cdhz25TransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4Cdhz25Params .transparent, hop4Cdhz25TransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J1ShB8Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J1ShB8Params, hop3V7J1ShB8WhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4V7JM24TransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4V7JM24TransParams, hop4V7JM24TransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4Cdhz25M24TransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4Cdhz25M24TransParams, hop4Cdhz25M24TransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J1ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J1ShParams, hop3V7J1ShWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J5ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J5ShParams, hop3V7J5ShWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J5ShB4Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J5ShB4Params, hop3V7J5ShB4WhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J8ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J8ShParams, hop3V7J8ShWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J8ShB4Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J8ShB4Params, hop3V7J8ShB4WhirLadder.rounds, evalPointArr, targetsArr⟩
+
+/-- Direct generalized transparent forgery event (`2 ≤ R ≤ 6`, covering locked `R ∈ {4, 5, 6}`
+presets) over `whirOracleOfDbFor ctx.numRounds`. -/
 def WhirForgeTransparentGen {A : Type*} (ctx : WhirQromGenCtx)
     (proofOf : A → ByteArray) (s : COState A WhirQromX WhirQromY) : Prop :=
   ∃ root0 : Digest64,
@@ -3216,7 +3254,8 @@ def WhirForgeTransparentGen {A : Type*} (ctx : WhirQromGenCtx)
       ctx.evalPointArr ctx.targetsArr (proofOf s.1) = true ∧
     ¬ ExistsValidWhirOpeningTransparent s.2 ctx.p (ctx.rcAt 0) ctx.evalPointArr ctx.targetsArr root0
 
-/-- Direct generalized ZK forgery event (`R ∈ {4, 5, 6}`) over `whirOracleOfDbFor ctx.numRounds`. -/
+/-- Direct generalized ZK forgery event (`2 ≤ R ≤ 6`, covering locked `R ∈ {4, 5, 6}`
+presets) over `whirOracleOfDbFor ctx.numRounds`. -/
 def WhirForgeZkGen {A : Type*} (ctx : WhirQromGenCtx)
     (proofOf : A → ByteArray) (s : COState A WhirQromX WhirQromY) : Prop :=
   ∃ root0 : Digest64,
@@ -5529,7 +5568,7 @@ theorem whirForgeZkGen_implies_bad_of_allQueries {A : Type*}
   rw [← hc]
   exact mleEval_polyTable_cast_zk hm0Eq (v c) ctx.evalPointArr
 
-/-! ### Generalized 128-bit PQ QROM-Q1 Soundness (`R ∈ {4, 5, 6}`) -/
+/-! ### Generalized 128-bit PQ QROM-Q1 Soundness (`2 ≤ R ≤ 6`, covering locked `R ∈ {4, 5, 6}`) -/
 
 private theorem mul_62_64_le_sq {Q Nv : ℕ} :
     (62 / 64 : ℝ) * (((Q + Nv : ℕ) : ℝ) / (2 : ℝ) ^ 128) ^ 2 ≤
@@ -5551,7 +5590,8 @@ private theorem mul_62_64_lt_one {k N : ℕ} (hN : N ≤ 2 ^ k) :
   linarith
 
 set_option maxRecDepth 2000 in
-/-- Generic 128-bit PQ QROM-Q1 soundness theorem for ANY `R ∈ {4, 5, 6}` transparent context. -/
+/-- Generic 128-bit PQ QROM-Q1 soundness theorem for ANY `2 ≤ R ≤ 6` transparent context
+(covering all locked `R ∈ {4, 5, 6}` presets). -/
 theorem qrom_soundness_whir_gen_transparent_128 {W_aux : Type*} [Fintype W_aux]
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .transparent)
     {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
@@ -5576,7 +5616,31 @@ theorem qrom_soundness_whir_gen_transparent_128 {W_aux : Type*} [Fintype W_aux]
   exact ⟨h1.trans mul_62_64_le_sq, lt_of_le_of_lt h1 (mul_62_64_lt_one (k := 128) hN)⟩
 
 set_option maxRecDepth 2000 in
-/-- Generic 128-bit PQ QROM-Q1 soundness theorem for ANY `R ∈ {4, 5, 6}` ZK context. -/
+/-- Generic 128-bit PQ QROM-Q1 decay corollary for ANY `2 ≤ R ≤ 6` transparent context:
+whenever `Q + Nv ≤ 2 ^ (128 - s)` (for example `s = 50`, `Q + Nv ≤ 2 ^ 78`), the forgery
+probability decays quadratically to `≤ 1 / 2 ^ (2 * s)` (`≤ 2 ^ (-100)` at `s = 50`). -/
+theorem qrom_soundness_whir_gen_transparent_128_decay {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .transparent)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 128) (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ (128 - s))
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeTransparentGen ctx
+      (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))] :
+    measProb
+      (WhirForgeTransparentGen ctx
+        (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+        1 / (2 : ℝ) ^ (2 * s) := by
+  have hN128 : Q + Nv ≤ 2 ^ 128 := hN.trans (Nat.pow_le_pow_right (by decide) (by omega))
+  have h1 := (qrom_soundness_whir_gen_transparent_128 hctx hmode hAdvU hψ0 hNv hN128 proofOf).1
+  rw [← Nat.cast_add] at h1
+  exact h1.trans (whir_qrom_128_decay hs hN)
+
+set_option maxRecDepth 2000 in
+/-- Generic 128-bit PQ QROM-Q1 soundness theorem for ANY `2 ≤ R ≤ 6` ZK context
+(covering all locked `R ∈ {4, 5, 6}` presets). -/
 theorem qrom_soundness_whir_gen_zk_128 {W_aux : Type*} [Fintype W_aux]
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .zk)
     {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
@@ -5599,6 +5663,29 @@ theorem qrom_soundness_whir_gen_zk_128 {W_aux : Type*} [Fintype W_aux]
     (fun s D hAll hf => whirForgeZkGen_implies_bad_of_allQueries hctx hmode
       (fun s' => proofOf (verSavedAdv s')) s D hAll hf)
   exact ⟨h1.trans mul_62_64_le_sq, lt_of_le_of_lt h1 (mul_62_64_lt_one (k := 128) hN)⟩
+
+set_option maxRecDepth 2000 in
+/-- Generic 128-bit PQ QROM-Q1 decay corollary for ANY `2 ≤ R ≤ 6` ZK context:
+whenever `Q + Nv ≤ 2 ^ (128 - s)` (for example `s = 50`, `Q + Nv ≤ 2 ^ 78`), the forgery
+probability decays quadratically to `≤ 1 / 2 ^ (2 * s)` (`≤ 2 ^ (-100)` at `s = 50`). -/
+theorem qrom_soundness_whir_gen_zk_128_decay {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .zk)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 128) (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ (128 - s))
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeZkGen ctx
+      (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))] :
+    measProb
+      (WhirForgeZkGen ctx
+        (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+        1 / (2 : ℝ) ^ (2 * s) := by
+  have hN128 : Q + Nv ≤ 2 ^ 128 := hN.trans (Nat.pow_le_pow_right (by decide) (by omega))
+  have h1 := (qrom_soundness_whir_gen_zk_128 hctx hmode hAdvU hψ0 hNv hN128 proofOf).1
+  rw [← Nat.cast_add] at h1
+  exact h1.trans (whir_qrom_128_decay hs hN)
 
 /-! ## 9. Strict Axiom Fences (`⊆ [propext, Classical.choice, Quot.sound]`) -/
 
@@ -5649,5 +5736,19 @@ info: 'Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128' depends on axioms:
 -/
 #guard_msgs in
 #print axioms Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128
+
+/--
+info: 'Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_transparent_128_decay' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_transparent_128_decay
+
+/--
+info: 'Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128_decay' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128_decay
 
 end Cryptix.CertiWHIR.Qrom

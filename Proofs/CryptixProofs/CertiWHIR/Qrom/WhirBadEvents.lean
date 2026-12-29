@@ -850,8 +850,16 @@ def evalPt (ctx : WhirQromGenCtx) : Fin ctx.m0 → Fp5Model :=
 def targets (ctx : WhirQromGenCtx) : Fin 20 → Fp5Model :=
   arrayToFinExt5 20 ctx.targetsArr
 
-/-- Parameter and certificate consistency requirements for any `R ∈ {2..6}` WHIR ladder
-certified at `(7 / 8) / 2 ^ 259` per-round RBR error. -/
+/-- Parameter and certificate consistency requirements for any `2 ≤ R ≤ 6` WHIR ladder
+certified at `(7 / 8) / 2 ^ 259` per-round RBR error.
+
+Note on hard ceilings enforced here:
+* `flnPos : 2 ≤ ctx.fln` ensures the final residual payload (`2 ^ fln * 40 ≥ 160 B`) is strictly
+  disjoint in byte length from both `40 B` `maskTarget` and `80 B` sumcheck `(c_0, c_2)` payloads
+  under `.whirSumcheck`, eliminating the `fln = 1` (`80 B`) length overlap in the generic API.
+* `qBound : (ctx.rcAt k).numQueries + 60 ≤ 192` enforces the `q_k ≤ 132` per-round XOF ceiling
+  (`24` XOF digest blocks × `8` words = `192` words, reserving `60` words for rejection-sampling
+  `shiftRand` with failure probability `≤ 5 / 2 ^ 384`; `hop3V7J8ShB4` uses `q_0 = 128 ≤ 132`). -/
 structure OK (ctx : WhirQromGenCtx) : Prop where
   numCols20 : ctx.p.numCols = 20
   foldK3 : ctx.p.foldingFactor = 3
@@ -860,11 +868,13 @@ structure OK (ctx : WhirQromGenCtx) : Prop where
   numRoundsLe6 : ctx.numRounds ≤ 6
   rcsLen : ctx.rcs.length = ctx.numRounds
   shapeOk : ctx.p.shapeValid = true
-  flnPos : 1 ≤ ctx.fln
+  /-- Requires `fln ≥ 2` so residual payload (`2 ^ fln * 40 ≥ 160 B`) never overlaps `80 B` `.whirSumcheck` rounds. -/
+  flnPos : 2 ≤ ctx.fln
   flnLe9 : ctx.fln ≤ 9
   m0EqAct : ctx.m0 = ctx.pAct.logNumRows
   qEq : ∀ k < ctx.numRounds, ctx.pAct.queries[k]? = some (ctx.rcAt k).numQueries
   qPos : ∀ k < ctx.numRounds, 0 < (ctx.rcAt k).numQueries
+  /-- Per-round XOF budget (`q_k ≤ 132` ceiling: `q_k + 60 ≤ 24 * 8 = 192` words). -/
   qBound : ∀ k < ctx.numRounds, (ctx.rcAt k).numQueries + 60 ≤ 192
   qpowPos : ∀ k < ctx.numRounds, 0 < (ctx.rcAt k).qpow
   qpowLt : ∀ k < ctx.numRounds, (ctx.rcAt k).qpow < 64

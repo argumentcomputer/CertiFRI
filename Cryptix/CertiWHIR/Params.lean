@@ -120,7 +120,7 @@ def activeParams (p : WhirParams) : WhirParams :=
 
 /-- Structural validity check for a WHIR ladder (including MSB-blinded active domain
 bounds, `0 < roundLeaves < 63`, `q > 0`, `qpow < 64`, and ZK blinding budget
-`q_0 * 2^k ≤ 2^m`). -/
+`q_0 * 2^k + 5 * (oodSamples + 2) ≤ 2^m`, matching `whir.rs::validate_zk`). -/
 def shapeValid (p : WhirParams) : Bool :=
   let pAct := p.activeParams
   p.capHeight == 0 &&
@@ -138,7 +138,7 @@ def shapeValid (p : WhirParams) : Bool :=
    | .transparent => p.zkSaltBytes == 0
    | .zk =>
      p.zkSaltBytes == 64 &&
-     p.queries.headD 0 * (2 ^ p.foldingFactor) <= 2 ^ p.logNumRows)
+     p.queries.headD 0 * (2 ^ p.foldingFactor) + 5 * (p.oodSamples + 2) <= 2 ^ p.logNumRows)
 
 /-- Serialize `p` into a canonical little-endian domain-separation byte sequence
 bound into `whirTranscriptInit`. -/
@@ -265,7 +265,8 @@ def excHi (c : WhirRoundCert) : Nat :=
 /-- Pure-`Nat` Johnson & query-soundness check:
 1. Code validity (`κ ≥ 1, R ≥ 1, e > 0, s > 0`).
 2. Certified dyadic bracket `s / 2^40 ≤ √(D / n) ≤ (s + 1) / 2^40`.
-3. Outward-rounded threshold, multiplicity `mHi`, degree `muHi`, height `hHi`,
+3. Strict Johnson threshold validity (`n * D < thrLo^2 ∧ thrLo ≤ n ∧ thrHi ≤ n`),
+   outward-rounded threshold, multiplicity `mHi`, degree `muHi`, height `hHi`,
    and exception count `excHi` inequalities.
 4. Exact query soundness bound:
    `prefactorDen * (thrHi - 1)^t * 2^(targetBits - qpow) ≤ prefactorNum * n^t`.
@@ -295,6 +296,9 @@ def checkOK (c : WhirRoundCert) : Bool :=
     ((c.sqrtNum + 1) * certSlackDen + c.slackNum * certSqrtDen) * nv ≤ th * den ∧
     (tl - 1) * den < (c.sqrtNum * certSlackDen + c.slackNum * certSqrtDen) * nv ∧
     1 ≤ tl ∧
+    nv * dv < tl ^ 2 ∧
+    tl ≤ nv ∧
+    th ≤ nv ∧
     (c.sqrtNum + 1) * certSlackDen ≤ mh * (2 * c.slackNum * certSqrtDen) ∧
     3 ≤ mh ∧
     (2 * mh + 1) * certSqrtDen ≤ 2 * (muh + 1) * c.sqrtNum ∧
@@ -407,9 +411,9 @@ QROM composition to yield unconditional 128-bit PQ QROM soundness `≤ ((Q + Nv)
 
 /-- `Hop 4` `v7-J` (`m = 22, C = 20, b0 = 8, k = 3, s = 1, fln = 7, R = 5`):
 * `.zk` (`F9 05`, `qpow = 32`, MSB-blinded `m_ext = 23, d0 = 31`): queries `[63, 48, 40, 35, 31]`
-  (full Hop-4 envelope `~476.4 KiB < 512,000 B`).
+  (full Hop-4 envelope `~488.4 KiB < 512,000 B`).
 * `.transparent` (`F9 04`, `qpow = 28`, `d0 = 30`): queries `[64, 49, 41, 35, 31]`
-  (full Hop-4 envelope `~444.5 KiB < 512,000 B`). -/
+  (full Hop-4 envelope `~437–445 KiB < 512,000 B`). -/
 def hop4V7JParams (mode : WhirMode := .zk) : WhirParams :=
   match mode with
   | .zk =>
@@ -424,8 +428,10 @@ def hop4V7JParams (mode : WhirMode := .zk) : WhirParams :=
       mode := .transparent, capHeight := 0 }
 
 /-- `Hop 4` `CDHZ25` (`m = 22, C = 20, b0 = 8, k = 3, s = 1, fln = 7, R = 5`):
-* `.zk` (`F9 05`, `qpow = 34`, MSB-blinded `m_ext = 23, d0 = 31`): queries `[64, 49, 41, 35, 31]`
-  (full Hop-4 envelope `~495.1 KiB < 512,000 B` with real 4-ary GKR `air_section = 44.50 KiB`).
+* `.zk` (`F9 05`, locked `qpow = 34`, MSB-blinded `m_ext = 23, d0 = 31`): queries `[64, 49, 41, 35, 31]`
+  (full Hop-4 envelope `~495.1 KiB < 512,000 B` with real 4-ary GKR `air_section = 44.50 KiB`;
+  note Rust `hop4_cdhz25_zk(qpow)` adjusts query counts if invoked with `qpow < 34`, while Lean
+  locks the certified `qpow = 34` profile).
 * `.transparent` (`F9 04`, `qpow = 28`, `d0 = 30`): queries `[66, 51, 42, 36, 32]`. -/
 def hop4Cdhz25Params (mode : WhirMode := .zk) : WhirParams :=
   match mode with
@@ -439,6 +445,31 @@ def hop4Cdhz25Params (mode : WhirMode := .zk) : WhirParams :=
       domainShrink := 1, logFinalPolyLen := 7, oodSamples := 2, queryPowBits := 28,
       zkSaltBytes := 0, queries := [66, 51, 42, 36, 32],
       mode := .transparent, capHeight := 0 }
+
+/-- `Hop 3` `v7-J` Transparent `S = 1` high-blowup `b0 = 8` tier (`F9 04`, `qpow = 32`,
+`m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, ood = 2, R = 5`, `d0 = 32`,
+queries `[65, 49, 41, 35, 32]`, full envelope `~482.92 KiB < 512,000 B`,
+`~6,057` Merkle `BLAKE2b` compressions fitting 1-hop `Hop 4` `m = 22` `WhirVerAir`). -/
+def hop3V7J1ShB8Params : WhirParams :=
+  { logNumRows := 24, numCols := 20, logBlowup0 := 8, foldingFactor := 3,
+    domainShrink := 1, logFinalPolyLen := 9, oodSamples := 2, queryPowBits := 32,
+    zkSaltBytes := 0, queries := [65, 49, 41, 35, 32],
+    mode := .transparent, capHeight := 0 }
+
+/-- `Hop 4` `v7-J` `m = 24` Transparent direct / `Hop 4a` bridge tier (`F9 04`, `qpow = 32`,
+`m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, ood = 2, R = 5`, `d0 = 32`, `4,177,920` macro-rows,
+queries `[65, 49, 41, 35, 32]`, full envelope `~482.92 KiB < 512,000 B`).
+Serves both direct `S ≤ 8` transparent `Hop 4` and the `Hop 4a` bridge feeding `Hop 4b` (`m = 22` ZK). -/
+def hop4V7JM24TransParams : WhirParams := hop3V7J1ShB8Params
+
+/-- `Hop 4` `CDHZ25` `m = 24` Transparent direct / `Hop 4a` bridge tier (`F9 04`, `qpow = 32`,
+`m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, ood = 2, R = 5`, `d0 = 32`, `4,177,920` macro-rows,
+queries `[66, 50, 42, 36, 33]`, full envelope `~491.48 KiB < 512,000 B`). -/
+def hop4Cdhz25M24TransParams : WhirParams :=
+  { logNumRows := 24, numCols := 20, logBlowup0 := 8, foldingFactor := 3,
+    domainShrink := 1, logFinalPolyLen := 9, oodSamples := 2, queryPowBits := 32,
+    zkSaltBytes := 0, queries := [66, 50, 42, 36, 33],
+    mode := .transparent, capHeight := 0 }
 
 /-- `Hop 3` `v7-J` Transparent `S = 1` fast tier (`hop3Tier = 1`, `F9 04`,
 `m = 24, C = 20, b0 = 5, k = 3, s = 1, fln = 9, qpow = 28, R = 5`, `d0 = 29`, `80 GiB` LDE). -/
@@ -456,8 +487,9 @@ def hop3V7J5ShParams : WhirParams :=
     zkSaltBytes := 0, queries := [101, 69, 54, 44, 38, 33],
     mode := .transparent, capHeight := 0 }
 
-/-- `Hop 3` `v7-J` Transparent `S ≤ 5` low-blowup variant (`F9 04`,
-`m = 26, C = 20, b0 = 4, k = 3, s = 1, fln = 8, qpow = 28, R = 6`, `d0 = 30`, `160 GiB` LDE). -/
+/-- `Hop 3` `v7-J` Transparent `S ≤ 5` low-blowup Lean-certified `b0 = 4` backup preset (`F9 04`,
+`m = 26, C = 20, b0 = 4, k = 3, s = 1, fln = 8, qpow = 28, R = 6`, `d0 = 30`, `160 GiB` LDE;
+synced with Rust `WhirParams::hop3_v7_j_5sh_b4`). -/
 def hop3V7J5ShB4Params : WhirParams :=
   { logNumRows := 26, numCols := 20, logBlowup0 := 4, foldingFactor := 3,
     domainShrink := 1, logFinalPolyLen := 8, oodSamples := 2, queryPowBits := 28,
@@ -466,7 +498,7 @@ def hop3V7J5ShB4Params : WhirParams :=
 
 /-- `Hop 3` `v7-J` Transparent `S ≤ 8` general tier (`hop3Tier = 0`, `F9 04`,
 `m = 27, C = 20, b0 = 5, k = 3, s = 1, fln = 9, qpow = 28, R = 6`, `d0 = 32`, `~9,421` BLAKE2b comps
-fitting inside `Hop 4` `m = 22`'s `9,980`-compression capacity). -/
+verified inside `Hop 4a` `m = 24`'s `4,177,920`-macro-row capacity). -/
 def hop3V7J8ShParams : WhirParams :=
   { logNumRows := 27, numCols := 20, logBlowup0 := 5, foldingFactor := 3,
     domainShrink := 1, logFinalPolyLen := 9, oodSamples := 2, queryPowBits := 28,
@@ -518,6 +550,33 @@ def hop4Cdhz25Cert (mode : WhirMode := .zk) : WhirParamCert where
         ⟨13, 14,  16100,  8589410287, 36, 28, 259, 7, 8⟩,
         ⟨10, 16,  11650,  4292869631, 32, 28, 259, 7, 8⟩
       ]
+
+/-- Kernel-certified `Hop 3` `S = 1` (`b0 = 8`) / `Hop 4` `v7-J` `m = 24` Transparent ladder
+at `(7 / 8) / 2^259` (`qpow = 32`, `d0 = 32`, `[65, 49, 41, 35, 32]`). -/
+def hop3V7J1ShB8Cert : WhirParamCert where
+  params := hop3V7J1ShB8Params
+  rounds := [
+    ⟨24,  8, 109800, 68719474687, 65, 32, 259, 7, 8⟩,
+    ⟨21, 10,  37547, 34359730175, 49, 32, 259, 7, 8⟩,
+    ⟨18, 12,  24531, 17179836415, 41, 32, 259, 7, 8⟩,
+    ⟨15, 14,  13856,  8589803518, 35, 32, 259, 7, 8⟩,
+    ⟨12, 16,  14196,  4294442975, 32, 32, 259, 7, 8⟩
+  ]
+
+/-- Kernel-certified `Hop 4` `v7-J` `m = 24` Transparent ladder at `(7 / 8) / 2^259`. -/
+def hop4V7JM24TransCert : WhirParamCert := hop3V7J1ShB8Cert
+
+/-- Kernel-certified `Hop 4` `CDHZ25` `m = 24` Transparent ladder at `(7 / 8) / 2^259`
+(`qpow = 32`, `d0 = 32`, `[66, 50, 42, 36, 33]`). -/
+def hop4Cdhz25M24TransCert : WhirParamCert where
+  params := hop4Cdhz25M24TransParams
+  rounds := [
+    ⟨24,  8, 123707, 68719474687, 66, 32, 259, 7, 8⟩,
+    ⟨21, 10,  48742, 34359730175, 50, 32, 259, 7, 8⟩,
+    ⟨18, 12,  33156, 17179836415, 42, 32, 259, 7, 8⟩,
+    ⟨15, 14,  20063,  8589803518, 36, 32, 259, 7, 8⟩,
+    ⟨12, 16,  19114,  4294442975, 33, 32, 259, 7, 8⟩
+  ]
 
 /-- Kernel-certified `Hop 3` `v7-J` `S = 1` ladder at `(7 / 8) / 2^259`. -/
 def hop3V7J1ShCert : WhirParamCert where
@@ -582,6 +641,9 @@ theorem hop4V7JCert_zk_ok : (hop4V7JCert .zk).checkOK = true := by decide +kerne
 theorem hop4V7JCert_transparent_ok : (hop4V7JCert .transparent).checkOK = true := by decide +kernel
 theorem hop4Cdhz25Cert_zk_ok : (hop4Cdhz25Cert .zk).checkOK = true := by decide +kernel
 theorem hop4Cdhz25Cert_transparent_ok : (hop4Cdhz25Cert .transparent).checkOK = true := by decide +kernel
+theorem hop3V7J1ShB8Cert_ok : hop3V7J1ShB8Cert.checkOK = true := by decide +kernel
+theorem hop4V7JM24TransCert_ok : hop4V7JM24TransCert.checkOK = true := hop3V7J1ShB8Cert_ok
+theorem hop4Cdhz25M24TransCert_ok : hop4Cdhz25M24TransCert.checkOK = true := by decide +kernel
 theorem hop3V7J1ShCert_ok : hop3V7J1ShCert.checkOK = true := by decide +kernel
 theorem hop3V7J5ShCert_ok : hop3V7J5ShCert.checkOK = true := by decide +kernel
 theorem hop3V7J5ShB4Cert_ok : hop3V7J5ShB4Cert.checkOK = true := by decide +kernel

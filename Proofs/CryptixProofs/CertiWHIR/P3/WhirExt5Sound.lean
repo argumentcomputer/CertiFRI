@@ -100,6 +100,35 @@ theorem whir_exec_forge_transparent_round1_to_term_nonvacuous :
           GoldilocksExt5.toModel GoldilocksExt5.one = whirClaimSum wt (polyTable 17 P₁)) :=
   whirForgeTransparent_round1_to_term_nonvacuous
 
+/-- Re-exports `whirForgeZk_nonvacuous`: concrete collision-free ZK non-vacuity witness
+at locked `v7JParams .zk` (`F9 05`, MSB blinding, `64 B` salt). -/
+abbrev whir_exec_forge_zk_nonvacuous := @Cryptix.CertiWHIR.Qrom.whirForgeZk_nonvacuous
+
+/-- Re-exports `whirForgeZkGen_hop4V7J_nonvacuous`: Option D2 `Hop 4` `v7-J` ZK (`R = 5`, `F9 05`)
+non-vacuity witness exercising `maskTarget → ρ → γ`, MSB blinding, and `64 B` leaf salts. -/
+abbrev whir_exec_forge_zk_gen_hop4_v7J_nonvacuous :=
+  @Cryptix.CertiWHIR.Qrom.whirForgeZkGen_hop4V7J_nonvacuous
+
+/-- Re-exports `whirForgeZkGen_hop4Cdhz25_nonvacuous`: Option D2 `Hop 4` `CDHZ25` ZK (`R = 5`, `qpow = 34`)
+non-vacuity witness. -/
+abbrev whir_exec_forge_zk_gen_hop4_cdhz25_nonvacuous :=
+  @Cryptix.CertiWHIR.Qrom.whirForgeZkGen_hop4Cdhz25_nonvacuous
+
+/-- Re-exports `whirForgeTransparentGen_hop4V7J_nonvacuous`: Option D2 `Hop 4` `v7-J` Transparent
+(`R = 5`, `F9 04`) non-vacuity witness. -/
+abbrev whir_exec_forge_transparent_gen_hop4_v7J_nonvacuous :=
+  @Cryptix.CertiWHIR.Qrom.whirForgeTransparentGen_hop4V7J_nonvacuous
+
+/-- Re-exports `whirForgeTransparentGen_hop3V7J8Sh_nonvacuous`: Option D2 `Hop 3` `v7-J` `S ≤ 8`
+Transparent (`R = 6`, `F9 04`) non-vacuity witness. -/
+abbrev whir_exec_forge_transparent_gen_hop3_v7J_8sh_nonvacuous :=
+  @Cryptix.CertiWHIR.Qrom.whirForgeTransparentGen_hop3V7J8Sh_nonvacuous
+
+/-- Re-exports `whirForgeTransparentGen_hop4V7JM24_nonvacuous`: Option D2 Path I `Hop 4` `v7-J`
+`m = 24` Transparent (`R = 5`, `F9 04`, `qpow = 32`) non-vacuity witness. -/
+abbrev whir_exec_forge_transparent_gen_hop4_v7J_m24_nonvacuous :=
+  @Cryptix.CertiWHIR.Qrom.whirForgeTransparentGen_hop4V7JM24_nonvacuous
+
 /-! ## 3. End-to-End Full 4-Round + Terminal 128-bit PQ QROM-Q1 Soundness (`P0-1`) -/
 
 /-- **End-to-End Executable 128-bit PQ QROM-Q1 Soundness for `Cryptix.CertiWHIR.verifyTransparentMulti`
@@ -495,7 +524,7 @@ private theorem whirQromGenCtx_ok_of_ladder {p : WhirParams} {lad : WhirLadderCe
       p.shapeValid = true)
     (e1 t1 : Array GoldilocksExt5)
     (h2 : let ctx := WhirQromGenCtx.mk p lad.rounds e1 t1
-      1 ≤ ctx.fln ∧ ctx.fln ≤ 9 ∧ ctx.m0 = ctx.pAct.logNumRows ∧
+      2 ≤ ctx.fln ∧ ctx.fln ≤ 9 ∧ ctx.m0 = ctx.pAct.logNumRows ∧
       (∀ k < ctx.numRounds, ctx.pAct.queries[k]? = some (ctx.rcAt k).numQueries) ∧
       (∀ k < ctx.numRounds, 0 < (ctx.rcAt k).numQueries) ∧
       (∀ k < ctx.numRounds, (ctx.rcAt k).numQueries + 60 ≤ 192) ∧
@@ -554,32 +583,11 @@ private theorem whirQromGenCtx_ok_of_eq {p : WhirParams} {rcs : List WhirMCA.Whi
     sub1Ok259 := h.sub1Ok259, sub2Ok259 := h.sub2Ok259, sub3Ok259 := h.sub3Ok259,
     oodShiftOk259 := h.oodShiftOk259 }
 
-def hop4V7JZkCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop4V7JParams .zk, hop4V7JZkWhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop4Cdhz25ZkCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop4Cdhz25Params .zk, hop4Cdhz25ZkWhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop4V7JTransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop4V7JParams .transparent, hop4V7JTransWhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop4Cdhz25TransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop4Cdhz25Params .transparent, hop4Cdhz25TransWhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop3V7J1ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop3V7J1ShParams, hop3V7J1ShWhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop3V7J5ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop3V7J5ShParams, hop3V7J5ShWhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop3V7J5ShB4Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop3V7J5ShB4Params, hop3V7J5ShB4WhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop3V7J8ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop3V7J8ShParams, hop3V7J8ShWhirLadder.rounds, evalPointArr, targetsArr⟩
-
-def hop3V7J8ShB4Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
-  ⟨Cryptix.CertiWHIR.hop3V7J8ShB4Params, hop3V7J8ShB4WhirLadder.rounds, evalPointArr, targetsArr⟩
+/-! Note on `(evalPointArr, targetsArr)` array lengths in `*_ok` and `exec_qrom_soundness_*`:
+the certificates below hold for arbitrary arrays (`#[]` is used to prove `OK` independent of public
+inputs). At verification time, `verify{Transparent,Zk}MultiWith` fail-closed rejects unless
+`evalPointArr.size = p.logNumRows` and `targetsArr.size = p.numCols = 20` (non-vacuity on exact
+canonical lengths is constructively proved in `WhirNonVacuity.lean`). -/
 
 theorem hop4V7JZkCtx_ok (e t : Array GoldilocksExt5) : (hop4V7JZkCtx e t).OK :=
   whirQromGenCtx_ok_of_eq <| whirQromGenCtx_ok_of_ladder hop4V7JZkWhirLadder_fullQrom259_ok
@@ -595,6 +603,17 @@ theorem hop4V7JTransCtx_ok (e t : Array GoldilocksExt5) : (hop4V7JTransCtx e t).
 
 theorem hop4Cdhz25TransCtx_ok (e t : Array GoldilocksExt5) : (hop4Cdhz25TransCtx e t).OK :=
   whirQromGenCtx_ok_of_eq <| whirQromGenCtx_ok_of_ladder hop4Cdhz25TransWhirLadder_fullQrom259_ok
+    (by decide +kernel) #[] #[] (by decide +kernel)
+
+theorem hop3V7J1ShB8Ctx_ok (e t : Array GoldilocksExt5) : (hop3V7J1ShB8Ctx e t).OK :=
+  whirQromGenCtx_ok_of_eq <| whirQromGenCtx_ok_of_ladder hop3V7J1ShB8WhirLadder_fullQrom259_ok
+    (by decide +kernel) #[] #[] (by decide +kernel)
+
+theorem hop4V7JM24TransCtx_ok (e t : Array GoldilocksExt5) : (hop4V7JM24TransCtx e t).OK :=
+  hop3V7J1ShB8Ctx_ok e t
+
+theorem hop4Cdhz25M24TransCtx_ok (e t : Array GoldilocksExt5) : (hop4Cdhz25M24TransCtx e t).OK :=
+  whirQromGenCtx_ok_of_eq <| whirQromGenCtx_ok_of_ladder hop4Cdhz25M24TransWhirLadder_fullQrom259_ok
     (by decide +kernel) #[] #[] (by decide +kernel)
 
 theorem hop3V7J1ShCtx_ok (e t : Array GoldilocksExt5) : (hop3V7J1ShCtx e t).OK :=
@@ -822,6 +841,96 @@ theorem exec_qrom_soundness_hop4_cdhz25_transparent_128
     hAdvU hψ0 hNv hN proofOf
   exact ⟨(hop4Cdhz25Cert_exec_matches .transparent).2.1, fun _ hs => trans_hdr_of_forge hs, hq.1, hq.2⟩
 
+/-- **End-to-End Executable 128-bit PQ QROM-Q1 Soundness for `Hop 3` `v7-J` `S = 1` (`b0 = 8`)
+Transparent (`F9 04`)**: `(m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, qpow = 32, R = 5,
+d0 = 32, q = [65, 49, 41, 35, 32])` (`~482.92 KiB < 512,000 B`, `~6,057` Merkle BLAKE2b blocks
+fitting 1-hop `Hop 4` `m = 22` dedicated `WhirVerAir`). -/
+theorem exec_qrom_soundness_hop3_v7J_1sh_b8_128
+    {W_aux : Type*} [Fintype W_aux]
+    (evalPointArr targetsArr : Array GoldilocksExt5)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeTransparentGen (hop3V7J1ShB8Ctx evalPointArr targetsArr)
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    let ctx := hop3V7J1ShB8Ctx evalPointArr targetsArr
+    let proofS : VerState WhirQromX WhirQromY W_aux Nv → ByteArray := fun s => proofOf (verSavedAdv s)
+    let Forge := WhirForgeTransparentGen ctx proofS
+    Cryptix.CertiWHIR.hop3V7J1ShB8Cert.checkOK = true ∧
+    (∀ d : Blake2bDomain, d.isWhir = true → d.personalBytes.size = 16) ∧
+    (∀ s, Forge s →
+      4 ≤ (proofS s.1).size ∧
+      (proofS s.1)[0]! = 0xF9 ∧ (proofS s.1)[1]! = 0x04 ∧
+      (proofS s.1)[2]! = 0x00 ∧ (proofS s.1)[3]! = 0x06) ∧
+    measProb Forge (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+      ((Q + Nv : ℝ) / 2 ^ 128) ^ 2 ∧
+    measProb Forge (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) := by
+  have hq := qrom_soundness_whir_gen_transparent_128 (hop3V7J1ShB8Ctx_ok evalPointArr targetsArr) rfl
+    hAdvU hψ0 hNv hN proofOf
+  exact ⟨Cryptix.CertiWHIR.hop3V7J1ShB8Cert_ok, whir_exec_domain_separation.1,
+    fun _ hs => trans_hdr_of_forge hs, hq.1, hq.2⟩
+
+/-- **End-to-End Executable 128-bit PQ QROM-Q1 Soundness for `Hop 4` `v7-J` `m = 24` Transparent (`F9 04`)**:
+`(m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, qpow = 32, R = 5, d0 = 32,
+q = [65, 49, 41, 35, 32])` (`~482.92 KiB < 512,000 B`, `4,177,920` macro-rows; serves both direct
+`S ≤ 8` transparent `Hop 4` and the `Hop 4a` bridge feeding `Hop 4b` `m = 22` ZK). -/
+theorem exec_qrom_soundness_hop4_v7J_m24_transparent_128
+    {W_aux : Type*} [Fintype W_aux]
+    (evalPointArr targetsArr : Array GoldilocksExt5)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeTransparentGen (hop4V7JM24TransCtx evalPointArr targetsArr)
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    let ctx := hop4V7JM24TransCtx evalPointArr targetsArr
+    let proofS : VerState WhirQromX WhirQromY W_aux Nv → ByteArray := fun s => proofOf (verSavedAdv s)
+    let Forge := WhirForgeTransparentGen ctx proofS
+    Cryptix.CertiWHIR.hop4V7JM24TransCert.checkOK = true ∧
+    (∀ d : Blake2bDomain, d.isWhir = true → d.personalBytes.size = 16) ∧
+    (∀ s, Forge s →
+      4 ≤ (proofS s.1).size ∧
+      (proofS s.1)[0]! = 0xF9 ∧ (proofS s.1)[1]! = 0x04 ∧
+      (proofS s.1)[2]! = 0x00 ∧ (proofS s.1)[3]! = 0x06) ∧
+    measProb Forge (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+      ((Q + Nv : ℝ) / 2 ^ 128) ^ 2 ∧
+    measProb Forge (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) := by
+  have hq := qrom_soundness_whir_gen_transparent_128 (hop4V7JM24TransCtx_ok evalPointArr targetsArr) rfl
+    hAdvU hψ0 hNv hN proofOf
+  exact ⟨Cryptix.CertiWHIR.hop4V7JM24TransCert_ok, whir_exec_domain_separation.1,
+    fun _ hs => trans_hdr_of_forge hs, hq.1, hq.2⟩
+
+/-- **End-to-End Executable 128-bit PQ QROM-Q1 Soundness for `Hop 4` `CDHZ25` `m = 24` Transparent (`F9 04`)**:
+`(m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, qpow = 32, R = 5, d0 = 32,
+q = [66, 50, 42, 36, 33])` (`~491.48 KiB < 512,000 B`). -/
+theorem exec_qrom_soundness_hop4_cdhz25_m24_transparent_128
+    {W_aux : Type*} [Fintype W_aux]
+    (evalPointArr targetsArr : Array GoldilocksExt5)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeTransparentGen (hop4Cdhz25M24TransCtx evalPointArr targetsArr)
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    let ctx := hop4Cdhz25M24TransCtx evalPointArr targetsArr
+    let proofS : VerState WhirQromX WhirQromY W_aux Nv → ByteArray := fun s => proofOf (verSavedAdv s)
+    let Forge := WhirForgeTransparentGen ctx proofS
+    Cryptix.CertiWHIR.hop4Cdhz25M24TransCert.checkOK = true ∧
+    (∀ s, Forge s →
+      4 ≤ (proofS s.1).size ∧
+      (proofS s.1)[0]! = 0xF9 ∧ (proofS s.1)[1]! = 0x04 ∧
+      (proofS s.1)[2]! = 0x00 ∧ (proofS s.1)[3]! = 0x06) ∧
+    measProb Forge (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+      ((Q + Nv : ℝ) / 2 ^ 128) ^ 2 ∧
+    measProb Forge (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) := by
+  have hq := qrom_soundness_whir_gen_transparent_128 (hop4Cdhz25M24TransCtx_ok evalPointArr targetsArr) rfl
+    hAdvU hψ0 hNv hN proofOf
+  exact ⟨Cryptix.CertiWHIR.hop4Cdhz25M24TransCert_ok, fun _ hs => trans_hdr_of_forge hs, hq.1, hq.2⟩
+
 /-- **End-to-End Executable 128-bit PQ QROM-Q1 Soundness for `Hop 3` `v7-J` Transparent `S = 1` (`F9 04`)**:
 `(m = 24, C = 20, b0 = 5, k = 3, s = 1, fln = 9, qpow = 28, R = 5, d0 = 29,
 q = [100, 69, 54, 44, 37])`. -/
@@ -984,23 +1093,67 @@ private theorem whir_zook_hvzk_advantage_256_margin_28 {L N_RO : ℕ}
         field_simp
 
 set_option maxRecDepth 4000 in
-private theorem hop4_uncond_bad_chal_le :
-    ((22 + 3 : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 315 := by
+/-- Exact probability of the `ρ = 0` conditioning failure event over uniform `ρ ∈ Fp^5`:
+`Pr[ρ = 0] = |{r : Fp5Model | r = 0}| / |Fp5Model| = 1 / |Fp^5| ≤ 1 / 2 ^ 319`.
+Matches the exact `hρ : ρ ≠ 0` conditioning hypothesis of `whir_zk_baseField_full_2N_hvzk`
+(marginalizing over a uniform `ρ ∈ Fp^5` adds at most `Pr[ρ = 0] ≤ 1 / 2 ^ 319` to `tvDist`). -/
+private theorem hop4_rho_zero_prob_le :
+    (((Finset.univ.filter fun r : Fp5Model => r = 0).card : ℝ) / (Fintype.card Fp5Model : ℝ) =
+      (1 : ℝ) / (Fintype.card Fp5Model : ℝ)) ∧
+    (1 : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 319 := by
+  have hfilt : (Finset.univ.filter fun r : Fp5Model => r = 0) = {0} := by
+    ext r; simp
+  have hEq : (((Finset.univ.filter fun r : Fp5Model => r = 0).card : ℝ) /
+      (Fintype.card Fp5Model : ℝ)) = (1 : ℝ) / (Fintype.card Fp5Model : ℝ) := by
+    rw [hfilt, Finset.card_singleton, Nat.cast_one]
+  refine ⟨hEq, ?_⟩
   have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
     rw [Fp5Model.card_fp5Model, Nat.cast_pow]
   have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
     rw [← hcard]; exact_mod_cast Fintype.card_pos
-  have hT : (0 : ℝ) < (2 : ℝ) ^ 315 := pow_pos (by norm_num : (0 : ℝ) < 2) 315
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 319 := pow_pos (by norm_num : (0 : ℝ) < 2) 319
+  rw [hcard, div_le_div_iff₀ hP hT, one_mul, one_mul]
+  have hbase : 39 * (2 : ℝ) ^ 63 ≤ 20 * (Goldilocks.order : ℝ) := by
+    unfold Goldilocks.order; norm_num
+  have hpow5 : (39 * (2 : ℝ) ^ 63) ^ 5 ≤ (20 * (Goldilocks.order : ℝ)) ^ 5 :=
+    pow_le_pow_left₀ (by positivity) hbase 5
+  have h315 : ((2 : ℝ) ^ 63) ^ 5 = (2 : ℝ) ^ 315 := by rw [← pow_mul]
+  have h319 : (2 : ℝ) ^ 319 = 16 * (2 : ℝ) ^ 315 := by
+    rw [show (319 : ℕ) = 4 + 315 by decide, pow_add]; norm_num
+  rw [mul_pow, mul_pow, h315] at hpow5
+  rw [h319]
+  have hT315 : (0 : ℝ) < (2 : ℝ) ^ 315 := pow_pos (by norm_num : (0 : ℝ) < 2) 315
+  generalize (2 : ℝ) ^ 315 = T at hT315 hpow5 ⊢
+  have hcoeff : (16 : ℝ) * (20 : ℝ) ^ 5 ≤ (39 : ℝ) ^ 5 := by norm_num
+  have hmul : (16 : ℝ) * (20 : ℝ) ^ 5 * T ≤ (39 : ℝ) ^ 5 * T :=
+    mul_le_mul_of_nonneg_right hcoeff (le_of_lt hT315)
+  have h20 : (0 : ℝ) < (20 : ℝ) ^ 5 := by norm_num
+  nlinarith
+
+set_option maxRecDepth 4000 in
+/-- Exact Hop-4 ZK (`R = 5, k = 3, fln_ext = 8, ood = 2`) `Fp^5` verifier draw count (`P1-1`):
+`zookRho (1) + batchGamma (1) + baseOods (2) + combRand (1) + 4 * (3 + 2 + 1) + 3 + 8 = 40`
+`Fp5Model` draws across `verifyZkMulti` and `verifyWhirCore`, yielding the exact union-bound
+ceiling `40 / |Fp^5| ≤ 1 / 2 ^ 314`. -/
+private theorem hop4_uncond_bad_chal_le :
+    ((40 : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 314 := by
+  have hcard : (Fintype.card Fp5Model : ℝ) = (Goldilocks.order : ℝ) ^ 5 := by
+    rw [Fp5Model.card_fp5Model, Nat.cast_pow]
+  have hP : (0 : ℝ) < (Goldilocks.order : ℝ) ^ 5 := by
+    rw [← hcard]; exact_mod_cast Fintype.card_pos
+  have hT : (0 : ℝ) < (2 : ℝ) ^ 314 := pow_pos (by norm_num : (0 : ℝ) < 2) 314
   rw [hcard, div_le_div_iff₀ hP hT, one_mul]
   have hbase : 39 * (2 : ℝ) ^ 63 ≤ 20 * (Goldilocks.order : ℝ) := by
     unfold Goldilocks.order; norm_num
   have hpow5 : (39 * (2 : ℝ) ^ 63) ^ 5 ≤ (20 * (Goldilocks.order : ℝ)) ^ 5 :=
     pow_le_pow_left₀ (by positivity) hbase 5
   have h315 : ((2 : ℝ) ^ 63) ^ 5 = (2 : ℝ) ^ 315 := by rw [← pow_mul]
-  rw [mul_pow, mul_pow, h315] at hpow5
-  generalize (2 : ℝ) ^ 315 = T at hT hpow5 ⊢
-  have hcoeff : ((22 + 3 : ℕ) : ℝ) * (20 : ℝ) ^ 5 ≤ (39 : ℝ) ^ 5 := by norm_num
-  have hmul : ((22 + 3 : ℕ) : ℝ) * (20 : ℝ) ^ 5 * T ≤ (39 : ℝ) ^ 5 * T :=
+  have h315' : (2 : ℝ) ^ 315 = 2 * (2 : ℝ) ^ 314 := by
+    rw [show (315 : ℕ) = 1 + 314 by decide, pow_add]; norm_num
+  rw [mul_pow, mul_pow, h315, h315'] at hpow5
+  generalize (2 : ℝ) ^ 314 = T at hT hpow5 ⊢
+  have hcoeff : ((40 : ℕ) : ℝ) * (20 : ℝ) ^ 5 ≤ (39 : ℝ) ^ 5 * 2 := by norm_num
+  have hmul : ((40 : ℕ) : ℝ) * (20 : ℝ) ^ 5 * T ≤ (39 : ℝ) ^ 5 * 2 * T :=
     mul_le_mul_of_nonneg_right hcoeff (le_of_lt hT)
   have h20 : (0 : ℝ) < (20 : ℝ) ^ 5 := by norm_num
   nlinarith
@@ -1008,13 +1161,19 @@ private theorem hop4_uncond_bad_chal_le :
 /-- **Executable `Hop 4` `v7-J` ZK (`F9 05`) Base-Field + Full-`2N` Full-Protocol HVZK
 (`hop4V7JParams .zk`: `C = 20`, `N = 2^22`, `q_0 = 63`, `q_0 * 2^k + 1 = 505 ≤ 2^22`,
 `252` antipodal pairs, `L_0 = 2^28`, `64 B` leaf salts, `R = 5`):**
-* Exact `tvDist = 0` conditioned on nonzero `ρ` (over base-field `P_{c,rnd} ∈ Fp^{2^22}` +
-  full-`2N` `g_ext ∈ (Fp^5)^{2^23}` + arbitrary deterministic Round-`0..4` downstream view).
+* Exact `tvDist = 0` conditioned on fixed `(γ, ρ)` with `ρ ≠ 0` (over base-field
+  `P_{c,rnd} ∈ Fp^{2^22}` + full-`2N` `g_ext ∈ (Fp^5)^{2^23}` + arbitrary deterministic
+  Round-`0..4` downstream view `round1ToR(h_ext)`).
 * Exact zero antipodal-average leakage across all `252` Round-0 pairs.
-* Unconditional bad-challenge bound `((22 + 3) : ℝ) / |Fp^5| ≤ 1 / 2 ^ 315` (covering `ρ = 0`
-  plus all `22 + 2` verifier field draws).
-* Unopened `64 B`-salted Merkle leaf hiding `≤ 1 / 2 ^ 356` for `L_0 = 2^28` (`d0 = 31, k = 3`)
-  and `N_RO ≤ 2 ^ 128` ROM queries (`228` bits beyond 128-bit PQ). -/
+* Explicit `ρ = 0` conditioning probability:
+  `Pr[ρ = 0] = |{r : Fp5Model | r = 0}| / |Fp^5| = 1 / |Fp^5| ≤ 1 / 2 ^ 319`
+  (marginalizing the `hρ : ρ ≠ 0` `tvDist = 0` statement over uniform `ρ ∈ Fp^5` incurs
+  at most `1 / 2 ^ 319`).
+* Exact Hop-4 ZK `Fp5Model` draw-count union ceiling (`40` draws:
+  `zookRho(1) + batchGamma(1) + baseOods(2) + combRand(1) + 4*(3+2+1) + 3 + 8 = 40`):
+  `40 / |Fp^5| ≤ 1 / 2 ^ 314`.
+* Unopened `64 B`-salted Round-0 Merkle leaf hiding `≤ 1 / 2 ^ 356` for `L_0 = 2^28`
+  (`d0 = 31, k = 3`) and `N_RO ≤ 2 ^ 128` ROM queries (`228` bits beyond 128-bit PQ). -/
 theorem exec_whir_zk_hvzk_hop4_v7J
     {RestView : Type*} [Fintype RestView]
     {N_RO : ℕ} {Row Digest : Type}
@@ -1060,7 +1219,10 @@ theorem exec_whir_zk_hvzk_hop4_v7J
     tvDist
       (realZkAlgebraicView Fp5Model.embedHom fs xs wTarget γ ρ round1ToR)
       (fullZkAlgebraicView Fp5Model.embedHom xs wTarget tW γ ρ round1ToR) = 0 ∧
-    ((22 + 3 : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 315 ∧
+    (((Finset.univ.filter fun r : Fp5Model => r = 0).card : ℝ) / (Fintype.card Fp5Model : ℝ) =
+        (1 : ℝ) / (Fintype.card Fp5Model : ℝ) ∧
+      (1 : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 319) ∧
+    ((40 : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 314 ∧
     |realSaltedMerkleGame depth rows opened D -
       idealSaltedMerkleGame depth opened (fun i => rows i.1) D| ≤ 1 / (2 : ℝ) ^ 356 := by
   have hL : 2 ^ (Cryptix.CertiWHIR.hop4V7JParams .zk).zkExtParams.roundLeaves 0 ≤ 2 ^ 28 := by
@@ -1070,7 +1232,8 @@ theorem exec_whir_zk_hvzk_hop4_v7J
   have hmar := whir_zook_hvzk_advantage_256_margin_28 hL hN opened
   have h2nz : (2 : GoldilocksField) ≠ 0 := by decide
   refine ⟨rfl, by decide +kernel, rfl, by decide +kernel, ?_,
-    fun f r z => msbBlindVec_mle_extPoint f r z, ?_, hzk.1, hop4_uncond_bad_chal_le, ?_⟩
+    fun f r z => msbBlindVec_mle_extPoint f r z, ?_, hzk.1, hop4_rho_zero_prob_le,
+    hop4_uncond_bad_chal_le, ?_⟩
   · intro evalPoint targets proof hacc
     exact (verifyZkMulti_guards hacc).2.2.2.2.2.2.2.2.2.2
   · intro c
@@ -1083,10 +1246,15 @@ theorem exec_whir_zk_hvzk_hop4_v7J
 /-- **Executable `Hop 4` `CDHZ25` ZK (`F9 05`) Base-Field + Full-`2N` Full-Protocol HVZK
 (`hop4Cdhz25Params .zk`: `C = 20`, `N = 2^22`, `q_0 = 64`, `q_0 * 2^k + 1 = 513 ≤ 2^22`,
 `256` antipodal pairs, `L_0 = 2^28`, `64 B` leaf salts, `R = 5`, `qpow = 34`):**
-* Exact `tvDist = 0` conditioned on nonzero `ρ`.
+* Exact `tvDist = 0` conditioned on fixed `(γ, ρ)` with `ρ ≠ 0`.
 * Exact zero antipodal-average leakage across all `256` Round-0 pairs.
-* Unconditional bad-challenge bound `((22 + 3) : ℝ) / |Fp^5| ≤ 1 / 2 ^ 315`.
-* Unopened `64 B`-salted Merkle leaf hiding `≤ 1 / 2 ^ 356` for `L_0 = 2^28`, `N_RO ≤ 2 ^ 128`. -/
+* Explicit `ρ = 0` conditioning probability:
+  `Pr[ρ = 0] = |{r : Fp5Model | r = 0}| / |Fp^5| = 1 / |Fp^5| ≤ 1 / 2 ^ 319`.
+* Exact Hop-4 ZK `Fp5Model` draw-count union ceiling (`40` draws:
+  `zookRho(1) + batchGamma(1) + baseOods(2) + combRand(1) + 4*(3+2+1) + 3 + 8 = 40`):
+  `40 / |Fp^5| ≤ 1 / 2 ^ 314`.
+* Unopened `64 B`-salted Round-0 Merkle leaf hiding `≤ 1 / 2 ^ 356` for `L_0 = 2^28`,
+  `N_RO ≤ 2 ^ 128`. -/
 theorem exec_whir_zk_hvzk_hop4_cdhz25
     {RestView : Type*} [Fintype RestView]
     {N_RO : ℕ} {Row Digest : Type}
@@ -1132,7 +1300,10 @@ theorem exec_whir_zk_hvzk_hop4_cdhz25
     tvDist
       (realZkAlgebraicView Fp5Model.embedHom fs xs wTarget γ ρ round1ToR)
       (fullZkAlgebraicView Fp5Model.embedHom xs wTarget tW γ ρ round1ToR) = 0 ∧
-    ((22 + 3 : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 315 ∧
+    (((Finset.univ.filter fun r : Fp5Model => r = 0).card : ℝ) / (Fintype.card Fp5Model : ℝ) =
+        (1 : ℝ) / (Fintype.card Fp5Model : ℝ) ∧
+      (1 : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 319) ∧
+    ((40 : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ) ≤ 1 / (2 : ℝ) ^ 314 ∧
     |realSaltedMerkleGame depth rows opened D -
       idealSaltedMerkleGame depth opened (fun i => rows i.1) D| ≤ 1 / (2 : ℝ) ^ 356 := by
   have hL : 2 ^ (Cryptix.CertiWHIR.hop4Cdhz25Params .zk).zkExtParams.roundLeaves 0 ≤ 2 ^ 28 := by
@@ -1142,7 +1313,8 @@ theorem exec_whir_zk_hvzk_hop4_cdhz25
   have hmar := whir_zook_hvzk_advantage_256_margin_28 hL hN opened
   have h2nz : (2 : GoldilocksField) ≠ 0 := by decide
   refine ⟨rfl, by decide +kernel, rfl, by decide +kernel, ?_,
-    fun f r z => msbBlindVec_mle_extPoint f r z, ?_, hzk.1, hop4_uncond_bad_chal_le, ?_⟩
+    fun f r z => msbBlindVec_mle_extPoint f r z, ?_, hzk.1, hop4_rho_zero_prob_le,
+    hop4_uncond_bad_chal_le, ?_⟩
   · intro evalPoint targets proof hacc
     exact (verifyZkMulti_guards hacc).2.2.2.2.2.2.2.2.2.2
   · intro c
@@ -1185,6 +1357,30 @@ info: 'Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop4_cdhz25_transp
 -/
 #guard_msgs in
 #print axioms Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop4_cdhz25_transparent_128
+
+/--
+info: 'Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop3_v7J_1sh_b8_128' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop3_v7J_1sh_b8_128
+
+/--
+info: 'Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop4_v7J_m24_transparent_128' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop4_v7J_m24_transparent_128
+
+/--
+info: 'Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop4_cdhz25_m24_transparent_128' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop4_cdhz25_m24_transparent_128
 
 /--
 info: 'Cryptix.CertiWHIR.P3.WhirExt5Sound.exec_qrom_soundness_hop3_v7J_1sh_128' depends on axioms: [propext,

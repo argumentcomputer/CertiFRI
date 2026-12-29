@@ -2673,6 +2673,9 @@ mod tests {
         let layout = AirZkMaskLayout::new(22);
         assert_eq!(layout.schedule.len(), 12);
         assert_eq!(layout.total_slots(), 982);
+        let layout23 = AirZkMaskLayout::new(23);
+        assert_eq!(layout23.schedule.len(), 13);
+        assert_eq!(layout23.total_slots(), 1057);
         validate_air_zk_layout(&WhirParams::hop4_v7_j_zk(32)).unwrap();
         validate_air_zk_layout(&WhirParams::hop4_cdhz25_zk(34)).unwrap();
     }

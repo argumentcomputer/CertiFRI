@@ -126,84 +126,84 @@ impl WhirParams {
         }
     }
 
-    /// Option D2 `Hop 4` `v7-J` ZOOK MSB ZK 128-bit PQ preset (`F9 05`, `~488.4 KiB < 512,000 B`):
-    /// `m = 22` (`m_ext = 23`), `C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 32`,
-    /// `numRounds = 5`, `d0 = 31` (`400 GiB` panel-streamed LDE).
-    /// Kernel-certified queries `[63, 48, 40, 35, 31]` (`Cryptix.CertiWHIR.hop4V7JCert .zk`).
+    /// Option D2 Option A (`#1295`) `Hop 4` `v7-J` ZOOK MSB ZK 128-bit PQ preset (`F9 05`, `~525.9 KiB < 560,000 B`):
+    /// `m = 23` (`m_ext = 24`, `2,093,056` macro-rows), `C = 20, b0 = 8, k = 3, s = 1, fln = 8, ood = 2, qpow = 32`,
+    /// `numRounds = 5`, `d0 = 32` (`640 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[65, 49, 41, 35, 32]` (`Cryptix.CertiWHIR.hop4V7JM23ZkParams`, reuses `hop3V7J1ShB8Cert`).
     pub fn hop4_v7_j_zk(query_pow_bits: usize) -> Self {
         Self {
-            log_n: 22,
+            log_n: 23,
             num_cols: 20,
             initial_log_inv_rate: 8,
             folding_factor: 3,
             domain_shrink: 1,
-            final_log_len: 7,
+            final_log_len: 8,
             ood_samples: 2,
             query_pow_bits,
-            queries: vec![63, 48, 40, 35, 31],
+            queries: vec![65, 49, 41, 35, 32],
         }
     }
 
-    /// Option D2 `Hop 4` `CDHZ25` ZOOK MSB ZK 128-bit PQ preset (`F9 05`, `~495.1 KiB < 512,000 B` at `qpow = 34`):
-    /// `m = 22` (`m_ext = 23`), `C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 34`,
-    /// `numRounds = 5`, `d0 = 31` (`400 GiB` panel-streamed LDE).
-    /// Synced with `Cryptix.CertiWHIR.hop4Cdhz25Cert .zk`.
+    /// Option D2 Option A (`#1295`) `Hop 4` `CDHZ25` ZOOK MSB ZK 128-bit PQ preset (`F9 05`, `~527.5 KiB < 560,000 B` at `qpow = 34`):
+    /// `m = 23` (`m_ext = 24`, `2,093,056` macro-rows), `C = 20, b0 = 8, k = 3, s = 1, fln = 8, ood = 2, qpow = 34`,
+    /// `numRounds = 5`, `d0 = 32` (`640 GiB` panel-streamed LDE).
+    /// Synced with `Cryptix.CertiWHIR.hop4Cdhz25M23ZkParams`.
     pub fn hop4_cdhz25_zk(query_pow_bits: usize) -> Self {
         let queries = if query_pow_bits >= 34 {
-            vec![64, 49, 41, 35, 31]
+            vec![65, 49, 41, 36, 32]
         } else {
-            vec![65, 50, 42, 36, 32]
+            vec![66, 50, 42, 36, 33]
         };
         Self {
-            log_n: 22,
+            log_n: 23,
             num_cols: 20,
             initial_log_inv_rate: 8,
             folding_factor: 3,
             domain_shrink: 1,
-            final_log_len: 7,
+            final_log_len: 8,
             ood_samples: 2,
             query_pow_bits,
             queries,
         }
     }
 
-    /// Option D2 `Hop 4` `v7-J` transparent 128-bit PQ preset (`F9 04`, `~437.0 KiB < 512,000 B`):
-    /// `m = 22, C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 28`,
-    /// `numRounds = 5`, `d0 = 30` (`160 GiB` panel-streamed LDE).
-    /// Kernel-certified queries `[64, 49, 41, 35, 31]`.
+    /// Option D2 Option A (`#1295`) `Hop 4` `v7-J` transparent 128-bit PQ preset (`F9 04`, `~449.2 KiB < 512,000 B`):
+    /// `m = 23` (`2,093,056` macro-rows), `C = 20, b0 = 9, k = 3, s = 1, fln = 8, ood = 2, qpow = 28`,
+    /// `numRounds = 5`, `d0 = 32` (`640 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[58, 46, 39, 34, 31]` (`Cryptix.CertiWHIR.hop4V7JM23TransParams`).
     pub fn hop4_v7_j_transparent(query_pow_bits: usize) -> Self {
         Self {
-            log_n: 22,
+            log_n: 23,
             num_cols: 20,
-            initial_log_inv_rate: 8,
+            initial_log_inv_rate: 9,
             folding_factor: 3,
             domain_shrink: 1,
-            final_log_len: 7,
+            final_log_len: 8,
             ood_samples: 2,
             query_pow_bits,
-            queries: vec![64, 49, 41, 35, 31],
+            queries: vec![58, 46, 39, 34, 31],
         }
     }
 
-    /// Option D2 `Hop 4` `CDHZ25` transparent 128-bit PQ preset (`F9 04`, `~448.7 KiB < 512,000 B`):
-    /// `m = 22, C = 20, b0 = 8, k = 3, s = 1, fln = 7, ood = 2, qpow = 28`,
-    /// `numRounds = 5`, `d0 = 30` (`160 GiB` panel-streamed LDE).
-    /// Kernel-certified queries `[66, 51, 42, 36, 32]`.
+    /// Option D2 Option A (`#1295`) `Hop 4` `CDHZ25` transparent 128-bit PQ preset (`F9 04`, `~460.3 KiB < 512,000 B`):
+    /// `m = 23` (`2,093,056` macro-rows), `C = 20, b0 = 9, k = 3, s = 1, fln = 8, ood = 2, qpow = 28`,
+    /// `numRounds = 5`, `d0 = 32` (`640 GiB` panel-streamed LDE).
+    /// Kernel-certified queries `[60, 47, 40, 35, 32]` (`Cryptix.CertiWHIR.hop4Cdhz25M23TransParams`).
     pub fn hop4_cdhz25_transparent(query_pow_bits: usize) -> Self {
         Self {
-            log_n: 22,
+            log_n: 23,
             num_cols: 20,
-            initial_log_inv_rate: 8,
+            initial_log_inv_rate: 9,
             folding_factor: 3,
             domain_shrink: 1,
-            final_log_len: 7,
+            final_log_len: 8,
             ood_samples: 2,
             query_pow_bits,
-            queries: vec![66, 51, 42, 36, 32],
+            queries: vec![60, 47, 40, 35, 32],
         }
     }
 
-    /// Option D2 `Hop 3` `v7-J` transparent `S = 1` fast-path preset (`F9 04`):
+    /// Option D2 `Hop 3` `v7-J` transparent `S = 1` fast-path preset (`F9 04`, `b0 = 5`):
     /// `m = 24, C = 20, b0 = 5, k = 3, s = 1, fln = 9, ood = 2, qpow = 28`,
     /// `numRounds = 5`, `d0 = 29` (`336M` cells, `80 GiB` LDE).
     /// Kernel-certified queries `[100, 69, 54, 44, 37]` (`~7,601` BLAKE2b comps).
@@ -218,6 +218,48 @@ impl WhirParams {
             ood_samples: 2,
             query_pow_bits,
             queries: vec![100, 69, 54, 44, 37],
+        }
+    }
+
+    /// Option D2 Path I `Hop 3` `v7-J` `S = 1` `b0 = 8` / `Hop 4a` `v7-J` `m = 24` transparent
+    /// preset (`F9 04`, `482.92 KiB < 512,000 B`, `m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9,
+    /// ood = 2, qpow = 32, R = 5, d0 = 32`).
+    /// Kernel-certified queries `[65, 49, 41, 35, 32]` (`Cryptix.CertiWHIR.hop3V7J1ShB8Params` /
+    /// `hop4V7JM24TransParams`, `#1276`).
+    pub fn hop3_v7_j_1sh_b8(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 24,
+            num_cols: 20,
+            initial_log_inv_rate: 8,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 9,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![65, 49, 41, 35, 32],
+        }
+    }
+
+    /// Option D2 Path I `Hop 4a` `v7-J` transparent `m = 24` bridge preset (`F9 04`, `482.92 KiB < 512,000 B`).
+    /// Identical ladder to [`Self::hop3_v7_j_1sh_b8`] (`Cryptix.CertiWHIR.hop4V7JM24TransParams`).
+    pub fn hop4_v7_j_m24_transparent(query_pow_bits: usize) -> Self {
+        Self::hop3_v7_j_1sh_b8(query_pow_bits)
+    }
+
+    /// Option D2 Path I `Hop 4a` `CDHZ25` transparent `m = 24` bridge preset (`F9 04`, `491.48 KiB < 512,000 B`,
+    /// `m = 24, C = 20, b0 = 8, k = 3, s = 1, fln = 9, ood = 2, qpow = 32, R = 5, d0 = 32`).
+    /// Kernel-certified queries `[66, 50, 42, 36, 33]` (`Cryptix.CertiWHIR.hop4Cdhz25M24TransParams`, `#1276`).
+    pub fn hop4_cdhz25_m24_transparent(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 24,
+            num_cols: 20,
+            initial_log_inv_rate: 8,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 9,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![66, 50, 42, 36, 33],
         }
     }
 

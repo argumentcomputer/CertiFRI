@@ -22,8 +22,13 @@ use whir_prover::hop4_air::{
     verify_air_zk,
 };
 use whir_prover::hop4_whir_ver_air::{
-    Hop4WhirVerAir, build_prog_verify_whir, encode_hop4_witness_tapes, hop3_params_for_tier,
-    prove_hop4_bound_transparent, prove_hop4_bound_zk_seeded, verify_hop4_bound_envelope,
+    Hop4InnerSpec, Hop4WhirVerAir, build_hop4_whir_ver, build_prog_verify_whir,
+    compute_hop4a_vk_digest64, encode_hop4_witness_tapes, hop3_params_for_tier,
+    hop4a_m24_params_for_preset, prove_hop4_bound_transparent, prove_hop4_bound_zk_seeded,
+    verify_hop4_bound_envelope,
+};
+use whir_prover::whir_ver_air::{
+    PHASE_LUT_SIZE, estimate_whir_ver_macro_rows, run_whir_ver_fsm,
 };
 use whir_prover::merkle::{MerkleTree, random_salt_seed, verify_pruned_opening};
 use whir_prover::micro_vm::{
@@ -49,8 +54,8 @@ use whir_prover::whir::{
 };
 use whir_prover::wire::{
     HEADER_TRANSPARENT, HEADER_ZK, Hop3Tier, ProofReader, ProofWriter, WHIR_ENVELOPE_HEADER_LEN,
-    WHIR_MAX_ENVELOPE_BYTES, WhirEnvelopeHeaderV2, WhirEnvelopePreset, WireError,
-    ZK_LEAF_SALT_BYTES,
+    WHIR_MAX_ENVELOPE_BYTES, WHIR_MAX_TRANSPARENT_ENVELOPE_BYTES, WhirEnvelopeHeaderV2,
+    WhirEnvelopePreset, WireError, ZK_LEAF_SALT_BYTES,
 };
 use whir_prover::zook::{
     ZOOK_MASK_BASE_COLS, commit_zk_oracle_paneled_seeded, commit_zk_oracle_seeded,
@@ -764,10 +769,15 @@ fn p1_1_option_d2_presets_and_zk_budget_validation() {
     let h3_8sh = WhirParams::hop3_v7_j_8sh(28);
     let h3_8sh_b4 = WhirParams::hop3_v7_j_8sh_b4(28);
 
-    let layout22 = validate_air_zk_layout(&h4_v7j_zk).expect("hop4_v7_j_zk must validate");
-    assert_eq!(layout22.total_slots(), 982);
+    let layout23 = validate_air_zk_layout(&h4_v7j_zk).expect("hop4_v7_j_zk must validate");
+    assert_eq!(layout23.total_slots(), 1057);
     validate_hop4_zk_params(&h4_cdhz_zk).expect("hop4_cdhz25_zk must validate");
-    assert_eq!(h4_cdhz_zk.queries, vec![64, 49, 41, 35, 31]);
+    assert_eq!(h4_v7j_zk.queries, vec![65, 49, 41, 35, 32]);
+    assert_eq!(h4_cdhz_zk.queries, vec![65, 49, 41, 36, 32]);
+    assert_eq!(h4_v7j_t.queries, vec![58, 46, 39, 34, 31]);
+    assert_eq!(h4_cdhz_t.queries, vec![60, 47, 40, 35, 32]);
+    assert_eq!(h4_v7j_t.log_domain_at_round(0), 32);
+    assert_eq!(h4_v7j_zk.zk_ext_params().log_domain_at_round(0), 32);
     h4_v7j_t.validate().unwrap();
     h4_cdhz_t.validate().unwrap();
     h3_1sh.validate().unwrap();
@@ -864,15 +874,38 @@ fn option_d2_production_rom_digests_deterministic() {
         let hp = hop3_params_for_tier(tier);
         let c1 = build_prog_verify_whir(&hp, &h3_spec);
         let c2 = build_prog_verify_whir(&hp, &h3_spec);
-        assert_eq!(c1.prog_rom_digest_64, c2.prog_rom_digest_64);
-        assert_eq!(c1.prog.len() % 8, 0);
+        assert_eq!(c1.dag.digest_64, c2.dag.digest_64);
+        assert_eq!(c1.dag.entries.len() % 8, 0);
+        assert!(c1.phase_table.len() <= PHASE_LUT_SIZE);
         eprintln!(
-            "[ROM] {name:14} rom_len={:5} mem={:5} digest={}",
-            c1.prog.len(),
+            "[DAG] {name:14} phase_lut={:4} dag_entries={:5} mem={:5} digest={}",
+            c1.phase_table.len(),
+            c1.dag.entries.len(),
             c1.mem_size,
-            hex64(&c1.prog_rom_digest_64)
+            hex64(&c1.dag.digest_64)
         );
     }
+    let h3_p8 = hop3_params_for_tier(Hop3Tier::Shards8);
+    let h4a_p = hop4a_m24_params_for_preset(WhirEnvelopePreset::V7J);
+    let h4a_c = build_prog_verify_whir(&h3_p8, &h3_spec);
+    let h4b_c = build_hop4_whir_ver(
+        &h4a_p,
+        &Hop4InnerSpec::WhirVerHop4a {
+            hop3_params: h3_p8,
+            hop4a_dag_digest_64: h4a_c.dag.digest_64,
+            hop4a_dag_len: h4a_c.dag.entries.len(),
+            hop4a_mem_size: h4a_c.mem_size,
+            hop4a_phase_table: h4a_c.phase_table.clone(),
+        },
+    );
+    assert!(h4b_c.phase_table.len() <= PHASE_LUT_SIZE);
+    eprintln!(
+        "[DAG] Hop4b(m24-br)  phase_lut={:4} dag_entries={:5} mem={:5} digest={}",
+        h4b_c.phase_table.len(),
+        h4b_c.dag.entries.len(),
+        h4b_c.mem_size,
+        hex64(&h4b_c.dag.digest_64)
+    );
 }
 
 /// Closes `audit-w3-helium` P2-1 (`zk_seed`) & verifies panel-streamed Round-0 LDE + `CutTree`
@@ -1031,8 +1064,8 @@ fn option_d2_shift_routing_and_eq_succ_identities() {
     }
 }
 
-/// Verifies `WhirEnvelopeHeaderV2` (`141 B`) encoding/decoding, strict `< 512,000 B` cap
-/// (closes `audit-w3-helium` P2-1 off-by-one), and fail-closed `v1` rejection.
+/// Verifies `WhirEnvelopeHeaderV2` (`141 B`) encoding/decoding, strict Option A `#1295` caps
+/// (`< 560,000 B` ZK / `< 512,000 B` Transparent), and fail-closed `v1` rejection.
 #[test]
 fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
     let vk = digest64_from_hex(AGGREGATION_V7_A_VK64_HEX);
@@ -1040,7 +1073,7 @@ fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
     let hdr = WhirEnvelopeHeaderV2::new(
         true,
         WhirEnvelopePreset::V7J,
-        22,
+        23,
         32,
         20,
         true,
@@ -1052,16 +1085,42 @@ fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
     assert_eq!(enc.len(), WHIR_ENVELOPE_HEADER_LEN);
     assert_eq!(enc.len(), 141);
 
-    // Exact boundary: `511,999 B` accepted, `512,000 B` rejected!
+    // Exact ZK boundary: `559,999 B` accepted, `560,000 B` rejected!
     let mut ok_env = enc.to_vec();
     ok_env.resize(WHIR_MAX_ENVELOPE_BYTES - 1, 0xAB);
     let dec = WhirEnvelopeHeaderV2::decode(&ok_env, true, true).unwrap();
     assert_eq!(dec, hdr);
 
-    let mut exact_512k = enc.to_vec();
-    exact_512k.resize(WHIR_MAX_ENVELOPE_BYTES, 0xAB);
+    let mut exact_560k = enc.to_vec();
+    exact_560k.resize(WHIR_MAX_ENVELOPE_BYTES, 0xAB);
     assert!(matches!(
-        WhirEnvelopeHeaderV2::decode(&exact_512k, true, true),
+        WhirEnvelopeHeaderV2::decode(&exact_560k, true, true),
+        Err(WireError::EnvelopeOversized {
+            size: 560_000,
+            cap: 560_000
+        })
+    ));
+
+    // Exact Transparent (`F9 04`) boundary: `511,999 B` accepted, `512,000 B` rejected!
+    let hdr_t = WhirEnvelopeHeaderV2::new(
+        false,
+        WhirEnvelopePreset::V7J,
+        23,
+        28,
+        20,
+        true,
+        Hop3Tier::Shard1,
+        vk,
+        claim,
+    );
+    let enc_t = hdr_t.encode(true).unwrap();
+    let mut ok_t = enc_t.to_vec();
+    ok_t.resize(WHIR_MAX_TRANSPARENT_ENVELOPE_BYTES - 1, 0xAB);
+    assert_eq!(WhirEnvelopeHeaderV2::decode(&ok_t, true, true).unwrap(), hdr_t);
+    let mut exact_512k_t = enc_t.to_vec();
+    exact_512k_t.resize(WHIR_MAX_TRANSPARENT_ENVELOPE_BYTES, 0xAB);
+    assert!(matches!(
+        WhirEnvelopeHeaderV2::decode(&exact_512k_t, true, true),
         Err(WireError::EnvelopeOversized {
             size: 512_000,
             cap: 512_000
@@ -1078,7 +1137,7 @@ fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
     let bad_cdhz = WhirEnvelopeHeaderV2::new(
         true,
         WhirEnvelopePreset::Cdhz25,
-        22,
+        23,
         32,
         20,
         true,
@@ -1094,7 +1153,7 @@ fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
     let ok_cdhz = WhirEnvelopeHeaderV2::new(
         true,
         WhirEnvelopePreset::Cdhz25,
-        22,
+        23,
         34,
         20,
         true,
@@ -1932,10 +1991,10 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
         "Hop 3 enforce_cdhz25_floor=true must reject non-CDHZ25 v7 FRI params"
     );
 
-    // 4. Measure & verify `Hop 4` (`PROG_VERIFY_WHIR`) in Micro-VM + prove transparent `F9 04` &
-    //    seeded ZK `F9 05` `< 512,000 B` envelopes!
+    // 4. Measure & verify `Hop 4` (`WhirVerAir` zero-ROM FSM + `s_DagAuth`) + prove transparent
+    //    `F9 04` & seeded ZK `F9 05` `< 512,000 B` envelopes!
     let compiled_h4 = build_prog_verify_whir(&hop3_params, &hop3_rom);
-    let (h4_wit_s, h4_wit_e) =
+    let (h4_wit_s, h4_wit_sibs) =
         encode_hop4_witness_tapes(&hop3_params, &hop3_rom, &inner_vk, &claim_digest, &hop3_proof)
             .expect("encode_hop4_witness_tapes failed");
     let hop3_vk = compute_hop3_vk_digest64(&hop3_params, &inner_vk);
@@ -1947,38 +2006,38 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
             h4_pub_io.insert(base + k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
         }
     }
-    let h4_trace = match run_micro_vm(
-        &compiled_h4.prog,
+    let h4_trace = match run_whir_ver_fsm(
+        &compiled_h4.phase_table,
+        &compiled_h4.dag,
         &h4_pub_io,
         &h4_wit_s,
-        &h4_wit_e,
+        &h4_wit_sibs,
         compiled_h4.mem_size,
         1 << 22,
     ) {
         Ok(tr) => tr,
         Err(msg) => {
             let mut extra = String::new();
-            for tag in ["last_jump_pc=", "caller_ra="] {
-                if let Some(rest) = msg.split(tag).nth(1)
-                    && let Some(num_str) = rest.split([',', ')']).next()
-                    && let Ok(pc_v) = num_str.parse::<usize>()
-                {
-                    extra.push_str(&format!(" {tag}{:?}", compiled_h4.nearest_label(pc_v)));
-                }
+            if let Some(rest) = msg.split("st=").nth(1)
+                && let Some(num_str) = rest.split([',', ')', ' ']).next()
+                && let Ok(st_v) = num_str.parse::<u16>()
+            {
+                extra.push_str(&format!(" label={:?}", compiled_h4.nearest_label(st_v)));
             }
-            panic!("Hop 4 MicroVM failed: {msg} ({extra})");
+            panic!("Hop 4 WhirVerFsm failed: {msg} ({extra})");
         }
     };
     assert_eq!(h4_trace.wit_scalars_consumed, h4_wit_s.len());
-    assert_eq!(h4_trace.wit_ext5s_consumed, h4_wit_e.len());
-    let h4_macro_rows = estimate_micro_vm_macro_rows(&compiled_h4.prog, &h4_trace);
+    assert_eq!(h4_trace.wit_sibs_consumed, h4_wit_sibs.len());
+    let h4_macro_rows = estimate_whir_ver_macro_rows(&compiled_h4.dag, &h4_trace);
     let mut h4_log_n = 18usize;
     while (1usize << (h4_log_n - 2)) - XOR_LUT_MACRO_ROWS < h4_macro_rows {
         h4_log_n += 1;
     }
     eprintln!(
-        "[E2E Hop 4] rom_len={}, mem_size={}, steps={}, coproc={}, macro_rows={}, log_n={}",
-        compiled_h4.prog.len(),
+        "[E2E Hop 4 WhirVerAir] phase_lut={}, dag_entries={}, mem_size={}, steps={}, coproc={}, macro_rows={}, log_n={}",
+        compiled_h4.phase_table.len(),
+        compiled_h4.dag.entries.len(),
         compiled_h4.mem_size,
         h4_trace.steps.len(),
         h4_trace.coproc_events.len(),
@@ -1986,8 +2045,8 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
         h4_log_n
     );
     assert!(
-        h4_log_n <= 24,
-        "Hop 4 trace overflowed log_n=24: {h4_macro_rows} macro-rows"
+        h4_log_n <= 23,
+        "Hop 4 WhirVerAir trace overflowed log_n=23: {h4_macro_rows} macro-rows"
     );
 
     let hop4_params = WhirParams {
@@ -2242,6 +2301,68 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
         false,
     )
     .is_err());
+
+    // 6. Adversarial `WhirVerAir` soundness suite:
+    //    (a) flipping `flags` bit 3 (`via_m24_bridge`) on a direct envelope MUST reject!
+    let mut bad_bridge_flag = env_z1.clone();
+    bad_bridge_flag[12] |= 0x08;
+    assert!(verify_hop4_bound_envelope(
+        &bad_bridge_flag,
+        &inner_vk,
+        &claim_digest,
+        Some(&hop3_params),
+        Some(&hop3_rom),
+        Some(&hop4_params),
+        false,
+    )
+    .is_err());
+
+    //    (b) `hop4aVkDigest64` sensitivity to `hop4a_params`, `inner_vk`, and `hop3_vk`:
+    let h4a_vk_base = compute_hop4a_vk_digest64(&hop4_params, &inner_vk, &hop3_vk);
+    let mut bad_h3_vk = hop3_vk;
+    bad_h3_vk[0] ^= 1;
+    assert_ne!(
+        h4a_vk_base,
+        compute_hop4a_vk_digest64(&hop4_params, &inner_vk, &bad_h3_vk)
+    );
+    assert_ne!(
+        h4a_vk_base,
+        compute_hop4a_vk_digest64(&hop4_params, &bad_vk, &hop3_vk)
+    );
+
+    //    (c) Forged PUB_IO-only claim (valid Hop 3 proof paired with wrong claimDigest64) rejected!
+    let h4_bad_claim = Hop4WhirVerAir::new(
+        hop3_params.clone(),
+        hop3_rom.clone(),
+        inner_vk,
+        bad_claim,
+    );
+    assert!(
+        h4_bad_claim.execute_fsm(&hop3_proof, 1 << 22).is_err(),
+        "forged PUB_IO-only claimDigest64 MUST be rejected by WhirVerFsm!"
+    );
+
+    //    (d) Tampered Merkle root_0 in `hop3_proof` rejected!
+    let mut bad_h3_root = hop3_proof.clone();
+    bad_h3_root[12] ^= 0x01; // flip bit inside `air_section` root_0
+    let h4_good = Hop4WhirVerAir::new(
+        hop3_params.clone(),
+        hop3_rom.clone(),
+        inner_vk,
+        claim_digest,
+    );
+    assert!(
+        h4_good.execute_fsm(&bad_h3_root, 1 << 22).is_err(),
+        "tampered Hop 3 root_0 MUST be rejected by WhirVerFsm!"
+    );
+
+    //    (e) Truncated / skipped WHIR round in `hop3_proof` rejected!
+    let mut trunc_h3 = hop3_proof.clone();
+    trunc_h3.truncate(trunc_h3.len().saturating_sub(128));
+    assert!(
+        h4_good.execute_fsm(&trunc_h3, 1 << 22).is_err(),
+        "truncated / skipped WHIR round MUST be rejected by WhirVerFsm!"
+    );
 }
 
 #[test]
@@ -2408,4 +2529,81 @@ fn cuda_bit_identical_whir_and_option_d2_parity() {
     assert_eq!(zp_gpu, zp_cpu, "CUDA CoreChipAir seeded ZK proof must match CPU bit-for-bit");
     assert_eq!(zp_gpu_pan, zp_cpu, "CUDA paneled CoreChipAir seeded ZK proof must match CPU bit-for-bit");
     assert_eq!(verify_air_zk(&air, &air_params, &zp_gpu).unwrap().0, zr_gpu);
+
+    // 5. Real `WhirVerAir` (`Hop 4`) CUDA↔CPU transparent & seeded ZK bit-identity!
+    use whir_prover::whir_ver_air::{
+        DagSym, OP_CH_DAG_POP, OP_CH_DAG_PUSH, OP_CH_MOV_J, OP_CH_PUB_IO, OP_FSM_HALT_ACCEPT,
+        OP_M_LIN_MEM, OP_M_LOAD_E, OP_M_STORE_E, OP_MRK_ASSERT_E0, OP_MRK_INV,
+        PhaseProgramBuilder, WhirVerAir, compile_whir_ver_dag, compile_whir_ver_trace_to_air,
+        whir_ver_boundary_tuples,
+    };
+    let wv_dag = compile_whir_ver_dag(16, || {
+        let x = DagSym::input(0);
+        let y = DagSym::input(1);
+        vec![(2, (x * y + DagSym::c_u64(7)).inv())]
+    });
+    let mut wv_pb = PhaseProgramBuilder::new();
+    wv_pb.emit(OP_CH_PUB_IO, 0, 0, 0);
+    wv_pb.emit(OP_M_STORE_E, 0, 0, 0);
+    wv_pb.emit(OP_CH_DAG_PUSH, 0, 0, 0);
+    wv_pb.set_a0(1);
+    wv_pb.emit(OP_CH_MOV_J, 0, 0, 0);
+    wv_pb.emit(OP_CH_PUB_IO, 0, 0, 0);
+    wv_pb.set_a0(0);
+    wv_pb.emit(OP_M_STORE_E, 1, 0, 0);
+    wv_pb.emit(OP_CH_DAG_PUSH, 0, 0, 0);
+    wv_pb.emit(OP_CH_DAG_POP, 1, 0, 0);
+    wv_pb.emit(OP_M_STORE_E, 2, 0, 0);
+    wv_pb.emit(OP_MRK_INV, 2, 0, 0);
+    wv_pb.emit(OP_M_STORE_E, 3, 0, 0);
+    wv_pb.emit(OP_M_LOAD_E, 3, 0, 0);
+    wv_pb.emit_vals(OP_M_LIN_MEM, Val::from_u64(3), Val::ZERO, -Val::ONE);
+    wv_pb.emit(OP_MRK_ASSERT_E0, 0, 0, 0);
+    wv_pb.set_a0(1);
+    wv_pb.emit(OP_FSM_HALT_ACCEPT, 0, 0, 0);
+    let wv_table = wv_pb.finish();
+    let mut wv_pub = BTreeMap::new();
+    wv_pub.insert(0u64, [11u32, 22, 33, 44]);
+    wv_pub.insert(1u64, [5u32, 6, 7, 8]);
+    let wv_tr = run_whir_ver_fsm(&wv_table, &wv_dag, &wv_pub, &[], &[], 16, 4096).unwrap();
+    let wv_cols = compile_whir_ver_trace_to_air(&wv_dag, &wv_tr, 15);
+    let mut wv_tuples = whir_ver_boundary_tuples(&wv_dag.digest_64, wv_dag.entries.len(), 16);
+    for (&io_idx, &u) in &wv_pub {
+        wv_tuples.push((
+            1,
+            vec![
+                Val::from_u64(whir_prover::gadgets::TAG_PUB_IO),
+                Val::from_u64(io_idx),
+                Val::from_u64(u[0] as u64),
+                Val::from_u64(u[1] as u64),
+                Val::from_u64(u[2] as u64),
+                Val::from_u64(u[3] as u64),
+            ],
+        ));
+    }
+    let wv_air = WhirVerAir::new(b"cuda-whir-ver".to_vec(), wv_tuples, wv_table);
+    let wv_params = WhirParams {
+        log_n: 15,
+        num_cols: 20,
+        initial_log_inv_rate: 4,
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: 3,
+        ood_samples: 2,
+        query_pow_bits: 4,
+        queries: vec![6, 5, 4, 4],
+    };
+    let (wt_cpu, wtr_cpu, _) =
+        prove_air_transparent(&wv_air, &wv_params, &wv_cols, WhirBackend::Cpu, Some(4));
+    let (wt_gpu, wtr_gpu, _) =
+        prove_air_transparent(&wv_air, &wv_params, &wv_cols, WhirBackend::Cuda, Some(4));
+    assert_eq!(wtr_gpu, wtr_cpu);
+    assert_eq!(wt_gpu, wt_cpu, "CUDA WhirVerAir transparent proof must match CPU bit-for-bit");
+    let (wz_cpu, wzr_cpu, _) =
+        prove_air_zk_seeded(&wv_air, &wv_params, &wv_cols, WhirBackend::Cpu, Some(4), Some(&seed));
+    let (wz_gpu, wzr_gpu, _) =
+        prove_air_zk_seeded(&wv_air, &wv_params, &wv_cols, WhirBackend::Cuda, Some(4), Some(&seed));
+    assert_eq!(wzr_gpu, wzr_cpu);
+    assert_eq!(wz_gpu, wz_cpu, "CUDA WhirVerAir seeded ZK proof must match CPU bit-for-bit");
+    assert_eq!(verify_air_zk(&wv_air, &wv_params, &wz_gpu).unwrap().0, wzr_gpu);
 }

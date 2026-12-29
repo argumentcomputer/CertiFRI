@@ -104,6 +104,9 @@ pub const TAG_ROM_HASH_CHAIN: u64 = 19;
 pub const TAG_B2_CALL: u64 = 20;
 pub const TAG_B2_MERKLE_CALL: u64 = 21;
 pub const TAG_PACK_CALL: u64 = 22;
+pub const TAG_FSM_EXEC: u64 = 23;
+pub const TAG_PHASE_CFG: u64 = 24;
+pub const TAG_DAG_OP: u64 = 25;
 
 /// Fixed `TAG_PUB_IO` base index emitted exclusively by `d_pub` (`0x1_0000..=0x1_0004`),
 /// algebraically disjoint from statement `TAG_PUB_IO(0..15)` with zero collision assumptions!
@@ -382,6 +385,10 @@ pub trait CoreExpr:
     fn c_one() -> Self;
     fn c_u64(v: u64) -> Self;
     fn c_may_be_nonzero(self) -> bool;
+    #[inline]
+    fn c_is_symbolic() -> bool {
+        false
+    }
 }
 
 impl CoreExpr for Ext5 {
@@ -417,17 +424,17 @@ pub fn bus_fp_gen<T: CoreExpr>(tag: u64, vals: &[T], beta_bus: T) -> T {
 
 
 #[inline]
-fn lo32_ext<T: CoreExpr>(b: &[T]) -> T {
+pub(crate) fn lo32_ext<T: CoreExpr>(b: &[T]) -> T {
     b[0] + T::c_u64(256) * b[1] + T::c_u64(65536) * b[2] + T::c_u64(16_777_216) * b[3]
 }
 
 #[inline]
-fn hi32_ext<T: CoreExpr>(b: &[T]) -> T {
+pub(crate) fn hi32_ext<T: CoreExpr>(b: &[T]) -> T {
     b[4] + T::c_u64(256) * b[5] + T::c_u64(65536) * b[6] + T::c_u64(16_777_216) * b[7]
 }
 
 #[inline]
-fn byte_u64(w: u64, j: usize) -> u64 {
+pub(crate) fn byte_u64(w: u64, j: usize) -> u64 {
     (w >> (8 * j)) & 0xFF
 }
 
@@ -459,7 +466,7 @@ pub fn eq4_table_gen<T: CoreExpr>(r_slot: &[T; 4]) -> [T; 16] {
 
 /// Evaluates `eq_2(z_hi[0..2], L)` for `L ∈ 0..4` (`lane = x_2 + 2 * x_3`).
 #[inline]
-fn eq_lanes<T: CoreExpr>(z_hi: &[T]) -> [T; 4] {
+pub(crate) fn eq_lanes<T: CoreExpr>(z_hi: &[T]) -> [T; 4] {
     let x2 = z_hi[0];
     let x3 = z_hi[1];
     let om2 = T::c_one() - x2;
@@ -469,7 +476,7 @@ fn eq_lanes<T: CoreExpr>(z_hi: &[T]) -> [T; 4] {
 
 /// Evaluates algebraic half-round `h(g) = Σ_{j=0}^{m_hi-3} 2^j z_hi[2 + j]` (strictly degree 1).
 #[inline]
-fn algebraic_h<T: CoreExpr>(z_hi: &[T]) -> T {
+pub(crate) fn algebraic_h<T: CoreExpr>(z_hi: &[T]) -> T {
     let mut acc = T::c_zero();
     let mut p2 = 1u64;
     for &bit in &z_hi[2..] {
@@ -481,7 +488,7 @@ fn algebraic_h<T: CoreExpr>(z_hi: &[T]) -> T {
 
 /// Evaluates multilinear `(u_j(g), v_j(g), w_j(g))` for `ByteXorLut(2^16)` (`j ∈ 0..16`).
 #[inline]
-fn xor_lut_triple<T: CoreExpr>(z_hi: &[T], j: usize) -> (T, T, T) {
+pub(crate) fn xor_lut_triple<T: CoreExpr>(z_hi: &[T], j: usize) -> (T, T, T) {
     let z = |idx: usize| z_hi.get(idx).copied().unwrap_or(T::c_zero());
     let mut u = T::c_zero();
     for k in 0..8usize {
@@ -511,7 +518,7 @@ fn xor_lut_triple<T: CoreExpr>(z_hi: &[T], j: usize) -> (T, T, T) {
 }
 
 /// Evaluates multilinear `DomH0Lut(32)` tuple `(dom_id, h6_lo, h6_hi, h7_lo, h7_hi)` from `z_hi[0..5]`.
-fn dom_h0_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> [T; 5] {
+pub(crate) fn dom_h0_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> [T; 5] {
     let mut eq5 = [T::c_one(); 32];
     for bit in 0..5usize {
         let r = z_hi.get(bit).copied().unwrap_or(T::c_zero());
@@ -537,7 +544,7 @@ fn dom_h0_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> [T; 5] {
 }
 
 /// Evaluates multilinear `ConstExt5Lut(8)` tuple `(reg_id, c0)` from `z_hi[0..3]`.
-fn const_ext5_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> (T, T) {
+pub(crate) fn const_ext5_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> (T, T) {
     let mut eq3 = [T::c_one(); 8];
     for bit in 0..3usize {
         let r = z_hi.get(bit).copied().unwrap_or(T::c_zero());
@@ -569,12 +576,12 @@ fn const_ext5_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> (T, T) {
 }
 
 #[inline]
-fn comb_pair<T: CoreExpr>(n0: T, d0: T, n1: T, d1: T) -> (T, T) {
+pub(crate) fn comb_pair<T: CoreExpr>(n0: T, d0: T, n1: T, d1: T) -> (T, T) {
     (n0 * d1 + n1 * d0, d0 * d1)
 }
 
 #[inline]
-fn comb_triple<T: CoreExpr>(n0: T, d0: T, n1: T, d1: T, n2: T, d2: T) -> (T, T) {
+pub(crate) fn comb_triple<T: CoreExpr>(n0: T, d0: T, n1: T, d1: T, n2: T, d2: T) -> (T, T) {
     let d12 = d1 * d2;
     let num = n0 * d12 + n1 * (d0 * d2) + n2 * (d0 * d1);
     let den = d0 * d12;
@@ -583,7 +590,7 @@ fn comb_triple<T: CoreExpr>(n0: T, d0: T, n1: T, d1: T, n2: T, d2: T) -> (T, T) 
 
 /// Evaluates `a * b + d` in `GoldilocksExt5 = Fp[X]/(X^5 - 3)` (degree 2 in `(a, b, d)`).
 #[inline]
-fn ext5_fma_coords<T: CoreExpr>(a: &[T], b: &[T], d: &[T]) -> [T; 5] {
+pub(crate) fn ext5_fma_coords<T: CoreExpr>(a: &[T], b: &[T], d: &[T]) -> [T; 5] {
     let three = T::c_u64(3);
     [
         d[0] + a[0] * b[0] + three * (a[1] * b[4] + a[2] * b[3] + a[3] * b[2] + a[4] * b[1]),

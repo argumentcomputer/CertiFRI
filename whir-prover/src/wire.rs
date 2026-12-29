@@ -33,8 +33,11 @@ pub const WHIR_ENVELOPE_HEADER_LEN: usize = 141;
 /// Bound `CertiWHIR` envelope schema version (`2`, rejecting unbound `v1` stubs fail-closed).
 pub const WHIR_ENVELOPE_VERSION_V2: u8 = 2;
 
-/// Strict `< 500 KiB` (`< 512,000 B`) outer envelope size ceiling (closes `audit-w3-helium` P2-1).
-pub const WHIR_MAX_ENVELOPE_BYTES: usize = 500 * 1024;
+/// Strict `< 550 KiB` (`< 560,000 B`) outer envelope size ceiling for `F9 05` ZK (`m_4 = 23`, Option A `#1295`).
+pub const WHIR_MAX_ENVELOPE_BYTES: usize = 560_000;
+
+/// Strict `< 500 KiB` (`< 512,000 B`) outer envelope size ceiling kept for `F9 04` Transparent (`#1295`).
+pub const WHIR_MAX_TRANSPARENT_ENVELOPE_BYTES: usize = 500 * 1024;
 
 /// Extension degree byte for `GoldilocksExt5`.
 pub const EXT_DEGREE_FP5: u8 = 5;
@@ -92,7 +95,7 @@ impl Hop3Tier {
     }
 }
 
-/// Canonical 141-byte `WhirEnvelopeHeader` v2 (`whir-d2-interface-spec.md` §5).
+/// Canonical 141-byte `WhirEnvelopeHeader` v2 (`whir-d2-interface-spec.md` §5 & §8.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WhirEnvelopeHeaderV2 {
     pub zk: bool,
@@ -102,13 +105,16 @@ pub struct WhirEnvelopeHeaderV2 {
     pub num_cols: u8,
     pub fixed_outer_shape: bool,
     pub hop3_tier: Hop3Tier,
+    /// `flags` bit 3 (`0x08`): `true` when `Hop 4b` (`m=22` ZK) verifies `Hop 4a` (`m=24` trans).
+    pub via_m24_bridge: bool,
     pub salt_bytes: u8,
     pub inner_vk_digest_64: Digest64,
     pub claim_digest_64: Digest64,
 }
 
 impl WhirEnvelopeHeaderV2 {
-    /// Constructs a canonical v2 envelope header (deriving `salt_bytes` from `zk`).
+    /// Constructs a canonical direct (`via_m24_bridge = false`) v2 envelope header
+    /// (deriving `salt_bytes` from `zk`).
     #[allow(clippy::too_many_arguments)]
     pub const fn new(
         zk: bool,
@@ -129,10 +135,18 @@ impl WhirEnvelopeHeaderV2 {
             num_cols,
             fixed_outer_shape,
             hop3_tier,
+            via_m24_bridge: false,
             salt_bytes: if zk { ZK_LEAF_SALT_BYTES as u8 } else { 0 },
             inner_vk_digest_64,
             claim_digest_64,
         }
+    }
+
+    /// Returns a copy with `flags` bit 3 (`via_m24_bridge`) set to `via_m24_bridge`.
+    #[inline]
+    pub const fn with_m24_bridge(mut self, via_m24_bridge: bool) -> Self {
+        self.via_m24_bridge = via_m24_bridge;
+        self
     }
 
     #[inline]
@@ -152,17 +166,22 @@ impl WhirEnvelopeHeaderV2 {
             return Err(WireError::InvalidEnvelope("transparent envelope requires saltBytes=0"));
         }
         if enforce_prod_geometry {
-            let expected_qpow = if self.zk {
-                match self.preset {
+            let valid = if self.zk {
+                let expected_qpow = match self.preset {
                     WhirEnvelopePreset::V7J => 32,
                     WhirEnvelopePreset::Cdhz25 => 34,
-                }
+                };
+                self.log_n == 23 && self.num_cols == 20 && self.query_pow_bits == expected_qpow
             } else {
-                28
+                self.num_cols == 20
+                    && ((self.log_n == 23 && self.query_pow_bits == 28)
+                        || (self.log_n == 24
+                            && self.query_pow_bits == 32
+                            && !self.via_m24_bridge))
             };
-            if self.log_n != 22 || self.num_cols != 20 || self.query_pow_bits != expected_qpow {
+            if !valid {
                 return Err(WireError::InvalidEnvelope(
-                    "production Hop-4 v2 envelope requires logN=22, numCols=20, qpow=32(v7-J ZK)/34(CDHZ25 ZK)/28(trans)",
+                    "production Hop-4 v2 envelope requires (m=23, C=20, qpow=32/34 ZK or 28 trans) or (m=24, C=20, qpow=32 trans)",
                 ));
             }
         } else if self.log_n == 0 || self.log_n > 30 || self.num_cols == 0 || self.query_pow_bits >= 64 {
@@ -177,7 +196,9 @@ impl WhirEnvelopeHeaderV2 {
         out[6..8].copy_from_slice(&self.log_n.to_le_bytes());
         out[8] = self.query_pow_bits;
         out[9] = self.num_cols;
-        out[10] = u8::from(self.fixed_outer_shape) | (self.hop3_tier.code() << 1);
+        out[10] = u8::from(self.fixed_outer_shape)
+            | (self.hop3_tier.code() << 1)
+            | (u8::from(self.via_m24_bridge) << 3);
         out[11] = WHIR_ENVELOPE_VERSION_V2;
         out[12] = self.salt_bytes;
         out[13..77].copy_from_slice(&digest64_to_bytes(&self.inner_vk_digest_64));
@@ -186,7 +207,8 @@ impl WhirEnvelopeHeaderV2 {
     }
 
     /// Decodes and validates a 141-byte `WhirEnvelopeHeaderV2` fail-closed.
-    /// When `enforce_cap = true`, enforces **strict** `bytes.len() < 512_000` (`500 KiB`).
+    /// When `enforce_cap = true`, enforces **strict** `< 560,000 B` for `F9 05` ZK and
+    /// **strict** `< 512,000 B` (`< 500 KiB`) for `F9 04` Transparent (Option A `#1295`).
     pub fn decode(
         bytes: &[u8],
         enforce_prod_geometry: bool,
@@ -194,12 +216,6 @@ impl WhirEnvelopeHeaderV2 {
     ) -> Result<Self, WireError> {
         if bytes.len() < WHIR_ENVELOPE_HEADER_LEN {
             return Err(WireError::TruncatedHeader);
-        }
-        if enforce_cap && bytes.len() >= WHIR_MAX_ENVELOPE_BYTES {
-            return Err(WireError::EnvelopeOversized {
-                size: bytes.len(),
-                cap: WHIR_MAX_ENVELOPE_BYTES,
-            });
         }
         let hdr4: [u8; 4] = bytes[0..4].try_into().unwrap();
         let zk = if hdr4 == HEADER_TRANSPARENT {
@@ -212,6 +228,17 @@ impl WhirEnvelopeHeaderV2 {
                 got: hdr4,
             });
         };
+        let cap = if zk {
+            WHIR_MAX_ENVELOPE_BYTES
+        } else {
+            WHIR_MAX_TRANSPARENT_ENVELOPE_BYTES
+        };
+        if enforce_cap && bytes.len() >= cap {
+            return Err(WireError::EnvelopeOversized {
+                size: bytes.len(),
+                cap,
+            });
+        }
         if bytes[4] != EXT_DEGREE_FP5 {
             return Err(WireError::InvalidEnvelope("extDegree != 5"));
         }
@@ -220,16 +247,27 @@ impl WhirEnvelopeHeaderV2 {
         let log_n = u16::from_le_bytes([bytes[6], bytes[7]]);
         let query_pow_bits = bytes[8];
         let num_cols = bytes[9];
+        let flags = bytes[10];
+        if (flags & !0x0F) != 0 {
+            return Err(WireError::InvalidEnvelope("reserved header flag bits nonzero"));
+        }
+        let fixed_outer_shape = (flags & 0x01) != 0;
+        let hop3_tier = Hop3Tier::from_code((flags >> 1) & 0x03)
+            .ok_or(WireError::InvalidEnvelope("invalid hop3Tier code in flags"))?;
+        let via_m24_bridge = (flags & 0x08) != 0;
         if enforce_prod_geometry {
-            let expected_qpow = if zk {
-                match preset {
+            let valid = if zk {
+                let expected_qpow = match preset {
                     WhirEnvelopePreset::V7J => 32,
                     WhirEnvelopePreset::Cdhz25 => 34,
-                }
+                };
+                log_n == 23 && num_cols == 20 && query_pow_bits == expected_qpow
             } else {
-                28
+                num_cols == 20
+                    && ((log_n == 23 && query_pow_bits == 28)
+                        || (log_n == 24 && query_pow_bits == 32 && !via_m24_bridge))
             };
-            if log_n != 22 || num_cols != 20 || query_pow_bits != expected_qpow {
+            if !valid {
                 return Err(WireError::InvalidEnvelope(
                     "production Hop-4 v2 geometry mismatch",
                 ));
@@ -237,13 +275,6 @@ impl WhirEnvelopeHeaderV2 {
         } else if log_n == 0 || log_n > 30 || num_cols == 0 || query_pow_bits >= 64 {
             return Err(WireError::InvalidEnvelope("invalid non-prod geometry"));
         }
-        let flags = bytes[10];
-        if (flags & !0x07) != 0 {
-            return Err(WireError::InvalidEnvelope("reserved header flag bits nonzero"));
-        }
-        let fixed_outer_shape = (flags & 0x01) != 0;
-        let hop3_tier = Hop3Tier::from_code((flags >> 1) & 0x03)
-            .ok_or(WireError::InvalidEnvelope("invalid hop3Tier code in flags"))?;
         if bytes[11] != WHIR_ENVELOPE_VERSION_V2 {
             return Err(WireError::InvalidEnvelope(
                 "unsupported envelopeVersion (v1 stubs rejected fail-closed; expected v2)",
@@ -269,6 +300,7 @@ impl WhirEnvelopeHeaderV2 {
             num_cols,
             fixed_outer_shape,
             hop3_tier,
+            via_m24_bridge,
             salt_bytes,
             inner_vk_digest_64: bytes_to_digest64(&vk_bytes),
             claim_digest_64: bytes_to_digest64(&cl_bytes),

@@ -860,16 +860,50 @@ fn option_d2_production_rom_digests_deterministic() {
     assert_eq!(h3_spec.prog_rom_digest_64, h3_prod.prog_rom_digest_64);
     assert_eq!(h3_spec.rom_len, h3_prod.prog.len());
     assert_eq!(h3_spec.mem_size, h3_prod.mem_size);
+    assert_eq!(
+        h3_prod.prog.len(),
+        whir_prover::hop3_v7_aggr_air::HOP3_CDHZ25_PROG_ROM_LEN
+    );
+    assert_eq!(
+        h3_prod.mem_size,
+        whir_prover::hop3_v7_aggr_air::HOP3_CDHZ25_MEM_SIZE
+    );
+    assert_eq!(
+        hex64(&h3_prod.prog_rom_digest_64),
+        whir_prover::hop3_v7_aggr_air::HOP3_CDHZ25_PROG_ROM_DIGEST64_HEX,
+        "Hop3(cdhz25) compiled progRomDigest64 diverged from pinned §8.7 constant!"
+    );
     eprintln!(
         "[ROM] Hop3(cdhz25)   rom_len={:5} mem={:5} digest={}",
         h3_prod.prog.len(),
         h3_prod.mem_size,
         hex64(&h3_prod.prog_rom_digest_64)
     );
-    for (name, tier) in [
-        ("Hop4(Shard1)", Hop3Tier::Shard1),
-        ("Hop4(Shards5)", Hop3Tier::Shards5),
-        ("Hop4(Shards8)", Hop3Tier::Shards8),
+    for (name, tier, exp_lut, exp_dag, exp_mem, exp_hex) in [
+        (
+            "Hop4(Shard1)",
+            Hop3Tier::Shard1,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARD1_PHASE_LUT_LEN,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARD1_DAG_LEN,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARD1_MEM_SIZE,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARD1_DAG_DIGEST64_HEX,
+        ),
+        (
+            "Hop4(Shards5)",
+            Hop3Tier::Shards5,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS5_PHASE_LUT_LEN,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS5_DAG_LEN,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS5_MEM_SIZE,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS5_DAG_DIGEST64_HEX,
+        ),
+        (
+            "Hop4(Shards8)",
+            Hop3Tier::Shards8,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS8_PHASE_LUT_LEN,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS8_DAG_LEN,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS8_MEM_SIZE,
+            whir_prover::hop4_whir_ver_air::HOP4_DIRECT_SHARDS8_DAG_DIGEST64_HEX,
+        ),
     ] {
         let hp = hop3_params_for_tier(tier);
         let c1 = build_prog_verify_whir(&hp, &h3_spec);
@@ -877,6 +911,14 @@ fn option_d2_production_rom_digests_deterministic() {
         assert_eq!(c1.dag.digest_64, c2.dag.digest_64);
         assert_eq!(c1.dag.entries.len() % 8, 0);
         assert!(c1.phase_table.len() <= PHASE_LUT_SIZE);
+        assert_eq!(c1.phase_table.len(), exp_lut);
+        assert_eq!(c1.dag.entries.len(), exp_dag);
+        assert_eq!(c1.mem_size, exp_mem);
+        assert_eq!(
+            hex64(&c1.dag.digest_64),
+            exp_hex,
+            "{name} compiled innerDagDigest64 diverged from pinned §8.7 constant!"
+        );
         eprintln!(
             "[DAG] {name:14} phase_lut={:4} dag_entries={:5} mem={:5} digest={}",
             c1.phase_table.len(),
@@ -899,6 +941,23 @@ fn option_d2_production_rom_digests_deterministic() {
         },
     );
     assert!(h4b_c.phase_table.len() <= PHASE_LUT_SIZE);
+    assert_eq!(
+        h4b_c.phase_table.len(),
+        whir_prover::hop4_whir_ver_air::HOP4B_BRIDGED_SHARDS8_V7J_PHASE_LUT_LEN
+    );
+    assert_eq!(
+        h4b_c.dag.entries.len(),
+        whir_prover::hop4_whir_ver_air::HOP4B_BRIDGED_SHARDS8_V7J_DAG_LEN
+    );
+    assert_eq!(
+        h4b_c.mem_size,
+        whir_prover::hop4_whir_ver_air::HOP4B_BRIDGED_SHARDS8_V7J_MEM_SIZE
+    );
+    assert_eq!(
+        hex64(&h4b_c.dag.digest_64),
+        whir_prover::hop4_whir_ver_air::HOP4B_BRIDGED_SHARDS8_V7J_DAG_DIGEST64_HEX,
+        "Hop4b(m24-br) compiled innerDagDigest64 diverged from pinned §8.7 constant!"
+    );
     eprintln!(
         "[DAG] Hop4b(m24-br)  phase_lut={:4} dag_entries={:5} mem={:5} digest={}",
         h4b_c.phase_table.len(),

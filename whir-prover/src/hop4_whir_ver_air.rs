@@ -67,6 +67,30 @@ pub const HOP4_PUB_IO_DOMAIN: &[u8; 16] = b"ix/whir/hop4/v2\0";
 /// Domain-separation prefix for `Hop 4a` `m = 24` transparent VK digest (`19 B`, `#1275`/`#1277`).
 pub const HOP4A_VK_DIGEST_DOMAIN: &[u8; 19] = b"ix/whir/hop4avk/v2\0";
 
+/// Pinned production `Hop 4` direct `Shard1` (`m_3=24, b0=8`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
+pub const HOP4_DIRECT_SHARD1_PHASE_LUT_LEN: usize = 2_000;
+pub const HOP4_DIRECT_SHARD1_DAG_LEN: usize = 3_488;
+pub const HOP4_DIRECT_SHARD1_MEM_SIZE: usize = 6_988;
+pub const HOP4_DIRECT_SHARD1_DAG_DIGEST64_HEX: &str = "4b18282ed3d43b302c51e14ded97f613a6454cfa99870d5463dbd5eaa1447afeabe2b6b5695a8dea2e3c34e005239370db4f3b9599df0a7505445592bc79ef9c";
+
+/// Pinned production `Hop 4` direct `Shards5` (`m_3=26, b0=5`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
+pub const HOP4_DIRECT_SHARDS5_PHASE_LUT_LEN: usize = 2_000;
+pub const HOP4_DIRECT_SHARDS5_DAG_LEN: usize = 3_512;
+pub const HOP4_DIRECT_SHARDS5_MEM_SIZE: usize = 8_524;
+pub const HOP4_DIRECT_SHARDS5_DAG_DIGEST64_HEX: &str = "23b3959e827d68dee0fddaf327fd5a2d73a8918e099d86689b473520d6d6205830109fd360028fc4696f0761b631703ff6739a0e4dddee70a26b449ab85f9b18";
+
+/// Pinned production `Hop 4` direct `Shards8` (`m_3=27, b0=5`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
+pub const HOP4_DIRECT_SHARDS8_PHASE_LUT_LEN: usize = 2_000;
+pub const HOP4_DIRECT_SHARDS8_DAG_LEN: usize = 3_528;
+pub const HOP4_DIRECT_SHARDS8_MEM_SIZE: usize = 8_524;
+pub const HOP4_DIRECT_SHARDS8_DAG_DIGEST64_HEX: &str = "ec60bdfa2749385da6c0716b7c51efafa86d3651ba606c00d499c3fc1cde3ac5d3f2754a67a73fe5ef859aa99978059861f674e5faab18c347418873f1cad2b7";
+
+/// Pinned production `Hop 4b` bridged (`Shards8` -> `Hop 4a m=24 v7-J`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
+pub const HOP4B_BRIDGED_SHARDS8_V7J_PHASE_LUT_LEN: usize = 2_006;
+pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_LEN: usize = 8_688;
+pub const HOP4B_BRIDGED_SHARDS8_V7J_MEM_SIZE: usize = 6_988;
+pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_DIGEST64_HEX: &str = "1048549a53d0afe0ddc3b2bcb89c4225ceea08e2727de3035b532c9bb413dee96a679274d762ef649feb312b9ac6b32fe91ba12fe2d9cab870b1aee94495d870";
+
 /// Computes canonical `hop4aVkDigest64 = WHIR_TX_INIT(b"ix/whir/hop4avk/v2\0" ||
 /// hop4a_params.encode_seed_header(F9 04, 0) || innerVkDigest64 || hop3VkDigest64)`.
 pub fn compute_hop4a_vk_digest64(

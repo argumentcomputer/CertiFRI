@@ -744,8 +744,9 @@ theorem rotr63_split7_sound (b1 c2 b2 t : Fin 8 → Nat)
 def IsByteWord (u : Fin 8 → Goldilocks) (bytes : Fin 8 → Nat) : Prop :=
   ∀ j : Fin 8, bytes j < 256 ∧ Goldilocks.toZMod (u j) = (bytes j : GoldilocksField)
 
-/-- Witnessed validity of one `s_G = 1` macro-row after `ByteXorLut` & `Carry4Lut` LogUp-GKR
-balance (with all 32 `TAG_XOR` lookups genuine byte-XORs and `TAG_CARRY4` in `{0, 1, 2}^4`). -/
+/-- Witnessed validity of one `s_G = 1` macro-row **conditioned on** `ByteXorLut` & `Carry4Lut`
+LogUp-GKR bus membership (all 32 `TAG_XOR` lookups genuine byte-XORs and `TAG_CARRY4` in `{0, 1, 2}^4`).
+Proves exact algebraic refinement of one quarter-round `G` to `Blake2b.mix` given those bus bindings. -/
 structure ValidGCallRow (w : MacroRow Goldilocks) (sIn : ShiftIn Goldilocks)
     (aIn bIn cIn dIn a2 b2 c2 d2 : Fin 8 → Nat) (xLo xHi yLo yHi : Nat) : Type where
   sel_g    : selG w = 1
@@ -820,8 +821,7 @@ theorem gCall_refines_mix {w : MacroRow Goldilocks} {sIn : ShiftIn Goldilocks}
   have ht_ex : ∀ j : Fin 8, ∃ n : Nat, n ≤ 1 ∧ Goldilocks.toZMod (gSplitT w j) = (n : GoldilocksField) :=
     fun j => hboolOf _ (hmem _ (by
       unfold gCallResiduals; dsimp only
-      exact List.mem_append.mpr (Or.inl (List.mem_append.mpr
-        (Or.inr (List.mem_map.mpr ⟨j, List.mem_finRange j, rfl⟩))))))
+      exact List.mem_append.mpr (Or.inr (List.mem_map.mpr ⟨j, List.mem_finRange j, rfl⟩))))
   choose t ht_le ht_eq using ht_ex
   -- Step 1: a1 = aIn + bIn + x, d1 = rotr32(dIn ^ a1)
   have hStep1A : u64OfBytes hv.a1 = u64OfBytes aIn + u64OfBytes bIn + u64OfHalves xLo xHi := by
@@ -988,7 +988,14 @@ private theorem mod4_xor2_lt8 (g : Nat) : (g % 4) ^^^ 2 < 8 :=
   fin4_xor2_lt8 ⟨g % 4, Nat.mod_lt _ (by decide)⟩
 
 /-- Full 26-half-round witness bundle for one `BLAKE2b-512` compression at even `hInit`
-(`h = hInit + 0 .. hInit + 25`, 4 lanes each = 104 macro-rows = 416 base rows). -/
+(`h = hInit + 0 .. hInit + 25`, 4 lanes each = 104 macro-rows = 416 base rows).
+
+**Explicit Proof Boundary:** This structure packages the extracted row-level bindings
+(`h_init_*`, `h_col_step`, `h_diag_step`, `h_fin_carry`, `h_fin_xor`, `h_fin_out`) produced by
+`LogUp-GKR` bus balance (`TAG_XOR`, `TAG_CARRY4`, `TAG_MSG_PAIR`, `TAG_B2_HCARRY`, `TAG_B2_OUT`)
+and the shift-batching sumcheck (`shiftInAt`). Extracting this structure directly from a raw
+verified `air_section` byte stream is an explicit proof boundary; conditioned on it,
+`blake2b512Air_refines_compress` unconditionally proves exact RFC 7693 `BLAKE2b-512` equivalence. -/
 structure ValidBlake2bCompression (trace : Nat → MacroRow Goldilocks) (hInit : Nat)
     (hIn : Digest64) (m : Blake2b.Block) (tLo : Nat) (isLast : Bool) (hOut : Digest64) : Type where
   hInit_even : hInit % 2 = 0
@@ -1117,11 +1124,25 @@ theorem b2Init_boundary_implies_iv (g : Nat) (xHi : Array Goldilocks) (w : Macro
     ⟨fun r hr => hxy r (List.mem_append_left _ hr),
      fun r hr => hxy r (List.mem_append_right _ hr)⟩
   unfold b2BoundaryResiduals at hres; dsimp only at hres
-  obtain ⟨hp1, hd2L3⟩ := hmem hres
-  obtain ⟨hp2, hd2L2⟩ := hmem hp1
-  obtain ⟨hp3, hd2L1Hi⟩ := hmem hp2
-  obtain ⟨hp4, hd2L0⟩ := hmem hp3
-  obtain ⟨_, hc2Iv⟩ := hmem hp4
+  obtain ⟨hp1, hd2Iv⟩ := hmem hres
+  obtain ⟨_, hc2Iv⟩ := hmem hp1
+  have hd2L0 : ∀ j : Fin 8,
+      selBInit w * eqLane ⟨0, by decide⟩ (xHi.getD 0 0) (xHi.getD 1 0) *
+        (gD2 w j - fieldOfNat (ivByteNat 7 j)) = Goldilocks.zero := fun j =>
+    hd2Iv _ (List.mem_flatMap.mpr ⟨j, List.mem_finRange j, by by_cases hj : j.val ≥ 4 <;> simp [hj]⟩)
+  have hd2L1Hi : ∀ (j : Fin 8), j.val ≥ 4 →
+      selBInit w * eqLane ⟨1, by decide⟩ (xHi.getD 0 0) (xHi.getD 1 0) *
+        (gD2 w j - fieldOfNat (ivByteNat 4 j)) = Goldilocks.zero := fun j hj =>
+    hd2Iv _ (List.mem_flatMap.mpr ⟨j, List.mem_finRange j, by simp [hj]⟩)
+  have hd2L2 : ∀ j : Fin 8,
+      selBInit w * eqLane ⟨2, by decide⟩ (xHi.getD 0 0) (xHi.getD 1 0) *
+        (gD2 w j - fieldOfNat (ivByteNat 5 j)) = Goldilocks.zero := fun j =>
+    hd2Iv _ (List.mem_flatMap.mpr ⟨j, List.mem_finRange j, by by_cases hj : j.val ≥ 4 <;> simp [hj]⟩)
+  have hd2L3 : ∀ j : Fin 8,
+      selBInit w * eqLane ⟨3, by decide⟩ (xHi.getD 0 0) (xHi.getD 1 0) *
+        (gD2 w j - (((1 : Goldilocks) - b2InitF0 w) * fieldOfNat (ivByteNat 6 j) +
+          b2InitF0 w * fieldOfNat (255 - ivByteNat 6 j))) = Goldilocks.zero := fun j =>
+    hd2Iv _ (List.mem_flatMap.mpr ⟨j, List.mem_finRange j, by by_cases hj : j.val ≥ 4 <;> simp [hj]⟩)
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · -- `c2 = IV[L ^ 2]`
     have hcb : ∀ j : Fin 8, c2 j = ivByteNat ⟨(g % 4) ^^^ 2, mod4_xor2_lt8 g⟩ j := fun j => by
@@ -1147,7 +1168,7 @@ theorem b2Init_boundary_implies_iv (g : Nat) (xHi : Array Goldilocks) (w : Macro
     intro h0
     dsimp only at h0
     have hdb : ∀ j : Fin 8, d2 j = ivByteNat 7 j := fun j => by
-      have hj := hd2L0 _ (List.mem_map.mpr ⟨j, List.mem_finRange j, rfl⟩)
+      have hj := hd2L0 j
       have hz := congrArg Goldilocks.toZMod hj
       simp only [Goldilocks.toZMod_mul, Goldilocks.toZMod_sub, toZMod_fieldOfNat,
         gl_toZMod_zero, (toZMod_eq_one_iff _).mpr hsBI, one_mul, heqLane, h0,
@@ -1183,10 +1204,7 @@ theorem b2Init_boundary_implies_iv (g : Nat) (xHi : Array Goldilocks) (w : Macro
     · dsimp only [tLoArr]; simp only [hj4, ↓reduceDIte]
       exact hxorIv4 h1 ⟨j.val, hj4⟩
     · dsimp only [tLoArr]; simp only [hj4, ↓reduceDIte, Nat.xor_zero]
-      let k : Fin 4 := ⟨j.val - 4, by omega⟩
-      have hj := hd2L1Hi _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩)
-      have hjeq : (⟨4 + k.val, by omega⟩ : Fin 8) = j := by ext; dsimp [k]; omega
-      rw [hjeq] at hj
+      have hj := hd2L1Hi j (by omega)
       have hz := congrArg Goldilocks.toZMod hj
       simp only [Goldilocks.toZMod_mul, Goldilocks.toZMod_sub, toZMod_fieldOfNat,
         gl_toZMod_zero, (toZMod_eq_one_iff _).mpr hsBI, one_mul, heqLane, h1,
@@ -1196,7 +1214,7 @@ theorem b2Init_boundary_implies_iv (g : Nat) (xHi : Array Goldilocks) (w : Macro
     intro h2
     dsimp only at h2
     have hdb : ∀ j : Fin 8, d2 j = ivByteNat 5 j := fun j => by
-      have hj := hd2L2 _ (List.mem_map.mpr ⟨j, List.mem_finRange j, rfl⟩)
+      have hj := hd2L2 j
       have hz := congrArg Goldilocks.toZMod hj
       simp only [Goldilocks.toZMod_mul, Goldilocks.toZMod_sub, toZMod_fieldOfNat,
         gl_toZMod_zero, (toZMod_eq_one_iff _).mpr hsBI, one_mul, heqLane, h2,
@@ -1219,7 +1237,7 @@ theorem b2Init_boundary_implies_iv (g : Nat) (xHi : Array Goldilocks) (w : Macro
     refine u64OfBytes_xor (fun j => ivByteNat 6 j) fMaskBytes d2 (hiv_lt 6) hfMask_lt
       (fun j => (hd2 j).1) ?_
     intro j
-    have hj := hd2L3 _ (List.mem_map.mpr ⟨j, List.mem_finRange j, rfl⟩)
+    have hj := hd2L3 j
     have hz := congrArg Goldilocks.toZMod hj
     simp only [Goldilocks.toZMod_mul, Goldilocks.toZMod_sub, Goldilocks.toZMod_add,
       Goldilocks.toZMod_one, toZMod_fieldOfNat, gl_toZMod_zero,
@@ -1466,7 +1484,8 @@ theorem gCall_pred_sound (trace : Nat → MacroRow Goldilocks) (h : Nat) (L : Fi
       Goldilocks.toZMod ((shiftInAt trace h L.val).sBInitPrev r) = 1 := fun r => by
     have hr := hRes _ (by
       unfold gCallResiduals
-      exact List.mem_append.mpr (Or.inr (List.mem_map.mpr ⟨r, List.mem_finRange r, rfl⟩)))
+      exact List.mem_append.mpr (Or.inl (List.mem_append.mpr
+        (Or.inl (List.mem_map.mpr ⟨r, List.mem_finRange r, rfl⟩)))))
     have hz := congrArg Goldilocks.toZMod hr
     rw [Goldilocks.toZMod_mul, Goldilocks.toZMod_sub, Goldilocks.toZMod_sub,
       Goldilocks.toZMod_one, gl_toZMod_zero, (toZMod_eq_one_iff _).mpr hsG, one_mul] at hz
@@ -1557,10 +1576,11 @@ Across BOTH `CoreChipAir` v2 (`Hop 3`) and `WhirVerAir` (`Hop 4` / `Hop 4a` / `H
 1. Top-level selectors `(selG, selBInit, selBFin)` are mutually exclusive Boolean bits,
 2. Every `s_G` row satisfies `gCallResiduals = 0` and every `s_B_fin` row satisfies
    `b2FinPredResiduals = 0` under `shiftInAt trace h L` (`w_shift[32..40]`), AND
-3. `TAG_B2_HCARRY` LogUp balance pairs `B2Init(h, L)` ↔ `B2Fin(h + 25, L)` & `B2Fin(h + 25, (L+1)%4)`
-   for all `h < HMax`,
+3. Hypothesis `hCarry` holds (capturing the `TAG_B2_HCARRY` LogUp pairing between `B2Init(h, L)`
+   and `B2Fin(h + 25, L)`, `B2Fin(h + 25, (L+1)%4)` for all `h < HMax`; extracting `hCarry` from
+   `Model.Balanced` over `b2InitLeaves`/`b2FinLeaves` is an explicit bus-extraction boundary),
 then EVERY `B2Fin(hFin, L₀)` row (`hFin < HMax`) forces an **unbroken, all-4-lane 26-step
-`B2Init(hFin - 25) → 24×G(hFin - 24 .. hFin - 1) → B2Fin(hFin)` chain**, closing P0-1 unconditionally! -/
+`B2Init(hFin - 25) → 24×G(hFin - 24 .. hFin - 1) → B2Fin(hFin)` chain**, closing P0-1 algebraically! -/
 theorem p0_1_blake2b_unbroken_26_step_chains (HMax : Nat) (trace : Nat → MacroRow Goldilocks)
     (hPart : ∀ g,
       (selG (trace g) = 0 ∨ selG (trace g) = 1) ∧
@@ -1714,7 +1734,21 @@ theorem laneRotP1OfBits_bool (b2 b3 : Bool) :
     laneRotP1OfBits arr = Goldilocks.ofNat ((L + 1) % 4) := by
   cases b2 <;> cases b3 <;> decide
 
+/-- **Helium QC P2-3 Closure:** `blake2bSigma` (used in `msgScheduleLeaves`) and `sigmaIdx`
+(used in `ValidBlake2bCompression`) are identically equal on all `12` RFC 7693 rounds × `16` slots. -/
+theorem blake2bSigma_eq_sigmaIdx (r : Fin 12) (idx : Fin 16) :
+    blake2bSigma r.val idx.val = sigmaIdx r.val idx := by
+  fin_cases r <;> fin_cases idx <;> decide
+
 /-! ## 7. Axiom Audit Fences (`⊆ [propext, Classical.choice, Quot.sound]`) -/
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.Blake2b512AirSound.blake2bSigma_eq_sigmaIdx' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms blake2bSigma_eq_sigmaIdx
 
 /--
 info: 'Cryptix.CertiWHIR.Exec.Blake2b512AirSound.xorLutTriple_sound' depends on axioms: [propext,

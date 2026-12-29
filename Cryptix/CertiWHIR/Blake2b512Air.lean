@@ -418,7 +418,7 @@ def gCallResiduals (inv2_32 : EF) (w : MacroRow EF) (sIn : ShiftIn EF) : List EF
     sG * ti * (ti - 1)
   let predType := (List.finRange 4).map fun r =>
     sG * ((1 : EF) - sIn.sGPrev r - sIn.sBInitPrev r)
-  add2Carries ++ splitBits ++ predType
+  predType ++ add2Carries ++ splitBits
 
 /-- P0-1 `B2Fin` predecessor-row-type constraints (`4` polynomials, degree 2, Helium QC `#1302`/`#1303`):
 every `s_B_fin` predecessor `(pa, pb, pc, pd)` MUST be `s_G` (`s_B_fin * (1 - s_g_prev[r]) = 0`). -/
@@ -514,10 +514,6 @@ def b2BoundaryResiduals (xHi : Array EF) (w : MacroRow EF) : List EF :=
   let eL1 := eqLane ⟨1, by decide⟩ x2 x3
   let eL2 := eqLane ⟨2, by decide⟩ x2 x3
   let eL3 := eqLane ⟨3, by decide⟩ x2 x3
-  let flagRes :=
-    [ sBI * f0 * (f0 - 1),
-      sBI * x4,
-      sBF * ((1 : EF) - x4) ]
   let c2IvRes := (List.finRange 8).map fun j =>
     let ivExpect :=
       eL0 * fieldOfNat (ivByteNat 2 j) +
@@ -525,19 +521,52 @@ def b2BoundaryResiduals (xHi : Array EF) (w : MacroRow EF) : List EF :=
       eL2 * fieldOfNat (ivByteNat 0 j) +
       eL3 * fieldOfNat (ivByteNat 1 j)
     sBI * (gC2 w j - ivExpect)
-  let d2L0 := (List.finRange 8).map fun j =>
-    sBI * eL0 * (gD2 w j - fieldOfNat (ivByteNat 7 j))
-  let d2L1Hi := (List.finRange 4).map fun k =>
-    let j : Fin 8 := ⟨4 + k.val, by omega⟩
-    sBI * eL1 * (gD2 w j - fieldOfNat (ivByteNat 4 j))
-  let d2L2 := (List.finRange 8).map fun j =>
-    sBI * eL2 * (gD2 w j - fieldOfNat (ivByteNat 5 j))
-  let d2L3 := (List.finRange 8).map fun j =>
+  let d2IvRes := (List.finRange 8).flatMap fun j =>
     let iv6j : EF := fieldOfNat (ivByteNat 6 j)
     let invIv6j : EF := fieldOfNat (255 - ivByteNat 6 j)
-    let expected := ((1 : EF) - f0) * iv6j + f0 * invIv6j
-    sBI * eL3 * (gD2 w j - expected)
-  flagRes ++ c2IvRes ++ d2L0 ++ d2L1Hi ++ d2L2 ++ d2L3
+    let expected6 := ((1 : EF) - f0) * iv6j + f0 * invIv6j
+    let r0 := sBI * eL0 * (gD2 w j - fieldOfNat (ivByteNat 7 j))
+    let r2 := sBI * eL2 * (gD2 w j - fieldOfNat (ivByteNat 5 j))
+    let r3 := sBI * eL3 * (gD2 w j - expected6)
+    if j.val >= 4 then
+      [r0, sBI * eL1 * (gD2 w j - fieldOfNat (ivByteNat 4 j)), r2, r3]
+    else
+      [r0, r2, r3]
+  [sBI * x4, sBF * ((1 : EF) - x4), sBI * f0 * (f0 - 1)] ++ c2IvRes ++ d2IvRes
+
+/-- Exact Rust-order `B2Init` + `B2Fin` + P0-1 predecessor boundary residuals
+(matching `whir_ver_air.rs:407-436` & `gadgets.rs:668-695` term-for-term in `zeta`-fold order!). -/
+def b2BoundaryWithPredResiduals (xHi : Array EF) (w : MacroRow EF) (sIn : ShiftIn EF) : List EF :=
+  let sBI := selBInit w
+  let sBF := selBFin w
+  let f0 := b2InitF0 w
+  let x2 := xHi.getD 0 0
+  let x3 := xHi.getD 1 0
+  let x4 := h0OfBits xHi
+  let eL0 := eqLane ⟨0, by decide⟩ x2 x3
+  let eL1 := eqLane ⟨1, by decide⟩ x2 x3
+  let eL2 := eqLane ⟨2, by decide⟩ x2 x3
+  let eL3 := eqLane ⟨3, by decide⟩ x2 x3
+  let c2IvRes := (List.finRange 8).map fun j =>
+    let ivExpect :=
+      eL0 * fieldOfNat (ivByteNat 2 j) +
+      eL1 * fieldOfNat (ivByteNat 3 j) +
+      eL2 * fieldOfNat (ivByteNat 0 j) +
+      eL3 * fieldOfNat (ivByteNat 1 j)
+    sBI * (gC2 w j - ivExpect)
+  let d2IvRes := (List.finRange 8).flatMap fun j =>
+    let iv6j : EF := fieldOfNat (ivByteNat 6 j)
+    let invIv6j : EF := fieldOfNat (255 - ivByteNat 6 j)
+    let expected6 := ((1 : EF) - f0) * iv6j + f0 * invIv6j
+    let r0 := sBI * eL0 * (gD2 w j - fieldOfNat (ivByteNat 7 j))
+    let r2 := sBI * eL2 * (gD2 w j - fieldOfNat (ivByteNat 5 j))
+    let r3 := sBI * eL3 * (gD2 w j - expected6)
+    if j.val >= 4 then
+      [r0, sBI * eL1 * (gD2 w j - fieldOfNat (ivByteNat 4 j)), r2, r3]
+    else
+      [r0, r2, r3]
+  [sBI * x4, sBF * ((1 : EF) - x4)] ++ b2FinPredResiduals w sIn ++
+    [sBI * f0 * (f0 - 1)] ++ c2IvRes ++ d2IvRes
 
 end B2Boundary
 
@@ -803,8 +832,7 @@ def blake2bAirResiduals {EF : Type} [FieldOps EF] (inv2_32 : EF) (xHi : Array EF
   globalSelectorResiduals w ++
   sTSubSelectorResiduals w ++
   gCallResiduals inv2_32 w sIn ++
-  b2BoundaryResiduals xHi w ++
-  b2FinPredResiduals w sIn ++
+  b2BoundaryWithPredResiduals xHi w sIn ++
   carry4TableResiduals w
 
 /-- `CoreChipAir` v2 `s_T` sub-selector residuals using `selTCore` (P2-1: `s_E` removed, `W[3][18] = 0`). -/
@@ -814,7 +842,7 @@ def coreSTSubSelectorResiduals {EF : Type} [FieldOps EF] (w : MacroRow EF) : Lis
   let bools := (List.finRange 13).map fun k =>
     let sk := selTSub w k
     sT * sk * (sk - 1)
-  (sT * sSum * (sSum - 1)) :: bools
+  bools ++ [sT * sSum * (sSum - 1)]
 
 /-- `CoreChipAir` v2 `Carry4Lut` Boolean constraints using `selTCore` (P2-1). -/
 def coreCarry4TableResiduals {EF : Type} [FieldOps EF] (w : MacroRow EF) : List EF :=
@@ -830,8 +858,7 @@ def coreBlake2bAirResiduals {EF : Type} [FieldOps EF] (inv2_32 : EF) (xHi : Arra
   coreGlobalSelectorResiduals w ++
   coreSTSubSelectorResiduals w ++
   gCallResiduals inv2_32 w sIn ++
-  b2BoundaryResiduals xHi w ++
-  b2FinPredResiduals w sIn ++
+  b2BoundaryWithPredResiduals xHi w sIn ++
   coreCarry4TableResiduals w
 
 end Cryptix.CertiWHIR.Blake2b512Air

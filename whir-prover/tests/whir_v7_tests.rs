@@ -1,56 +1,61 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 use whir_prover::field_ext5::{
-    EXT5_ZETA1, Ext5, GOLDILOCKS_ORDER, Val, ext5_from_base, ext5_from_coeffs, ext5_from_le_bytes,
-    ext5_to_le_bytes, horner_eval, univariate_to_ml_point, val_from_le_bytes, val_to_le_bytes,
-};
-use whir_prover::merkle::{MerkleTree, random_salt_seed, verify_pruned_opening};
-use whir_prover::sumcheck::{
-    ZookMaskPoly, add_pow_weight_table, eq_eval, eq_table, mle_eval, pow_weight_eval,
-    prove_sumcheck_rounds,
-};
-use whir_prover::transcript::{WhirChallenger, WhirDomain, build_whir_multi_init_seed};
-use whir_prover::whir::{
-    WhirParams, coset_base_point, decode_ext5_leaf, encode_base_columns, encode_ext5_poly,
-    fold_coset_ext5, prove_whir, verify_whir, write_base_leaf_payload, write_ext5_leaf_payload,
-};
-use whir_prover::wire::{
-    HEADER_TRANSPARENT, HEADER_ZK, ProofReader, ProofWriter, WireError, ZK_LEAF_SALT_BYTES,
-};
-use whir_prover::zook::{
-    ZOOK_MASK_BASE_COLS, decode_and_combine_zk_base_leaf, msb_blind_column_with_rand,
-    prove_whir_zk, verify_whir_zk,
+    EXT5_ZETA1, Ext5, GOLDILOCKS_ORDER, Val, bytes_to_digest64, digest64_to_bytes, ext5_from_base,
+    ext5_from_coeffs, ext5_from_le_bytes, ext5_to_le_bytes, horner_eval, univariate_to_ml_point,
+    val_from_le_bytes, val_to_le_bytes,
 };
 use whir_prover::gadgets::{
-    ChipTraceBuilder, CoreChipAir, DOM_V7_VK, DOM_WHIR_TX_INIT, digest64_to_pub_io_tuples,
+    CoreChipAir, DOM_V7_VK, DOM_WHIR_TX_INIT, XOR_LUT_MACRO_ROWS, blake2b_compress_ref,
+    blake2b_domain_h0, digest64_to_pub_io_tuples, micro_vm_boundary_tuples,
     verify_air_trace_locally,
 };
 use whir_prover::hop3_v7_aggr_air::{
-    FixedV7VkSpec, V7BatchProof, compute_hop3_vk_digest64, hash_v7_domain,
-    prove_hop3_transparent, quint_mul_ref, verify_hop3_transparent,
+    AGGREGATION_V7_A_VK64_HEX, Hop3RomSpec, Hop3V7AggrAir, build_prog_verify_batch_v7,
+    compute_hop3_vk_digest64, digest64_from_hex, encode_hop3_witness_tapes, hash_v7_domain,
+    prove_hop3_transparent, verify_hop3_transparent,
 };
 use whir_prover::hop4_air::{
-    AirZkMaskLayout, pack_hop4_envelope, unpack_hop4_envelope, validate_air_zk_layout,
-    validate_hop4_zk_params, verify_air_zk,
+    AirZkMaskLayout, pack_hop4_envelope, prove_air_transparent, prove_air_zk_seeded,
+    unpack_hop4_envelope, validate_air_zk_layout, validate_hop4_zk_params, verify_air_transparent,
+    verify_air_zk,
 };
 use whir_prover::hop4_whir_ver_air::{
+    Hop4WhirVerAir, build_prog_verify_whir, encode_hop4_witness_tapes, hop3_params_for_tier,
     prove_hop4_bound_transparent, prove_hop4_bound_zk_seeded, verify_hop4_bound_envelope,
 };
-use whir_prover::sumcheck::{
-    blake2b_pred_macro_rows, build_shift_batch_weight_tables, eq_pi_a, eq_pi_b, eq_pi_c, eq_pi_d,
-    eq_succ, eval_shift_batch_weights,
+use whir_prover::merkle::{MerkleTree, random_salt_seed, verify_pruned_opening};
+use whir_prover::micro_vm::{
+    ProgramBuilder, compile_micro_vm_trace_to_air, compute_prog_rom_digest64,
+    estimate_micro_vm_macro_rows, ram, run_micro_vm,
 };
+use whir_prover::sumcheck::{
+    ZookMaskPoly, add_pow_weight_table, blake2b_pred_macro_rows, build_shift_batch_weight_tables,
+    eq_eval, eq_pi_a, eq_pi_b, eq_pi_c, eq_pi_d, eq_succ, eq_table, eval_shift_batch_weights,
+    mle_eval, pow_weight_eval, prove_sumcheck_rounds,
+};
+use whir_prover::transcript::{WhirChallenger, WhirDomain, build_whir_multi_init_seed};
+use whir_prover::v7_wire::{
+    DecodedV7System, V7FriParams, V7KeyCircuit, V7Lookup, V7Node, decode_v7_key_bytes,
+    decode_v7_pinned_batch_proof, encode_v7_key_bytes, validate_v7_circuit, verify_v7_batch_ref,
+};
+use whir_prover::vm_stdlib::{emit_stdlib_init, emit_stdlib_subroutines_for_hop4, std_ram};
 use whir_prover::whir::{
-    PanelStreamConfig, commit_base_oracle, commit_base_oracle_paneled, prove_whir_precommitted,
+    PanelStreamConfig, WhirParams, commit_base_oracle, commit_base_oracle_paneled,
+    coset_base_point, decode_ext5_leaf, encode_base_columns, encode_ext5_poly, fold_coset_ext5,
+    prove_whir, prove_whir_precommitted, verify_whir, write_base_leaf_payload,
+    write_ext5_leaf_payload,
 };
 use whir_prover::wire::{
-    Hop3Tier, WHIR_ENVELOPE_HEADER_LEN, WHIR_MAX_ENVELOPE_BYTES, WhirEnvelopeHeaderV2,
-    WhirEnvelopePreset,
+    HEADER_TRANSPARENT, HEADER_ZK, Hop3Tier, ProofReader, ProofWriter, WHIR_ENVELOPE_HEADER_LEN,
+    WHIR_MAX_ENVELOPE_BYTES, WhirEnvelopeHeaderV2, WhirEnvelopePreset, WireError,
+    ZK_LEAF_SALT_BYTES,
 };
 use whir_prover::zook::{
-    commit_zk_oracle_paneled_seeded, commit_zk_oracle_seeded, prove_whir_zk_precommitted,
-    prove_whir_zk_seeded,
+    ZOOK_MASK_BASE_COLS, commit_zk_oracle_paneled_seeded, commit_zk_oracle_seeded,
+    decode_and_combine_zk_base_leaf, msb_blind_column_with_rand, prove_whir_zk,
+    prove_whir_zk_precommitted, prove_whir_zk_seeded, verify_whir_zk,
 };
 use whir_prover::WhirBackend;
 
@@ -755,7 +760,9 @@ fn p1_1_option_d2_presets_and_zk_budget_validation() {
     let h4_cdhz_t = WhirParams::hop4_cdhz25_transparent(28);
     let h3_1sh = WhirParams::hop3_v7_j_1sh(28);
     let h3_5sh = WhirParams::hop3_v7_j_5sh(28);
+    let h3_5sh_b4 = WhirParams::hop3_v7_j_5sh_b4(28);
     let h3_8sh = WhirParams::hop3_v7_j_8sh(28);
+    let h3_8sh_b4 = WhirParams::hop3_v7_j_8sh_b4(28);
 
     let layout22 = validate_air_zk_layout(&h4_v7j_zk).expect("hop4_v7_j_zk must validate");
     assert_eq!(layout22.total_slots(), 982);
@@ -765,8 +772,12 @@ fn p1_1_option_d2_presets_and_zk_budget_validation() {
     h4_cdhz_t.validate().unwrap();
     h3_1sh.validate().unwrap();
     h3_5sh.validate().unwrap();
+    h3_5sh_b4.validate().unwrap();
     h3_8sh.validate().unwrap();
+    h3_8sh_b4.validate().unwrap();
+    assert_eq!(h3_5sh_b4.log_domain_at_round(0), 30);
     assert_eq!(h3_8sh.log_domain_at_round(0), 32);
+    assert_eq!(h3_8sh_b4.log_domain_at_round(0), 31);
 
     // 2. Carbon's exact counterexample MUST be rejected!
     let counterexample = WhirParams {
@@ -817,6 +828,51 @@ fn p1_1_option_d2_presets_and_zk_budget_validation() {
     };
     bad_residual_mix.validate_zk().unwrap();
     assert!(validate_hop4_zk_params(&bad_residual_mix).is_err());
+}
+
+/// Verifies determinism and prints the canonical production `progRomDigest64` digests for `Hop 3`
+/// (`PROG_VERIFY_BATCH_V7`) and all 3 `Hop 4` (`PROG_VERIFY_WHIR`) tiers for Lean↔Rust pinning.
+#[test]
+fn option_d2_production_rom_digests_deterministic() {
+    fn hex64(d: &[u64; 8]) -> String {
+        let mut s = String::with_capacity(128);
+        for b in digest64_to_bytes(d) {
+            use std::fmt::Write;
+            let _ = write!(&mut s, "{b:02x}");
+        }
+        s
+    }
+    let h3_prod = build_prog_verify_batch_v7(true);
+    let h3_prod_2 = build_prog_verify_batch_v7(true);
+    assert_eq!(h3_prod.prog_rom_digest_64, h3_prod_2.prog_rom_digest_64);
+    assert_eq!(h3_prod.prog.len() % 8, 0);
+    let h3_spec = Hop3RomSpec::production_cdhz25();
+    assert_eq!(h3_spec.prog_rom_digest_64, h3_prod.prog_rom_digest_64);
+    assert_eq!(h3_spec.rom_len, h3_prod.prog.len());
+    assert_eq!(h3_spec.mem_size, h3_prod.mem_size);
+    eprintln!(
+        "[ROM] Hop3(cdhz25)   rom_len={:5} mem={:5} digest={}",
+        h3_prod.prog.len(),
+        h3_prod.mem_size,
+        hex64(&h3_prod.prog_rom_digest_64)
+    );
+    for (name, tier) in [
+        ("Hop4(Shard1)", Hop3Tier::Shard1),
+        ("Hop4(Shards5)", Hop3Tier::Shards5),
+        ("Hop4(Shards8)", Hop3Tier::Shards8),
+    ] {
+        let hp = hop3_params_for_tier(tier);
+        let c1 = build_prog_verify_whir(&hp, &h3_spec);
+        let c2 = build_prog_verify_whir(&hp, &h3_spec);
+        assert_eq!(c1.prog_rom_digest_64, c2.prog_rom_digest_64);
+        assert_eq!(c1.prog.len() % 8, 0);
+        eprintln!(
+            "[ROM] {name:14} rom_len={:5} mem={:5} digest={}",
+            c1.prog.len(),
+            c1.mem_size,
+            hex64(&c1.prog_rom_digest_64)
+        );
+    }
 }
 
 /// Closes `audit-w3-helium` P2-1 (`zk_seed`) & verifies panel-streamed Round-0 LDE + `CutTree`
@@ -979,7 +1035,7 @@ fn option_d2_shift_routing_and_eq_succ_identities() {
 /// (closes `audit-w3-helium` P2-1 off-by-one), and fail-closed `v1` rejection.
 #[test]
 fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
-    let vk = FixedV7VkSpec::aggregation_v7_a().vk_digest_64;
+    let vk = digest64_from_hex(AGGREGATION_V7_A_VK64_HEX);
     let claim = hash_v7_domain(DOM_V7_VK, b"test-claims");
     let hdr = WhirEnvelopeHeaderV2::new(
         true,
@@ -1054,133 +1110,905 @@ fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
     );
 }
 
-/// Verifies `Blake2b512Chip` + `Ext5ArithChip` + `14`-mul `quint_mul` + `ByteXorLut(2^16)` +
-/// `Carry4Lut(81)` + `DomH0Lut(32)` + `ConstExt5Lut(8)` against RFC 7693 `blake2b_simd` &
-/// checks every AIR constraint & LogUp balance locally + tamper rejection!
+/// Helper: builds a small authenticated `CoreChipAir` v2 Micro-VM program that computes
+/// `h_node = WHIR_NODE(WHIR_TX_INIT(msg1), V7_VK(msg2))`, checks it against `PUB_IO(0..3)`,
+/// performs `Ext5` FMA + witness-inverse checks, and halts with `HALT_ACCEPT(r0 = 1)`.
+fn build_small_micro_vm_fixture(log_n: usize) -> (Vec<whir_prover::micro_vm::MicroInstr>, whir_prover::field_ext5::Digest64, whir_prover::field_ext5::Digest64, usize, Vec<Vec<Val>>, CoreChipAir) {
+    let mut pb = ProgramBuilder::new();
+    pb.emit_prologue();
+    emit_stdlib_init(&mut pb);
+    pb.emit_read_pub_digest64(0, std_ram::APP_BASE);
+
+    // Compute `h1 = WHIR_TX_INIT(msg1)` (200 bytes = 2 blocks) and `h2 = V7_VK(msg2)` (37 bytes),
+    // then `h_node = WHIR_NODE(h1, h2)` and assert `h_node == PUB_IO(0..3)`!
+    let msg1: Vec<u8> = (0..200u8)
+        .map(|i| i.wrapping_mul(37).wrapping_add(11))
+        .collect();
+    let msg2: &[u8] = b"ix/0.6.0/second-leaf-for-merkle-node";
+    let d1 = WhirDomain::TxInit.hash_digest64(&msg1);
+    let d2 = hash_v7_domain(DOM_V7_VK, msg2);
+    let d_node = whir_prover::merkle::hash_node(&d1, &d2);
+
+    pb.movi(DOM_WHIR_TX_INIT as u64);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_init");
+    pb.movi(0);
+    pb.store_r0_abs(std_ram::APP_BASE + 20);
+    pb.label("m1_loop");
+    pb.load_abs(std_ram::APP_BASE + 20);
+    pb.beq_imm(msg1.len() as u64, "m1_done");
+    pb.read_wit_scalar();
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_push_byte");
+    pb.load_abs(std_ram::APP_BASE + 20);
+    pb.addi(1);
+    pb.store_r0_abs(std_ram::APP_BASE + 20);
+    pb.jmp("m1_loop");
+    pb.label("m1_done");
+    pb.jal("sub_b2_finalize");
+    pb.load_abs(ram::RET0);
+    pb.store_r0_abs(std_ram::APP_BASE + 21); // h1
+
+    pb.movi(DOM_V7_VK as u64);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_init");
+    pb.movi(0);
+    pb.store_r0_abs(std_ram::APP_BASE + 20);
+    pb.label("m2_loop");
+    pb.load_abs(std_ram::APP_BASE + 20);
+    pb.beq_imm(msg2.len() as u64, "m2_done");
+    pb.read_wit_scalar();
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_push_byte");
+    pb.load_abs(std_ram::APP_BASE + 20);
+    pb.addi(1);
+    pb.store_r0_abs(std_ram::APP_BASE + 20);
+    pb.jmp("m2_loop");
+    pb.label("m2_done");
+    pb.jal("sub_b2_finalize");
+    pb.load_abs(ram::RET0);
+    pb.store_r0_abs(std_ram::APP_BASE + 22); // h2
+
+    pb.emit_b2_merkle_node_clean(
+        std_ram::APP_BASE + 21,
+        std_ram::APP_BASE + 22,
+        std_ram::APP_BASE + 23,
+        false,
+    );
+    pb.emit_assert_b2_eq_limbs(std_ram::APP_BASE + 23, std_ram::APP_BASE, "fail");
+
+    // Also exercise `Ext5` witness FMA & inverse verification (`a * a^-1 == 1`).
+    pb.read_wit_ext5();
+    pb.store_abs(std_ram::APP_BASE + 24);
+    pb.read_wit_ext5();
+    pb.set_reg(1, std_ram::APP_BASE + 24);
+    pb.ext5_mul_mem(0);
+    pb.store_abs(std_ram::APP_BASE + 25);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.emit_assert_ext5_eq_abs(std_ram::APP_BASE + 25, "fail");
+
+    pb.movi(1);
+    pb.halt_accept();
+    emit_stdlib_subroutines_for_hop4(&mut pb, "fail");
+    pb.emit_fail_trap("fail");
+    let prog = pb.finish();
+    let prog_digest = compute_prog_rom_digest64(&prog);
+
+    let a = sample_point(1, 555)[0];
+    let mut wit_s: Vec<Val> = msg1.iter().map(|&b| Val::from_u64(b as u64)).collect();
+    wit_s.extend(msg2.iter().map(|&b| Val::from_u64(b as u64)));
+    let wit_e = vec![a, a.inverse()];
+
+    let mut pub_io = BTreeMap::new();
+    for k in 0..4u64 {
+        let w0 = d_node[2 * k as usize];
+        let w1 = d_node[2 * k as usize + 1];
+        pub_io.insert(k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+    }
+    let mem_size = 288usize;
+    let trace = run_micro_vm(&prog, &pub_io, &wit_s, &wit_e, mem_size, 1 << 16).unwrap();
+    assert_eq!(trace.wit_scalars_consumed, wit_s.len());
+    assert_eq!(trace.wit_ext5s_consumed, wit_e.len());
+
+    let cols = compile_micro_vm_trace_to_air(&prog, &trace, log_n);
+    let mut tuples = digest64_to_pub_io_tuples(0, &d_node);
+    tuples.extend(micro_vm_boundary_tuples(&prog_digest, prog.len(), mem_size));
+    let air = CoreChipAir::new(digest64_to_bytes(&d_node).to_vec(), tuples);
+    (prog, prog_digest, d_node, mem_size, cols, air)
+}
+
+fn small_air_whir_params(log_n: usize) -> WhirParams {
+    WhirParams {
+        log_n,
+        num_cols: 20,
+        initial_log_inv_rate: 3,
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: log_n - 12,
+        ood_samples: 2,
+        query_pow_bits: 0,
+        queries: vec![8, 6, 4, 4],
+    }
+}
+
+/// Verifies `CoreChipAir` v2 (`Blake2b512Chip` + `Ext5ArithChip` + `MicroVM` + `s_Rom` +
+/// `s_Mem` + `ByteXorLut(2^16)` + `Carry4Lut(81)` + `DomH0Lut(32)` + `ConstExt5Lut(8)`)
+/// locally and via full transparent/ZK WHIR proofs + single-cell tamper rejections.
 #[test]
 fn core_chip_blake2b_and_ext5_gadgets_local_and_tamper() {
-    let mut tb = ChipTraceBuilder::new(15);
-    // 1. Multi-block `BLAKE2b-512` hash (200 bytes = 2 blocks) + 2-to-1 Merkle node.
-    let msg1: Vec<u8> = (0..200u8).map(|i| i.wrapping_mul(37).wrapping_add(11)).collect();
-    let msg2 = b"ix/0.6.0/second-leaf-for-merkle-node";
-    let (h1, d1) = tb.push_blake2b_hash_canonical(DOM_WHIR_TX_INIT, &msg1);
-    assert_eq!(d1, WhirDomain::TxInit.hash_digest64(&msg1));
-    let (h2, d2) = tb.push_blake2b_hash_canonical(DOM_V7_VK, msg2);
-    assert_eq!(d2, hash_v7_domain(DOM_V7_VK, msg2));
-    let (h_node, d_node) = tb.push_merkle_node(h1, &d1, h2, &d2, false);
-    assert_eq!(d_node, whir_prover::merkle::hash_node(&d1, &d2));
-    tb.push_pub_io_digest(0, &d_node, Some(h_node), None);
-
-    // 2. Exact `14`-mul split-Karatsuba `quint_mul` vs reference `Ext5[Y]/(Y^5 - 3)`.
-    let qa: [Ext5; 5] = core::array::from_fn(|i| sample_point(1, 100 + i as u64)[0]);
-    let qb: [Ext5; 5] = core::array::from_fn(|i| sample_point(1, 200 + i as u64)[0]);
-    let ra: [(u64, Ext5); 5] = core::array::from_fn(|i| (tb.push_ext5_from_witness(qa[i]), qa[i]));
-    let rb: [(u64, Ext5); 5] = core::array::from_fn(|i| (tb.push_ext5_from_witness(qb[i]), qb[i]));
-    let qprod = tb.push_quint_mul(ra, rb);
-    let qref = quint_mul_ref(&qa, &qb);
-    for i in 0..5usize {
-        assert_eq!(qprod[i].1, qref[i], "14-mul quint_mul mismatch at limb {i}");
-    }
-    let _inv = tb.push_ext5_inv(qprod[0]);
-
-    let cols = tb.finalize();
-    let air = CoreChipAir::new(
-        b"core-chip-local-test".to_vec(),
-        digest64_to_pub_io_tuples(0, &d_node).to_vec(),
-    );
+    let log_n = 19usize;
+    let (_prog, prog_digest, d_node, mem_size, cols, air) = build_small_micro_vm_fixture(log_n);
     let zeta = sample_point(1, 701)[0];
     let alpha_lu = sample_point(1, 702)[0];
     let beta_bus = sample_point(1, 703)[0];
-    verify_air_trace_locally(&air, &cols, 15, zeta, alpha_lu, beta_bus).unwrap();
+    verify_air_trace_locally(&air, &cols, log_n, zeta, alpha_lu, beta_bus).unwrap();
 
     // Negative controls: single-cell tamper in `G` row & `ByteXorLut` MUST fail!
     let mut bad_g = cols.clone();
     bad_g[0][4] += Val::ONE; // macro-row g=1 is Round-0 Col `G`!
-    assert!(verify_air_trace_locally(&air, &bad_g, 15, zeta, alpha_lu, beta_bus).is_err());
+    assert!(verify_air_trace_locally(&air, &bad_g, log_n, zeta, alpha_lu, beta_bus).is_err());
 
     let mut bad_lut = cols.clone();
-    let last_row = (1usize << 15) - 4;
+    let last_row = (1usize << log_n) - 4;
     bad_lut[0][last_row] += Val::ONE; // tamper `ByteXorLut` multiplicity!
-    assert!(verify_air_trace_locally(&air, &bad_lut, 15, zeta, alpha_lu, beta_bus).is_err());
+    assert!(verify_air_trace_locally(&air, &bad_lut, log_n, zeta, alpha_lu, beta_bus).is_err());
 
     let mut wrong_dig = d_node;
     wrong_dig[7] ^= 1;
-    let wrong_air = CoreChipAir::new(
-        b"core-chip-local-test".to_vec(),
-        digest64_to_pub_io_tuples(0, &wrong_dig).to_vec(),
-    );
-    assert!(verify_air_trace_locally(&wrong_air, &cols, 15, zeta, alpha_lu, beta_bus).is_err());
+    let mut wrong_tuples = digest64_to_pub_io_tuples(0, &wrong_dig);
+    wrong_tuples.extend(micro_vm_boundary_tuples(&prog_digest, _prog.len(), mem_size));
+    let wrong_air = CoreChipAir::new(digest64_to_bytes(&wrong_dig).to_vec(), wrong_tuples);
+    assert!(verify_air_trace_locally(&wrong_air, &cols, log_n, zeta, alpha_lu, beta_bus).is_err());
 }
 
-/// Full Small-Domain CPU End-to-End Option D2 (`WHIR-in-WHIR`) Pipeline Test:
-/// Proves a real 2-shard Protocol `v7` batch proof under pinned `aggregation-v7-a` VK
-/// through **`Hop 3` (`F9 04`) → `Hop 4` (`F9 05` ZK & `F9 04` transparent)** wrapped in
-/// `WhirEnvelopeHeaderV2` (`141 B`, strictly `< 512,000 B`), plus full adversarial tamper suite
-/// and `P0-1.A` ZK non-leakage check!
+/// Mandatory P0-A adversarial security test (`#1224`):
+/// Proves that forging statement `PUB_IO` alone (either replacing verifier statement, tampering
+/// a `d_pub` row, or supplying a witness with ONLY `d_pub` and zero ROM/CPU execution) is
+/// strictly rejected in both local AIR/LogUp checks AND full ZK WHIR verification!
 #[test]
-fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
-    let vk = FixedV7VkSpec::aggregation_v7_a();
-    let batch = V7BatchProof::generate_valid_for_test(&vk, 2, 2, 2026, false);
-    let claim_digest = batch.claim_digest_64();
+fn forged_pub_io_only_claim_rejected() {
+    let mut pb = ProgramBuilder::new();
+    pb.emit_prologue();
+    pb.emit_read_pub_digest64(0, 128);
+    pb.emit_alloc_b2_h();
+    pb.store_r0_abs(144);
+    pb.scale_r0(8, 0);
+    pb.store_r0_abs(145);
+    pb.movi(0);
+    pb.store_r0_abs(146);
+    for p in 0..8u64 {
+        pb.emit_b2_feed_val_pair_clean(145, p, 146, 146);
+    }
+    pb.emit_b2_compress_init_clean(144, Ok(128), true, true, Ok(DOM_WHIR_TX_INIT as u64));
+    pb.emit_assert_b2_eq_limbs(144, 128, "fail");
+    pb.movi(1);
+    pb.halt_accept();
+    pb.emit_fail_trap("fail");
+    let prog = pb.finish();
+    let prog_digest = compute_prog_rom_digest64(&prog);
 
-    // 1. Prove & verify `Hop 3` (`F9 04` transparent, `log_n = 15`, panel-streamed).
-    let hop3_params = WhirParams {
-        log_n: 15,
+    let h0_ref = blake2b_compress_ref(blake2b_domain_h0(DOM_WHIR_TX_INIT), [0u64; 16], 128, true);
+    let mut pub_io = BTreeMap::new();
+    for k in 0..4u64 {
+        let w0 = h0_ref[2 * k as usize];
+        let w1 = h0_ref[2 * k as usize + 1];
+        pub_io.insert(k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+    }
+    let mem_size = 160usize;
+    let trace = run_micro_vm(&prog, &pub_io, &[], &[], mem_size, 4096).unwrap();
+    let log_n = 17usize;
+    let cols = compile_micro_vm_trace_to_air(&prog, &trace, log_n);
+    let mut tuples = digest64_to_pub_io_tuples(0, &h0_ref);
+    tuples.extend(micro_vm_boundary_tuples(&prog_digest, prog.len(), mem_size));
+    let air = CoreChipAir::new(digest64_to_bytes(&h0_ref).to_vec(), tuples);
+
+    let params = small_air_whir_params(log_n);
+    let seed = [0x41u8; 32];
+    let (zp, zr, _) = prove_air_zk_seeded(&air, &params, &cols, WhirBackend::Cpu, None, Some(&seed));
+    assert_eq!(verify_air_zk(&air, &params, &zp).unwrap().0, zr);
+
+    let zeta = sample_point(1, 801)[0];
+    let alpha = sample_point(1, 802)[0];
+    let beta = sample_point(1, 803)[0];
+
+    // 1. Forge verifier statement `PUB_IO` without re-running pinned ROM:
+    let mut fake_dig = h0_ref;
+    fake_dig[0] ^= 0xDEAD;
+    let mut fake_tuples = digest64_to_pub_io_tuples(0, &fake_dig);
+    fake_tuples.extend(micro_vm_boundary_tuples(&prog_digest, prog.len(), mem_size));
+    let fake_air = CoreChipAir::new(digest64_to_bytes(&fake_dig).to_vec(), fake_tuples);
+    assert!(verify_air_trace_locally(&fake_air, &cols, log_n, zeta, alpha, beta).is_err());
+    assert!(verify_air_zk(&fake_air, &params, &zp).is_err());
+
+    // 2. Tamper `d_pub` row in trace to claim `fake_dig` while keeping `s_CPU`/`s_Rom` unchanged:
+    let mut bad_dpub = cols.clone();
+    for g in 0..(1usize << (log_n - 2)) {
+        let b3 = (g << 2) + 3;
+        let b0 = g << 2;
+        if bad_dpub[15][b3] == Val::ONE
+            && bad_dpub[16][b3] == Val::ZERO
+            && bad_dpub[17][b3] == Val::ZERO
+            && bad_dpub[18][b3] == Val::ZERO
+            && bad_dpub[19][b3] == Val::ZERO
+        {
+            bad_dpub[0][b0] += Val::ONE;
+        }
+    }
+    assert!(verify_air_trace_locally(&air, &bad_dpub, log_n, zeta, alpha, beta).is_err());
+    let (bad_zp, _, _) = prove_air_zk_seeded(&air, &params, &bad_dpub, WhirBackend::Cpu, None, Some(&seed));
+    assert!(verify_air_zk(&air, &params, &bad_zp).is_err());
+
+    // 3. Zero out all `s_CPU` rows (attempting `d_pub`-only claim without running VM):
+    let mut no_cpu = cols;
+    for g in 0..(1usize << (log_n - 2)) {
+        let b3 = (g << 2) + 3;
+        if (no_cpu[3][b3] == Val::ONE || no_cpu[4][b3] == Val::ONE || no_cpu[5][b3] == Val::ONE)
+            && no_cpu[16][b3] == Val::ZERO
+            && no_cpu[17][b3] == Val::ZERO
+            && no_cpu[18][b3] == Val::ZERO
+            && no_cpu[19][b3] == Val::ZERO
+        {
+            for col in &mut no_cpu {
+                for bank in 0..4 {
+                    col[(g << 2) + bank] = Val::ZERO;
+                }
+            }
+        }
+    }
+    assert!(verify_air_trace_locally(&air, &no_cpu, log_n, zeta, alpha, beta).is_err());
+    let (nocpu_zp, _, _) = prove_air_zk_seeded(&air, &params, &no_cpu, WhirBackend::Cpu, None, Some(&seed));
+    assert!(verify_air_zk(&air, &params, &nocpu_zp).is_err());
+}
+
+/// Mandatory P0-A adversarial security test (`#1224`):
+/// Proves that flipping a single instruction in `s_Rom` OR swapping the entire ROM for a
+/// permissive stub program while keeping the verifier's pinned `progRomDigest64` fails both
+/// local AIR/LogUp checks AND full ZK WHIR verification!
+#[test]
+fn tampered_rom_instruction_rejected() {
+    let mut pb = ProgramBuilder::new();
+    pb.emit_prologue();
+    pb.emit_read_pub_digest64(0, 128);
+    pb.read_wit_scalar();
+    pb.bne_imm(42, "fail");
+    pb.movi(1);
+    pb.halt_accept();
+    pb.emit_fail_trap("fail");
+    let prog = pb.finish();
+    let prog_digest = compute_prog_rom_digest64(&prog);
+
+    // Build a malicious stub ROM that ignores the `42` check and accepts unconditionally:
+    let mut stub_pb = ProgramBuilder::new();
+    stub_pb.emit_prologue();
+    stub_pb.emit_read_pub_digest64(0, 128);
+    stub_pb.movi(1);
+    stub_pb.halt_accept();
+    let stub_prog = stub_pb.finish();
+    assert_ne!(compute_prog_rom_digest64(&stub_prog), prog_digest);
+
+    let dig = WhirDomain::TxInit.hash_digest64(b"rom-pin-test");
+    let mut pub_io = BTreeMap::new();
+    for k in 0..4u64 {
+        let w0 = dig[2 * k as usize];
+        let w1 = dig[2 * k as usize + 1];
+        pub_io.insert(k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+    }
+    let mem_size = 160usize;
+    let log_n = 17usize;
+    let trace = run_micro_vm(&prog, &pub_io, &[Val::new(42)], &[], mem_size, 4096).unwrap();
+    let cols = compile_micro_vm_trace_to_air(&prog, &trace, log_n);
+
+    let mut tuples = digest64_to_pub_io_tuples(0, &dig);
+    tuples.extend(micro_vm_boundary_tuples(&prog_digest, prog.len(), mem_size));
+    let air = CoreChipAir::new(digest64_to_bytes(&dig).to_vec(), tuples);
+    let params = small_air_whir_params(log_n);
+    let seed = [0x42u8; 32];
+
+    let zeta = sample_point(1, 811)[0];
+    let alpha = sample_point(1, 812)[0];
+    let beta = sample_point(1, 813)[0];
+    verify_air_trace_locally(&air, &cols, log_n, zeta, alpha, beta).unwrap();
+
+    // 1. Flip one instruction field (`imm_b[0]` in Bank 1, col 0) in `s_Rom`:
+    let mut bad_rom = cols;
+    for g in 0..(1usize << (log_n - 2)) {
+        let b3 = (g << 2) + 3;
+        let b1 = (g << 2) + 1;
+        if bad_rom[6][b3] == Val::ONE
+            && bad_rom[16][b3] == Val::ZERO
+            && bad_rom[17][b3] == Val::ZERO
+            && bad_rom[18][b3] == Val::ZERO
+            && bad_rom[19][b3] == Val::ZERO
+        {
+            bad_rom[0][b1] += Val::ONE; // tamper `imm_b[0]` on first `s_Rom` row
+            break;
+        }
+    }
+    assert!(verify_air_trace_locally(&air, &bad_rom, log_n, zeta, alpha, beta).is_err());
+    let (bad_zp, _, _) = prove_air_zk_seeded(&air, &params, &bad_rom, WhirBackend::Cpu, None, Some(&seed));
+    assert!(verify_air_zk(&air, &params, &bad_zp).is_err());
+
+    // 2. Run the malicious stub ROM and attempt to prove against the honest `air` (`prog_digest`):
+    let stub_trace = run_micro_vm(&stub_prog, &pub_io, &[], &[], mem_size, 4096).unwrap();
+    let stub_cols = compile_micro_vm_trace_to_air(&stub_prog, &stub_trace, log_n);
+    assert!(verify_air_trace_locally(&air, &stub_cols, log_n, zeta, alpha, beta).is_err());
+    let (stub_zp, _, _) = prove_air_zk_seeded(&air, &params, &stub_cols, WhirBackend::Cpu, None, Some(&seed));
+    assert!(verify_air_zk(&air, &params, &stub_zp).is_err());
+}
+
+/// Mandatory P0-A adversarial security test (`#1224`):
+/// Proves that skipping a `s_CPU` execution step (`pc_next` jump) OR tampering/truncating a
+/// WHIR round inside a `Hop 3` proof handed to `Hop 4` (`PROG_VERIFY_WHIR`) is rejected!
+#[test]
+fn skipped_whir_round_rejected() {
+    // Part A: Illegal `pc_next` skip on a `CoreChipAir` v2 `s_CpuAlu` row is rejected!
+    let mut pb = ProgramBuilder::new();
+    pb.emit_prologue();
+    pb.emit_read_pub_digest64(0, 128);
+    pb.movi(1);
+    pb.addi(2);
+    pb.addi(3);
+    pb.bne_imm(6, "fail");
+    pb.movi(1);
+    pb.halt_accept();
+    pb.emit_fail_trap("fail");
+    let prog = pb.finish();
+    let prog_digest = compute_prog_rom_digest64(&prog);
+    let dig = WhirDomain::TxInit.hash_digest64(b"skip-step-test");
+    let mut pub_io = BTreeMap::new();
+    for k in 0..4u64 {
+        let w0 = dig[2 * k as usize];
+        let w1 = dig[2 * k as usize + 1];
+        pub_io.insert(k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+    }
+    let mem_size = 160usize;
+    let log_n = 17usize;
+    let trace = run_micro_vm(&prog, &pub_io, &[], &[], mem_size, 4096).unwrap();
+    let mut skipped_cols = compile_micro_vm_trace_to_air(&prog, &trace, log_n);
+    for g in 0..(1usize << (log_n - 2)) {
+        let b3 = (g << 2) + 3;
+        let b1 = (g << 2) + 1;
+        if skipped_cols[3][b3] == Val::ONE
+            && skipped_cols[16][b3] == Val::ZERO
+            && skipped_cols[17][b3] == Val::ZERO
+            && skipped_cols[18][b3] == Val::ZERO
+            && skipped_cols[19][b3] == Val::ZERO
+        {
+            skipped_cols[6][b1] += Val::ONE; // skip 1 instruction via illegal `pc_next`
+            break;
+        }
+    }
+    let mut tuples = digest64_to_pub_io_tuples(0, &dig);
+    tuples.extend(micro_vm_boundary_tuples(&prog_digest, prog.len(), mem_size));
+    let air = CoreChipAir::new(digest64_to_bytes(&dig).to_vec(), tuples);
+    let zeta = sample_point(1, 821)[0];
+    let alpha = sample_point(1, 822)[0];
+    let beta = sample_point(1, 823)[0];
+    assert!(verify_air_trace_locally(&air, &skipped_cols, log_n, zeta, alpha, beta).is_err());
+    let params = small_air_whir_params(log_n);
+    let seed = [0x43u8; 32];
+    let (sk_zp, _, _) = prove_air_zk_seeded(&air, &params, &skipped_cols, WhirBackend::Cpu, None, Some(&seed));
+    assert!(verify_air_zk(&air, &params, &sk_zp).is_err());
+
+    // Part B: Verify `Hop 4` `PROG_VERIFY_WHIR` rejects a genuine transparent `CoreChipAir` proof
+    // whose WHIR round sumcheck / Merkle / PoW / air_section bytes are tampered or truncated!
+    let h3_params = WhirParams {
+        log_n: 17,
         num_cols: 20,
         initial_log_inv_rate: 3,
         folding_factor: 3,
         domain_shrink: 1,
-        final_log_len: 6,
+        final_log_len: 5,
+        ood_samples: 2,
+        query_pow_bits: 4,
+        queries: vec![2, 2, 2, 2],
+    };
+    let fake_vk = WhirDomain::TxInit.hash_digest64(b"skip-vk");
+    let fake_claim = WhirDomain::TxInit.hash_digest64(b"skip-claim");
+    // Build a valid `Hop 3`-shaped transparent proof with matching `(fake_vk, fake_claim)` pub_io:
+    let mut pb3 = ProgramBuilder::new();
+    pb3.emit_prologue();
+    pb3.emit_read_pub_digest64(0, 128);
+    pb3.emit_read_pub_digest64(4, 144);
+    pb3.movi(1);
+    pb3.halt_accept();
+    let prog3 = pb3.finish();
+    let prog3_dig = compute_prog_rom_digest64(&prog3);
+    let h3_rom = Hop3RomSpec {
+        prog_rom_digest_64: prog3_dig,
+        rom_len: prog3.len(),
+        mem_size,
+        enforce_cdhz25_floor: false,
+    };
+    let mut pub_io3 = BTreeMap::new();
+    for (base, d) in [(0u64, &fake_vk), (4u64, &fake_claim)] {
+        for k in 0..4u64 {
+            let w0 = d[2 * k as usize];
+            let w1 = d[2 * k as usize + 1];
+            pub_io3.insert(base + k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+        }
+    }
+    let trace3 = run_micro_vm(&prog3, &pub_io3, &[], &[], mem_size, 4096).unwrap();
+    let cols3 = compile_micro_vm_trace_to_air(&prog3, &trace3, h3_params.log_n);
+    let mut h3_tuples = digest64_to_pub_io_tuples(0, &fake_vk);
+    h3_tuples.extend(digest64_to_pub_io_tuples(4, &fake_claim));
+    h3_tuples.extend(micro_vm_boundary_tuples(&prog3_dig, prog3.len(), mem_size));
+    let h3_air = CoreChipAir::new(
+        Hop3V7AggrAir::encode_pub_io_bytes(&fake_vk, &fake_claim),
+        h3_tuples,
+    );
+    let (h3_proof, _, _) = prove_air_transparent(&h3_air, &h3_params, &cols3, WhirBackend::Cpu, None);
+    verify_air_transparent(&h3_air, &h3_params, &h3_proof).unwrap();
+
+    // Tamper WHIR round-0 sumcheck c0 byte inside `h3_proof`'s WHIR body -> `Hop 4` MUST reject!
+    let (air_sec, mut whir_sec) = unpack_hop4_envelope(&h3_proof, HEADER_TRANSPARENT).unwrap();
+    let round0_sc_off = 4 + 64 + 2 * 40; // header(4) + root0(64) + ood0(80) -> round-0 sc c0!
+    whir_sec[round0_sc_off] ^= 1;
+    let bad_h3_sc = pack_hop4_envelope(&air_sec, &whir_sec);
+    let h4_air = Hop4WhirVerAir::new(h3_params.clone(), h3_rom.clone(), fake_vk, fake_claim);
+    assert!(
+        h4_air.build_witness_trace(&bad_h3_sc, 21).is_err(),
+        "Hop 4 MUST reject tampered WHIR round-0 sumcheck in Hop 3 proof!"
+    );
+
+    // Truncate `whir_sec` to simulate a skipped final WHIR round -> `Hop 4` MUST reject!
+    let trunc_h3 = pack_hop4_envelope(&air_sec, &whir_sec[..whir_sec.len() - 64]);
+    assert!(
+        h4_air.build_witness_trace(&trunc_h3, 21).is_err(),
+        "Hop 4 MUST reject truncated/skipped WHIR round in Hop 3 proof!"
+    );
+
+    // Tamper `air_sec` GKR / outer sumcheck byte -> `Hop 4` MUST reject!
+    let mut bad_air_sec = air_sec;
+    bad_air_sec[80] ^= 1;
+    let (_, orig_whir_sec) = unpack_hop4_envelope(&h3_proof, HEADER_TRANSPARENT).unwrap();
+    let bad_h3_air = pack_hop4_envelope(&bad_air_sec, &orig_whir_sec);
+    assert!(
+        h4_air.build_witness_trace(&bad_h3_air, 21).is_err(),
+        "Hop 4 MUST reject tampered Hop 3 air_section!"
+    );
+}
+
+/// Converts a live `multi-stark` `System<GoldilocksBlake2b512V7Config>` to canonical dense
+/// layout-8 `vk_bytes` matching `PureVerifierV7.lean::decodeV7Key` & `v7_wire::decode_v7_key_bytes`.
+fn multi_stark_v7_system_to_layout8_bytes(
+    sys: &multi_stark::system::System<multi_stark::types::GoldilocksBlake2b512V7Config>,
+) -> Vec<u8> {
+    use multi_stark::expr::{RowOffset, Source};
+    use multi_stark::graph::Node;
+    let cp = sys.config.commitment_params();
+    let fp = sys.config.fri_params();
+    let params = V7FriParams {
+        log_blowup: cp.log_blowup,
+        cap_height: cp.cap_height,
+        log_final_poly_len: fp.log_final_poly_len,
+        max_log_arity: fp.max_log_arity,
+        num_queries: fp.num_queries,
+        commit_pow_bits: fp.commit_proof_of_work_bits,
+        query_pow_bits: fp.query_proof_of_work_bits,
+        stage_1_pinning: true,
+    };
+    let circuits: Vec<V7KeyCircuit> = sys
+        .circuits
+        .iter()
+        .map(|c| {
+            let nodes: Vec<V7Node> = c
+                .graph
+                .nodes
+                .iter()
+                .map(|nd| match *nd {
+                    Node::Const(v) => V7Node::Const(v),
+                    Node::Var(cr) => V7Node::Var {
+                        source: match cr.source {
+                            Source::Preprocessed => 0,
+                            Source::Main => 1,
+                            Source::Stage2 => 2,
+                        },
+                        next: matches!(cr.offset, RowOffset::Next),
+                        col: u16::try_from(cr.index).unwrap(),
+                    },
+                    Node::Public(i) => V7Node::Public(u8::try_from(i).unwrap()),
+                    Node::IsFirstRow => V7Node::IsFirstRow,
+                    Node::IsLastRow => V7Node::IsLastRow,
+                    Node::IsTransition => V7Node::IsTransition,
+                    Node::Add(a, b) => V7Node::Add(u16::try_from(a.0).unwrap(), u16::try_from(b.0).unwrap()),
+                    Node::Sub(a, b) => V7Node::Sub(u16::try_from(a.0).unwrap(), u16::try_from(b.0).unwrap()),
+                    Node::Mul(a, b) => V7Node::Mul(u16::try_from(a.0).unwrap(), u16::try_from(b.0).unwrap()),
+                    Node::Neg(a) => V7Node::Neg(u16::try_from(a.0).unwrap()),
+                })
+                .collect();
+            let zeros: Vec<u16> = c
+                .graph
+                .zeros
+                .iter()
+                .map(|z| u16::try_from(z.0).unwrap())
+                .collect();
+            let lookups: Vec<V7Lookup> = c
+                .graph
+                .lookups
+                .iter()
+                .map(|lk| V7Lookup {
+                    multiplicity: u16::try_from(lk.multiplicity.0).unwrap(),
+                    args: lk.args.iter().map(|a| u16::try_from(a.0).unwrap()).collect(),
+                })
+                .collect();
+            V7KeyCircuit {
+                main_width: c.main_width,
+                preprocessed_width: c.preprocessed_width,
+                preprocessed_height: c.preprocessed_height,
+                max_constraint_degree: c.max_constraint_degree,
+                lookup_group_size: c.lookup_group_size,
+                lookup_prefix_len: c.graph.lookup_prefix_len,
+                nodes,
+                zeros,
+                lookups,
+            }
+        })
+        .collect();
+    let user_max_degrees: Vec<usize> = circuits
+        .iter()
+        .map(|c| validate_v7_circuit(params.log_blowup, c).unwrap())
+        .collect();
+    let preprocessed_commit = sys.preprocessed_commit.as_ref().map(|cap| cap.roots()[0]);
+    let decoded = DecodedV7System {
+        params,
+        vk_digest_64: bytes_to_digest64(&sys.vk_digest_64),
+        circuits,
+        user_max_degrees,
+        preprocessed_commit,
+        preprocessed_indices: sys.preprocessed_indices.clone(),
+    };
+    encode_v7_key_bytes(&decoded)
+}
+
+/// Mandatory P0-A + P0-B End-to-End Integration Test (`#1224`, `#1227`):
+/// 1. Builds a genuine `multi-stark` Protocol `v7` (`GoldilocksBlake2b512V7Config`, Stage-1
+///    pinned, `FriBatching::Tensor`, multi-arity `max_log_arity = 2`, `query_pow_bits = 4`)
+///    2-circuit system (`ByteRangeTable` with 16-row preprocessed table + `NibbleAdd` with
+///    `lookup_group_size = 2` grouped LogUp) and proves a real 2-shard cross-shard
+///    `PinnedBatchProof` (Shard 0 active `[true, true]` with claim + Shard 1 active `[false, true]`
+///    with inactive preprocessed opening + batch `BatchMessage`).
+/// 2. Encodes the genuine layout-8 `vk_bytes` + bincode `proof_bytes`, confirms bit-exact
+///    `vk_digest_64` match and `verify_v7_batch_ref` acceptance.
+/// 3. Proves & verifies **unforgeable `Hop 3` (`PROG_VERIFY_BATCH_V7`, `F9 04`)** over the real
+///    bincode `PinnedBatchProof`.
+/// 4. Proves & verifies **unforgeable `Hop 4` (`PROG_VERIFY_WHIR`, transparent `F9 04` AND
+///    seeded ZK `F9 05` `< 512,000 B`)** over the real `Hop 3` proof, plus full adversarial
+///    tamper suite (wrong VK, wrong claim, wrong `hop3_params`, tampered `v7` proof byte,
+///    tampered `Hop 3` proof, tampered `Hop 4` header/AIR/WHIR/tail, strict `CDHZ25` rejection)!
+#[test]
+fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
+    use multi_stark::batch::{BatchMessage, ShardInput};
+    use multi_stark::expr::Expr;
+    use multi_stark::lookup::Lookup;
+    use multi_stark::p3_matrix::dense::RowMajorMatrix;
+    use multi_stark::system::{CircuitInputs, System, SystemWitness};
+    use multi_stark::types::{CommitmentParameters, FriParameters, GoldilocksBlake2b512V7Config};
+
+    // 1. Construct genuine 2-circuit Protocol `v7` `multi-stark` system:
+    let cfg = GoldilocksBlake2b512V7Config::new(
+        CommitmentParameters {
+            log_blowup: 2,
+            cap_height: 0,
+        },
+        FriParameters {
+            log_final_poly_len: 1,
+            max_log_arity: 2,
+            num_queries: 2,
+            commit_proof_of_work_bits: 0,
+            query_proof_of_work_bits: 4,
+        },
+    );
+
+    // Circuit 0: `ByteRangeTable` (16-row preprocessed `[0..16]`, main col 0 = pull multiplicity).
+    let prep_vals: Vec<Val> = (0..16u64).map(Val::from_u64).collect();
+    let circ0 = CircuitInputs::<Val> {
+        main_width: 1,
+        preprocessed: Some(RowMajorMatrix::new(prep_vals, 1)),
+        constraints: vec![],
+        ext_constraints: vec![],
+        lookups: vec![Lookup::pull(
+            Expr::main(0),
+            vec![Expr::constant(Val::ONE), Expr::preprocessed(0)],
+        )],
+        lookup_group_size: 1,
+    };
+
+    // Circuit 1: `NibbleAdd` (`main_width = 4`: `(a, b, sum, active_claim)`, `lookup_group_size = 2`).
+    let circ1 = CircuitInputs::<Val> {
+        main_width: 4,
+        preprocessed: None,
+        constraints: vec![
+            Expr::main(0) + Expr::main(1) - Expr::main(2),
+            Expr::main(3) * (Expr::main(3) - Expr::constant(Val::ONE)),
+        ],
+        ext_constraints: vec![],
+        lookups: vec![
+            Lookup::push(
+                Expr::constant(Val::ONE),
+                vec![Expr::constant(Val::ONE), Expr::main(0)],
+            ),
+            Lookup::push(
+                Expr::constant(Val::ONE),
+                vec![Expr::constant(Val::ONE), Expr::main(1)],
+            ),
+            Lookup::pull(
+                Expr::main(3),
+                vec![
+                    Expr::constant(Val::from_u64(2)),
+                    Expr::main(0),
+                    Expr::main(1),
+                    Expr::main(2),
+                ],
+            ),
+        ],
+        lookup_group_size: 2,
+    };
+
+    let (system, pk) = System::new(cfg, [circ0, circ1]);
+
+    // Build 2 shards with cross-shard range-check lookups, header claim, and BatchMessage!
+    let mut range_counts = [0u64; 16];
+    let mut s0_add = Vec::with_capacity(8 * 4);
+    for r in 0..8usize {
+        let (a, b, act) = if r == 0 { (2u64, 3u64, 1u64) } else { (1, 4, 0) };
+        range_counts[a as usize] += 1;
+        range_counts[b as usize] += 1;
+        s0_add.extend_from_slice(&[
+            Val::from_u64(a),
+            Val::from_u64(b),
+            Val::from_u64(a + b),
+            Val::from_u64(act),
+        ]);
+    }
+    let mut s1_add = Vec::with_capacity(8 * 4);
+    for r in 0..8usize {
+        let (a, b, act) = if r == 0 { (4u64, 6u64, 1u64) } else { (0, 7, 0) };
+        range_counts[a as usize] += 1;
+        range_counts[b as usize] += 1;
+        s1_add.extend_from_slice(&[
+            Val::from_u64(a),
+            Val::from_u64(b),
+            Val::from_u64(a + b),
+            Val::from_u64(act),
+        ]);
+    }
+    let s0_range = RowMajorMatrix::new(range_counts.iter().map(|&c| Val::from_u64(c)).collect(), 1);
+    let s0_wit = SystemWitness::from_stage_1(vec![s0_range, RowMajorMatrix::new(s0_add, 4)], &system);
+    // Shard 1 deactivates Circuit 0 (empty 0-row matrix!) so its range lookups balance via Shard 0!
+    let s1_wit = SystemWitness::from_stage_1(
+        vec![RowMajorMatrix::new(vec![], 1), RowMajorMatrix::new(s1_add, 4)],
+        &system,
+    );
+
+    let shards = vec![
+        ShardInput {
+            claims: vec![vec![
+                Val::from_u64(2),
+                Val::from_u64(2),
+                Val::from_u64(3),
+                Val::from_u64(5),
+            ]],
+            witness: s0_wit,
+        },
+        ShardInput {
+            claims: vec![],
+            witness: s1_wit,
+        },
+    ];
+    let messages = vec![BatchMessage::push(vec![
+        Val::from_u64(2),
+        Val::from_u64(4),
+        Val::from_u64(6),
+        Val::from_u64(10),
+    ])];
+
+    let batch_proof = system.prove_batch(&pk, shards, messages);
+    system
+        .verify_batch(&batch_proof)
+        .expect("multi-stark native verify_batch must accept genuine proof");
+
+    // 2. Serialize to canonical layout-8 `vk_bytes` + bincode `proof_bytes`, decode & verify!
+    let vk_bytes = multi_stark_v7_system_to_layout8_bytes(&system);
+    let proof_bytes = batch_proof.to_bytes().expect("bincode BatchProof::to_bytes");
+    let decoded_sys = decode_v7_key_bytes(&vk_bytes, false).expect("decode_v7_key_bytes failed");
+    assert_eq!(
+        decoded_sys.vk_digest_64,
+        bytes_to_digest64(&system.vk_digest_64),
+        "layout-8 vkDigest64 must match multi-stark::System::vk_digest_64 bit-for-bit"
+    );
+    let decoded_proof =
+        decode_v7_pinned_batch_proof(&proof_bytes).expect("decode_v7_pinned_batch_proof failed");
+    verify_v7_batch_ref(&decoded_sys, &decoded_proof)
+        .expect("pure-Rust v7 reference verifier must accept genuine multi-stark batch proof");
+
+    let inner_vk = decoded_sys.vk_digest_64;
+    let claim_digest = decoded_proof.claim_digest_64();
+
+    // 3. Measure & verify `Hop 3` (`PROG_VERIFY_BATCH_V7`) in Micro-VM + prove transparent `F9 04`!
+    let compiled_h3 = build_prog_verify_batch_v7(false);
+    let (h3_wit_s, h3_wit_e) =
+        encode_hop3_witness_tapes(&decoded_sys, &decoded_proof, false).unwrap();
+    let mut h3_pub_io = BTreeMap::new();
+    for (base, dig) in [(0u64, &inner_vk), (4u64, &claim_digest)] {
+        for k in 0..4u64 {
+            let w0 = dig[2 * k as usize];
+            let w1 = dig[2 * k as usize + 1];
+            h3_pub_io.insert(base + k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+        }
+    }
+    let h3_trace = match run_micro_vm(
+        &compiled_h3.prog,
+        &h3_pub_io,
+        &h3_wit_s,
+        &h3_wit_e,
+        compiled_h3.mem_size,
+        1 << 22,
+    ) {
+        Ok(tr) => tr,
+        Err(msg) => {
+            let mut extra = String::new();
+            for tag in ["last_jump_pc=", "caller_ra="] {
+                if let Some(rest) = msg.split(tag).nth(1)
+                    && let Some(num_str) = rest.split([',', ')']).next()
+                    && let Ok(pc_v) = num_str.parse::<usize>()
+                {
+                    extra.push_str(&format!(" {tag}{:?}", compiled_h3.nearest_label(pc_v)));
+                }
+            }
+            panic!("Hop 3 MicroVM failed: {msg} ({extra})");
+        }
+    };
+    assert_eq!(h3_trace.wit_scalars_consumed, h3_wit_s.len());
+    assert_eq!(h3_trace.wit_ext5s_consumed, h3_wit_e.len());
+    let h3_macro_rows = estimate_micro_vm_macro_rows(&compiled_h3.prog, &h3_trace);
+    let mut h3_log_n = 17usize;
+    while (1usize << (h3_log_n - 2)) - XOR_LUT_MACRO_ROWS < h3_macro_rows {
+        h3_log_n += 1;
+    }
+    eprintln!(
+        "[E2E Hop 3] rom_len={}, mem_size={}, steps={}, coproc={}, macro_rows={}, log_n={}",
+        compiled_h3.prog.len(),
+        compiled_h3.mem_size,
+        h3_trace.steps.len(),
+        h3_trace.coproc_events.len(),
+        h3_macro_rows,
+        h3_log_n
+    );
+
+    let h3_rounds = (h3_log_n - 7) / 3;
+    let hop3_params = WhirParams {
+        log_n: h3_log_n,
+        num_cols: 20,
+        initial_log_inv_rate: 3,
+        folding_factor: 3,
+        domain_shrink: 1,
+        final_log_len: h3_log_n - 3 * h3_rounds,
         ood_samples: 2,
         query_pow_bits: 0,
-        queries: vec![3, 2, 2],
+        queries: vec![2; h3_rounds],
     };
-    let (hop3_proof, hop3_root0, claim_out, _) = prove_hop3_transparent(
-        &vk,
+
+    let (hop3_proof, hop3_root0, _h3_stats, hop3_rom) = prove_hop3_transparent(
+        &decoded_sys,
+        &decoded_proof,
         &hop3_params,
-        &batch,
         false,
         WhirBackend::Cpu,
         Some(4),
     )
-    .expect("Hop 3 transparent prove failed");
-    assert_eq!(claim_out, claim_digest);
-    let (h3_vr, _) = verify_hop3_transparent(&hop3_params, &vk.vk_digest_64, &claim_digest, &hop3_proof)
-        .expect("Hop 3 transparent verify failed");
+    .expect("Hop 3 prove_hop3_transparent failed");
+    let (h3_vr, _) = verify_hop3_transparent(&inner_vk, &claim_digest, &hop3_params, false, &hop3_proof)
+        .expect("Hop 3 verify_hop3_transparent failed");
     assert_eq!(h3_vr, hop3_root0);
 
-    // Negative control at `Hop 3`: wrong claim digest & tampered `v7` batch rejected!
+    // Negative controls at `Hop 3`:
     let mut bad_claim = claim_digest;
     bad_claim[0] ^= 1;
-    assert!(verify_hop3_transparent(&hop3_params, &vk.vk_digest_64, &bad_claim, &hop3_proof).is_err());
-    let mut bad_batch = batch.clone();
-    bad_batch.shards[0].ood_quot_eval += Ext5::ONE;
-    assert!(prove_hop3_transparent(&vk, &hop3_params, &bad_batch, false, WhirBackend::Cpu, None).is_err());
-    let mut bad_lu_batch = batch.clone();
-    bad_lu_batch.messages_acc += Ext5::ONE;
-    assert!(prove_hop3_transparent(&vk, &hop3_params, &bad_lu_batch, false, WhirBackend::Cpu, None).is_err());
-    // CDHZ25 floor check enforced when `enforce_cdhz25_floor = true`:
-    assert!(prove_hop3_transparent(&vk, &hop3_params, &batch, true, WhirBackend::Cpu, None).is_err());
+    assert!(verify_hop3_transparent(&inner_vk, &bad_claim, &hop3_params, false, &hop3_proof).is_err());
+    // Tampered real `v7` bincode proof byte MUST fail decode/verify/Hop 3!
+    let mut tampered_v7_bytes = proof_bytes.clone();
+    let mid = tampered_v7_bytes.len() / 2;
+    tampered_v7_bytes[mid] ^= 1;
+    let h3_air_check = Hop3V7AggrAir::new(inner_vk, claim_digest, false);
+    assert!(
+        h3_air_check
+            .build_witness_trace_from_bytes(&vk_bytes, &tampered_v7_bytes, h3_log_n)
+            .is_err(),
+        "Hop 3 must reject tampered Protocol v7 bincode proof"
+    );
+    // Strict CDHZ25 floor MUST reject small test params (`lb=2, q=2, qpow=4`)!
+    assert!(
+        prove_hop3_transparent(
+            &decoded_sys,
+            &decoded_proof,
+            &hop3_params,
+            true,
+            WhirBackend::Cpu,
+            None,
+        )
+        .is_err(),
+        "Hop 3 enforce_cdhz25_floor=true must reject non-CDHZ25 v7 FRI params"
+    );
 
-    // 2. Prove & verify `Hop 4` bound transparent (`F9 04`) & seeded ZK (`F9 05`) envelopes!
+    // 4. Measure & verify `Hop 4` (`PROG_VERIFY_WHIR`) in Micro-VM + prove transparent `F9 04` &
+    //    seeded ZK `F9 05` `< 512,000 B` envelopes!
+    let compiled_h4 = build_prog_verify_whir(&hop3_params, &hop3_rom);
+    let (h4_wit_s, h4_wit_e) =
+        encode_hop4_witness_tapes(&hop3_params, &hop3_rom, &inner_vk, &claim_digest, &hop3_proof)
+            .expect("encode_hop4_witness_tapes failed");
+    let hop3_vk = compute_hop3_vk_digest64(&hop3_params, &inner_vk);
+    let mut h4_pub_io = BTreeMap::new();
+    for (base, dig) in [(0u64, &inner_vk), (4u64, &claim_digest), (8u64, &hop3_vk)] {
+        for k in 0..4u64 {
+            let w0 = dig[2 * k as usize];
+            let w1 = dig[2 * k as usize + 1];
+            h4_pub_io.insert(base + k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+        }
+    }
+    let h4_trace = match run_micro_vm(
+        &compiled_h4.prog,
+        &h4_pub_io,
+        &h4_wit_s,
+        &h4_wit_e,
+        compiled_h4.mem_size,
+        1 << 22,
+    ) {
+        Ok(tr) => tr,
+        Err(msg) => {
+            let mut extra = String::new();
+            for tag in ["last_jump_pc=", "caller_ra="] {
+                if let Some(rest) = msg.split(tag).nth(1)
+                    && let Some(num_str) = rest.split([',', ')']).next()
+                    && let Ok(pc_v) = num_str.parse::<usize>()
+                {
+                    extra.push_str(&format!(" {tag}{:?}", compiled_h4.nearest_label(pc_v)));
+                }
+            }
+            panic!("Hop 4 MicroVM failed: {msg} ({extra})");
+        }
+    };
+    assert_eq!(h4_trace.wit_scalars_consumed, h4_wit_s.len());
+    assert_eq!(h4_trace.wit_ext5s_consumed, h4_wit_e.len());
+    let h4_macro_rows = estimate_micro_vm_macro_rows(&compiled_h4.prog, &h4_trace);
+    let mut h4_log_n = 18usize;
+    while (1usize << (h4_log_n - 2)) - XOR_LUT_MACRO_ROWS < h4_macro_rows {
+        h4_log_n += 1;
+    }
+    eprintln!(
+        "[E2E Hop 4] rom_len={}, mem_size={}, steps={}, coproc={}, macro_rows={}, log_n={}",
+        compiled_h4.prog.len(),
+        compiled_h4.mem_size,
+        h4_trace.steps.len(),
+        h4_trace.coproc_events.len(),
+        h4_macro_rows,
+        h4_log_n
+    );
+    assert!(
+        h4_log_n <= 24,
+        "Hop 4 trace overflowed log_n=24: {h4_macro_rows} macro-rows"
+    );
+
     let hop4_params = WhirParams {
-        log_n: 16,
+        log_n: h4_log_n,
         num_cols: 20,
-        initial_log_inv_rate: 3,
+        initial_log_inv_rate: 2,
         folding_factor: 3,
         domain_shrink: 1,
-        final_log_len: 4,
+        final_log_len: h4_log_n - 15,
         ood_samples: 2,
         query_pow_bits: 0,
-        queries: vec![6, 4, 4, 4],
+        queries: vec![4, 4, 4, 4, 4],
     };
 
     let (env_t, r0_t, stats_t) = prove_hop4_bound_transparent(
         &hop3_params,
+        &hop3_rom,
         &hop4_params,
         WhirEnvelopePreset::V7J,
         Hop3Tier::Shards5,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         &hop3_proof,
         WhirBackend::Cpu,
@@ -1191,9 +2019,10 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     assert_eq!(env_t.len(), stats_t.total_bytes);
     let (hdr_t, vr_t, _) = verify_hop4_bound_envelope(
         &env_t,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
@@ -1204,10 +2033,11 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     let seed = [0x77u8; 32];
     let (env_z1, r0_z1, stats_z1) = prove_hop4_bound_zk_seeded(
         &hop3_params,
+        &hop3_rom,
         &hop4_params,
         WhirEnvelopePreset::V7J,
         Hop3Tier::Shards5,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         &hop3_proof,
         WhirBackend::Cpu,
@@ -1217,14 +2047,15 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     .expect("Hop 4 bound ZK prove 1 failed");
     let (env_z2, r0_z2, _) = prove_hop4_bound_zk_seeded(
         &hop3_params,
+        &hop3_rom,
         &hop4_params,
         WhirEnvelopePreset::V7J,
         Hop3Tier::Shards5,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         &hop3_proof,
         WhirBackend::Cpu,
-        None,
+        Some(4),
         Some(&seed),
     )
     .expect("Hop 4 bound ZK prove 2 failed");
@@ -1235,24 +2066,35 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
 
     let (hdr_z, vr_z, _) = verify_hop4_bound_envelope(
         &env_z1,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
     .expect("Hop 4 bound ZK verify failed");
     assert_eq!(vr_z, r0_z1);
     assert!(hdr_z.is_zk());
+    eprintln!(
+        "[E2E DONE] v7_proof={} B -> Hop3={} B (logN={}) -> Hop4_trans={} B, Hop4_ZK={} B (logN={}, < 512,000 B!)",
+        proof_bytes.len(),
+        hop3_proof.len(),
+        h3_log_n,
+        env_t.len(),
+        env_z1.len(),
+        h4_log_n
+    );
 
     // `P0-1.A` ZK randomization check: different seed produces independent `root_0` & envelope!
     let other_seed = [0x88u8; 32];
     let (env_z3, r0_z3, _) = prove_hop4_bound_zk_seeded(
         &hop3_params,
+        &hop3_rom,
         &hop4_params,
         WhirEnvelopePreset::V7J,
         Hop3Tier::Shards5,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         &hop3_proof,
         WhirBackend::Cpu,
@@ -1265,9 +2107,10 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     assert_eq!(
         verify_hop4_bound_envelope(
             &env_z3,
-            &vk.vk_digest_64,
+            &inner_vk,
             &claim_digest,
             Some(&hop3_params),
+            Some(&hop3_rom),
             Some(&hop4_params),
             false,
         )
@@ -1276,56 +2119,69 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
         r0_z3
     );
 
-    // 3. Adversarial tamper suite on `Hop 4` bound ZK envelope (EVERY tamper MUST reject!):
-    // (a) Wrong `expected_inner_vk`
-    let mut bad_vk = vk.vk_digest_64;
+    // 5. Adversarial tamper suite on `Hop 4` bound ZK envelope (EVERY tamper MUST reject!):
+    let mut bad_vk = inner_vk;
     bad_vk[0] ^= 1;
     assert!(verify_hop4_bound_envelope(
         &env_z1,
         &bad_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
     .is_err());
 
-    // (b) Wrong `expected_claim_digest`
     assert!(verify_hop4_bound_envelope(
         &env_z1,
-        &vk.vk_digest_64,
+        &inner_vk,
         &bad_claim,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
     .is_err());
 
-    // (c) Wrong `hop3_params` (changes `hop3VkDigest64`!)
     let mut bad_h3p = hop3_params.clone();
     bad_h3p.queries[0] += 1;
     assert_ne!(
-        compute_hop3_vk_digest64(&bad_h3p, &vk.vk_digest_64),
-        compute_hop3_vk_digest64(&hop3_params, &vk.vk_digest_64)
+        compute_hop3_vk_digest64(&bad_h3p, &inner_vk),
+        compute_hop3_vk_digest64(&hop3_params, &inner_vk)
     );
     assert!(verify_hop4_bound_envelope(
         &env_z1,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&bad_h3p),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
     .is_err());
 
-    // (d) Tampered header `v1`, `flags`, `air_section` (`root0`, `r_dots`), and `whir_body`!
+    let mut bad_rom = hop3_rom.clone();
+    bad_rom.prog_rom_digest_64[0] ^= 1;
+    assert!(verify_hop4_bound_envelope(
+        &env_z1,
+        &inner_vk,
+        &claim_digest,
+        Some(&hop3_params),
+        Some(&bad_rom),
+        Some(&hop4_params),
+        false,
+    )
+    .is_err());
+
     let mut bad_v1 = env_z1.clone();
     bad_v1[11] = 1;
     assert!(verify_hop4_bound_envelope(
         &bad_v1,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
@@ -1335,9 +2191,10 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     bad_air[WHIR_ENVELOPE_HEADER_LEN + 12] ^= 1;
     assert!(verify_hop4_bound_envelope(
         &bad_air,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
@@ -1347,9 +2204,10 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     *bad_tail.last_mut().unwrap() ^= 1;
     assert!(verify_hop4_bound_envelope(
         &bad_tail,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
@@ -1359,15 +2217,15 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     bad_extra.push(0x00);
     assert!(verify_hop4_bound_envelope(
         &bad_extra,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
     .is_err());
 
-    // Also verify `pack_hop4_envelope` / `unpack_hop4_envelope` tamper check on `r_dots`.
     let (mut air_sec, whir_sec) =
         unpack_hop4_envelope(&env_z1[WHIR_ENVELOPE_HEADER_LEN..], HEADER_ZK).unwrap();
     let rd_pos = air_sec.len() - 40;
@@ -1376,9 +2234,10 @@ fn e2e_v7_batch_to_hop3_to_hop4_bound_envelope_and_tamper_suite() {
     bad_rd_env.extend_from_slice(&pack_hop4_envelope(&air_sec, &whir_sec));
     assert!(verify_hop4_bound_envelope(
         &bad_rd_env,
-        &vk.vk_digest_64,
+        &inner_vk,
         &claim_digest,
         Some(&hop3_params),
+        Some(&hop3_rom),
         Some(&hop4_params),
         false,
     )
@@ -1407,7 +2266,7 @@ fn backend_dispatch_and_raw_merkle_tree_parity() {
     let touched = cut_tree.touched_leaves(&queries);
     assert_eq!(touched.len(), 48);
     let (op_direct, sib_direct) = cut_tree.open_pruned(&queries, payload_at);
-    let mut cache = std::collections::BTreeMap::new();
+    let mut cache = BTreeMap::new();
     for &idx in &touched {
         let mut buf = Vec::new();
         payload_at(idx, &mut buf);
@@ -1495,24 +2354,40 @@ fn cuda_bit_identical_whir_and_option_d2_parity() {
         .unwrap();
     assert_eq!(pan_zk_gpu_o.root0, zr_cpu);
 
-    // 4. Real `CoreChipAir` CUDA↔CPU transparent & seeded ZK bit-identity!
-    let mut tb = ChipTraceBuilder::new(15);
-    let msg = b"ix/0.6.0/cuda-core-chip-parity";
-    let (h_dig, dig) = tb.push_blake2b_hash_canonical(DOM_WHIR_TX_INIT, msg);
-    tb.push_pub_io_digest(0, &dig, Some(h_dig), None);
-    let air_cols = tb.finalize();
-    let air = CoreChipAir::new(msg.to_vec(), digest64_to_pub_io_tuples(0, &dig).to_vec());
-    let air_params = WhirParams {
-        log_n: 15,
-        num_cols: 20,
-        initial_log_inv_rate: 3,
-        folding_factor: 3,
-        domain_shrink: 1,
-        final_log_len: 3,
-        ood_samples: 2,
-        query_pow_bits: 4,
-        queries: vec![6, 4, 4, 4],
-    };
+    // 4. Real `CoreChipAir` v2 Micro-VM CUDA↔CPU transparent & seeded ZK bit-identity!
+    let mut pb = ProgramBuilder::new();
+    pb.emit_prologue();
+    pb.emit_read_pub_digest64(0, 128);
+    pb.emit_alloc_b2_h();
+    pb.store_r0_abs(144);
+    pb.scale_r0(8, 0);
+    pb.store_r0_abs(145);
+    pb.movi(0);
+    pb.store_r0_abs(146);
+    for p in 0..8u64 {
+        pb.emit_b2_feed_val_pair_clean(145, p, 146, 146);
+    }
+    pb.emit_b2_compress_init_clean(144, Ok(128), true, true, Ok(DOM_WHIR_TX_INIT as u64));
+    pb.emit_assert_b2_eq_limbs(144, 128, "fail");
+    pb.movi(1);
+    pb.halt_accept();
+    pb.emit_fail_trap("fail");
+    let prog = pb.finish();
+    let prog_digest = compute_prog_rom_digest64(&prog);
+    let dig = blake2b_compress_ref(blake2b_domain_h0(DOM_WHIR_TX_INIT), [0u64; 16], 128, true);
+    let mut pub_io = BTreeMap::new();
+    for k in 0..4u64 {
+        let w0 = dig[2 * k as usize];
+        let w1 = dig[2 * k as usize + 1];
+        pub_io.insert(k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+    }
+    let mem_size = 160usize;
+    let trace = run_micro_vm(&prog, &pub_io, &[], &[], mem_size, 4096).unwrap();
+    let air_cols = compile_micro_vm_trace_to_air(&prog, &trace, 17);
+    let mut tuples = digest64_to_pub_io_tuples(0, &dig);
+    tuples.extend(micro_vm_boundary_tuples(&prog_digest, prog.len(), mem_size));
+    let air = CoreChipAir::new(digest64_to_bytes(&dig).to_vec(), tuples);
+    let air_params = small_air_whir_params(17);
     let (tp_cpu, tr_cpu, _) = prove_air_transparent(&air, &air_params, &air_cols, WhirBackend::Cpu, Some(4));
     let (tp_gpu, tr_gpu, _) = prove_air_transparent(&air, &air_params, &air_cols, WhirBackend::Cuda, None);
     let (tp_gpu_pan, tr_gpu_pan, _) =

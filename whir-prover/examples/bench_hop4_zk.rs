@@ -1,18 +1,24 @@
 //! Option D2 (`WHIR-in-WHIR`) `< 500 KiB` Bound `CertiWHIR` Benchmark (`m = 22` / small-domain).
 //!
-//! Benchmarks the real `CoreChipAir` (`Blake2b512Chip` + algebraic `ByteXorLut(2^16)` +
-//! `Carry4Lut(81)` + `Ext5ArithChip` + `4`-ary GKR Rational LogUp + deg-5 banked outer AIR +
-//! deg-2 shift-batching sumcheck + panel-streamed Round-0 LDE + `CutTree`) in BOTH
-//! transparent (`F9 04`) and hiding `v7-zk` (`F9 05`) modes, wrapped in `WhirEnvelopeHeaderV2`
-//! (`141 B`), asserting strict `< 512,000 B`!
+//! Benchmarks the unforgeable `CoreChipAir` v2 Micro-VM (`Blake2b512Chip` + algebraic
+//! `ByteXorLut(2^16)` + `Carry4Lut(81)` + `s_CPU`/`s_Rom`/`s_Mem` + `4`-ary GKR Rational LogUp +
+//! deg-5 banked outer AIR + deg-2 shift-batching sumcheck + panel-streamed Round-0 LDE +
+//! `CutTree`) in BOTH transparent (`F9 04`) and hiding `v7-zk` (`F9 05`) modes, wrapped in
+//! `WhirEnvelopeHeaderV2` (`141 B`), asserting strict `< 512,000 B`!
 //!
-//! Pass `WHIR_BENCH_LOG_N=16` (or `22` on high-RAM / Blackwell GPU hosts; defaults to `16`
-//! for fast CPU runs so it completes in seconds on 8 cores).
+//! Pass `WHIR_BENCH_LOG_N=19` (or `22` / `24` / `27` on high-RAM / Blackwell GPU hosts; defaults
+//! to `19` for fast CPU runs so it completes in seconds on 8 cores).
+
+use std::collections::BTreeMap;
 
 use whir_prover::field_ext5::{Val, ext5_from_coeffs};
 use whir_prover::gadgets::{
-    ChipTraceBuilder, CoreChipAir, DOM_WHIR_TX_INIT, digest64_to_pub_io_tuples,
+    CoreChipAir, DOM_WHIR_TX_INIT, digest64_to_pub_io_tuples, micro_vm_boundary_tuples,
 };
+use whir_prover::micro_vm::{
+    ProgramBuilder, compile_micro_vm_trace_to_air, compute_prog_rom_digest64, ram, run_micro_vm,
+};
+use whir_prover::vm_stdlib::{emit_stdlib_init, emit_stdlib_subroutines_for_hop4, std_ram};
 use whir_prover::{
     Hop3Tier, WHIR_ENVELOPE_HEADER_LEN, WHIR_MAX_ENVELOPE_BYTES, WhirBackend, WhirDomain,
     WhirEnvelopeHeaderV2, WhirEnvelopePreset, WhirParams, prove_air_transparent,
@@ -40,7 +46,7 @@ fn main() {
     let log_n: usize = std::env::var("WHIR_BENCH_LOG_N")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(16);
+        .unwrap_or(19);
     let backend = match std::env::var("WHIR_BACKEND").ok().as_deref() {
         Some("cpu") => WhirBackend::Cpu,
         _ => WhirBackend::best_available(),
@@ -52,22 +58,67 @@ fn main() {
     let seed = [0x42u8; 32];
 
     println!(
-        "Building real CoreChipAir trace: N=2^{log_n}, C=20 (backend={}, panel_cols={panel_cols:?})...",
+        "Building CoreChipAir v2 Micro-VM trace: N=2^{log_n}, C=20 (backend={}, panel_cols={panel_cols:?})...",
         backend.name()
     );
-    let mut tb = ChipTraceBuilder::new(log_n);
     let msg = b"ix/0.6.0/option-d2-hop4-bound-bench";
-    let (h_dig, dig) = tb.push_blake2b_hash_canonical(DOM_WHIR_TX_INIT, msg);
-    assert_eq!(dig, WhirDomain::TxInit.hash_digest64(msg));
-    tb.push_pub_io_digest(0, &dig, Some(h_dig), None);
+    let dig = WhirDomain::TxInit.hash_digest64(msg);
+    let mut pb = ProgramBuilder::new();
+    emit_stdlib_init(&mut pb);
+    pb.emit_read_pub_digest64(0, std_ram::APP_BASE);
+    pb.movi(DOM_WHIR_TX_INIT as u64);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_init");
+    for &b in msg {
+        pb.movi(b as u64);
+        pb.store_r0_abs(ram::ARG0);
+        pb.jal("sub_b2_push_byte");
+    }
+    pb.jal("sub_b2_finalize");
+    pb.load_abs(ram::RET0);
+    pb.store_r0_abs(std_ram::APP_BASE + 16);
+    pb.emit_assert_b2_eq_limbs(std_ram::APP_BASE + 16, std_ram::APP_BASE, "fail");
+    // Exercise `Ext5` mul + inv in Micro-VM:
+    pb.read_wit_ext5();
+    pb.store_abs(std_ram::APP_BASE + 20);
+    pb.read_wit_ext5();
+    pb.ext5_mul_abs(std_ram::APP_BASE + 20);
+    pb.jal("sub_ext5_inv");
+    pb.movi(1);
+    pb.halt_accept();
+    emit_stdlib_subroutines_for_hop4(&mut pb, "fail");
+    pb.emit_fail_trap("fail");
+    let prog = pb.finish();
+    let rom_dig = compute_prog_rom_digest64(&prog);
+    let mem_size = 512usize;
+
     let a = ext5_from_coeffs([Val::new(3), Val::new(5), Val::new(7), Val::new(11), Val::new(13)]);
-    let b = ext5_from_coeffs([Val::new(17), Val::new(19), Val::new(23), Val::new(29), Val::new(31)]);
-    let ra = tb.push_ext5_from_witness(a);
-    let rb = tb.push_ext5_from_witness(b);
-    let prod = tb.push_ext5_mul((ra, a), (rb, b));
-    let _inv = tb.push_ext5_inv(prod);
-    let cols = tb.finalize();
-    let air = CoreChipAir::new(msg.to_vec(), digest64_to_pub_io_tuples(0, &dig).to_vec());
+    let b = ext5_from_coeffs([
+        Val::new(17),
+        Val::new(19),
+        Val::new(23),
+        Val::new(29),
+        Val::new(31),
+    ]);
+    let inv = p3_field::Field::inverse(&(a * b));
+    let mut pub_io_map = BTreeMap::new();
+    for k in 0..4usize {
+        pub_io_map.insert(
+            k as u64,
+            [
+                dig[2 * k] as u32,
+                (dig[2 * k] >> 32) as u32,
+                dig[2 * k + 1] as u32,
+                (dig[2 * k + 1] >> 32) as u32,
+            ],
+        );
+    }
+    let trace = run_micro_vm(&prog, &pub_io_map, &[], &[a, b, inv], mem_size, 1 << 20)
+        .expect("bench MicroVM failed");
+    let cols = compile_micro_vm_trace_to_air(&prog, &trace, log_n);
+    let mut pub_tuples = digest64_to_pub_io_tuples(0, &dig);
+    pub_tuples.extend(micro_vm_boundary_tuples(&rom_dig, prog.len(), mem_size));
+    let air = CoreChipAir::new(msg.to_vec(), pub_tuples);
     println!("Trace finalized (peak RSS: {:.1} MiB)\n", peak_rss_mib());
 
     // `Hop 3` transparent-only large-domain benchmarks (`m = 24` S=1, `m = 26` S=5, `m = 27` S=8).

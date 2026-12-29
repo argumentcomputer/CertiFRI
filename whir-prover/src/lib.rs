@@ -29,8 +29,12 @@ pub mod hop3_v7_aggr_air;
 pub mod hop4_air;
 pub mod hop4_whir_ver_air;
 pub mod merkle;
+pub mod micro_vm;
 pub mod sumcheck;
 pub mod transcript;
+pub mod v7_wire;
+pub mod vm_core_air_eval;
+pub mod vm_stdlib;
 pub mod whir;
 pub mod wire;
 pub mod zook;
@@ -86,9 +90,9 @@ pub use cuda::{
     cuda_available, device_count, device_memory_info,
 };
 pub use field_ext5::{Digest64, Ext5, Val};
-pub use gadgets::{AirSpec, ChipTraceBuilder, CoreChipAir};
+pub use gadgets::{AirSpec, CoreChipAir, SignedBusTuple};
 pub use hop3_v7_aggr_air::{
-    FixedV7VkSpec, Hop3V7AggrAir, V7BatchProof, V7MerklePath, V7ShardProof,
+    CompiledHop3Program, Hop3RomSpec, Hop3V7AggrAir, build_prog_verify_batch_v7,
     compute_hop3_vk_digest64, prove_hop3_transparent, v7_claim_digest64, verify_hop3_transparent,
 };
 pub use hop4_air::{
@@ -98,8 +102,18 @@ pub use hop4_air::{
     verify_air_transparent, verify_air_zk,
 };
 pub use hop4_whir_ver_air::{
-    Hop4WhirVerAir, hop3_params_for_tier, hop4_params_for_preset, prove_hop4_bound_transparent,
-    prove_hop4_bound_zk_seeded, verify_hop4_bound_envelope,
+    CompiledHop4Program, Hop4WhirVerAir, build_prog_verify_whir, hop3_params_for_tier,
+    hop4_params_for_preset, prove_hop4_bound_transparent, prove_hop4_bound_zk_seeded,
+    verify_hop4_bound_envelope,
+};
+pub use micro_vm::{
+    MicroInstr, MicroVmTrace, ProgramBuilder, compile_micro_vm_trace_to_air,
+    compute_prog_rom_digest64, estimate_micro_vm_macro_rows, run_micro_vm,
+};
+pub use v7_wire::{
+    DecodedV7System, V7BatchChallenger, V7FriParams, V7KeyCircuit, V7Lookup, V7Node,
+    V7PinnedBatchProof, decode_v7_key_bytes, decode_v7_pinned_batch_proof, encode_v7_key_bytes,
+    verify_v7_batch_ref,
 };
 pub use transcript::WhirDomain;
 #[cfg(feature = "cuda")]

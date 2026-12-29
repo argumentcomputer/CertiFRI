@@ -155,6 +155,7 @@ struct V7MatrixView {
     const uint64_t* values;
     size_t width;
     size_t stride;
+    bool col_major = false;
 };
 
 struct V7InlineViews {
@@ -188,13 +189,16 @@ struct V7AsyncHashJob {
     V7MatrixView* dev_views = nullptr;
 };
 
+constexpr size_t V7_SHIFTED_EVAL_ROWS = 4096;
+
 struct V7ShiftedEvalBlockDesc {
     const uint64_t* values;
+    const Ext5* u0_pows;
+    const Ext5* u1_pows;
     Ext5* partial0;
     Ext5* partial1;
-    Ext5 u0;
-    Ext5 u1;
     size_t width;
+    size_t col_stride;
     size_t column_begin;
     size_t row_begin;
     size_t row_end;
@@ -527,10 +531,18 @@ __global__ void v7_hash_leaf_group_thread_kernel(
         }
         for (size_t m = 0; m < views.count; ++m) {
             const V7MatrixView mv = views.get(m);
-            const uint64_t* ptr = mv.values + row * mv.stride;
             const size_t width = mv.width;
-            for (size_t c = 0; c < width; ++c) {
-                hasher.push_word(gl_canonicalize(__ldg(ptr + c)));
+            if (mv.col_major) {
+                const uint64_t* base = mv.values + row;
+                const size_t cstride = mv.stride;
+                for (size_t c = 0; c < width; ++c) {
+                    hasher.push_word(gl_canonicalize(__ldg(base + c * cstride)));
+                }
+            } else {
+                const uint64_t* ptr = mv.values + row * mv.stride;
+                for (size_t c = 0; c < width; ++c) {
+                    hasher.push_word(gl_canonicalize(__ldg(ptr + c)));
+                }
             }
         }
         if (!is_last_panel) {
@@ -628,6 +640,7 @@ __global__ __launch_bounds__(V7_REG32_THREADS, 3) void v7_hash_leaf_group_reg32_
             const uint64_t* base = mv.values;
             const size_t run_len = mv.width;
             const size_t row_stride = mv.stride;
+            const bool is_cm = mv.col_major;
             size_t pos = 0;
             while (pos < run_len) {
                 if (buf_len == 16U) {
@@ -646,6 +659,41 @@ __global__ __launch_bounds__(V7_REG32_THREADS, 3) void v7_hash_leaf_group_reg32_
                 const size_t rem = run_len - pos;
                 const unsigned int take =
                     rem < space ? static_cast<unsigned int>(rem) : space;
+                if (is_cm) {
+                    // Column-major fast path: 32 threads in a warp read consecutive
+                    // rows `my_row = row_base + lane` (100% coalesced 256B loads,
+                    // ZERO SMEM transpose, ZERO __syncwarp()!).
+                    const bool more_follows =
+                        (pos + 16U < run_len) || (m + 1 < views.count) || !is_last_panel || is_zk;
+                    if (buf_len == 0U && take == 16U && more_follows) {
+                        uint64_t msg[16];
+                        if (my_valid) {
+                            const uint64_t* col_ptr = base + pos * row_stride + my_row;
+#pragma unroll
+                            for (unsigned int k = 0U; k < 16U; ++k) {
+                                msg[k] = gl_canonicalize(__ldg(col_ptr + k * row_stride));
+                            }
+                            t_lo += 128ULL;
+                            if (t_lo < 128ULL) ++t_hi;
+                            blake2b512_compress(h, msg, t_lo, t_hi, false);
+                        } else {
+                            t_lo += 128ULL;
+                            if (t_lo < 128ULL) ++t_hi;
+                        }
+                        pos += 16U;
+                        continue;
+                    }
+                    if (my_valid) {
+                        const uint64_t* col_ptr = base + pos * row_stride + my_row;
+                        for (unsigned int k = 0U; k < take; ++k) {
+                            my_buf[buf_len + k] =
+                                gl_canonicalize(__ldg(col_ptr + k * row_stride));
+                        }
+                    }
+                    buf_len += take;
+                    pos += take;
+                    continue;
+                }
                 if (buf_len == 0U && take == 16U && full_warp32) {
 #pragma unroll 4
                     for (unsigned int r2 = 0U; r2 < 32U; r2 += 2U) {
@@ -679,15 +727,19 @@ __global__ __launch_bounds__(V7_REG32_THREADS, 3) void v7_hash_leaf_group_reg32_
         }
 
         if (!is_last_panel) {
-            // Non-final panel guarantees `buf_len == 16U` and more input follows.
-            uint64_t msg[16];
+            // Non-final panel has `panel_words > 0 && panel_words % 16 == 0`,
+            // so `buf_len` is either 16 (buffered in SMEM) or 0 (already
+            // compressed directly in registers by the col-major fast path).
+            if (buf_len == 16U) {
+                uint64_t msg[16];
 #pragma unroll
-            for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
-            __syncwarp();
-            t_lo += 128ULL;
-            if (t_lo < 128ULL) ++t_hi;
-            if (my_valid) {
-                blake2b512_compress(h, msg, t_lo, t_hi, false);
+                for (unsigned int k = 0; k < 16U; ++k) msg[k] = my_buf[k];
+                __syncwarp();
+                t_lo += 128ULL;
+                if (t_lo < 128ULL) ++t_hi;
+                if (my_valid) {
+                    blake2b512_compress(h, msg, t_lo, t_hi, false);
+                }
             }
         } else {
             if (is_zk) {
@@ -1723,90 +1775,191 @@ __global__ void v7_finish_lde_interpolation_blocks_kernel(
     }
 }
 
-// Direct OOD polynomial evaluation of a device-resident 1x shifted-coefficient
-// matrix `c[r, col]` at `u0 = z0 / shift` (and optionally `u1 = z1 / shift`):
-//   P_col(z) = sum_{r=0}^{n-1} c[r, col] * u^r
-// Eliminates full 1x Coset NTTs and inverse denominators during OOD opening!
-__global__ void v7_eval_shifted_coeffs_blocks_kernel(
-    const V7ShiftedEvalBlockDesc* __restrict__ blocks) {
-    const V7ShiftedEvalBlockDesc d = blocks[blockIdx.x];
-    __shared__ Ext5 sums0[V7_INTERP_LANES][V7_INTERP_COLUMNS];
-    __shared__ Ext5 sums1[V7_INTERP_LANES][V7_INTERP_COLUMNS];
-    __shared__ Ext5 weights0[V7_INTERP_ROWS];
-    __shared__ Ext5 weights1[V7_INTERP_ROWS];
-
-    const size_t tile_rows = d.row_end - d.row_begin;
-    const size_t linear =
-        static_cast<size_t>(threadIdx.y) * V7_INTERP_COLUMNS + threadIdx.x;
-    // 8 threads (linear = 0..7) each compute a 32-row stride of u^(row_begin + off)
-    // in parallel so `weights0` (and `weights1`) fill in <= 32 Ext5 muls.
-    if (linear < 8U) {
-        const size_t seg_start = linear * 32U;
-        if (seg_start < tile_rows) {
-            const size_t seg_end =
-                seg_start + 32U < tile_rows ? seg_start + 32U : tile_rows;
-            Ext5 p0 = v7_ext5_pow(d.u0, static_cast<uint64_t>(d.row_begin + seg_start));
-            for (size_t off = seg_start; off < seg_end; ++off) {
-                weights0[off] = p0;
-                p0 = ext5_mul(p0, d.u0);
-            }
-            if (d.has_p1) {
-                Ext5 p1 = v7_ext5_pow(d.u1, static_cast<uint64_t>(d.row_begin + seg_start));
-                for (size_t off = seg_start; off < seg_end; ++off) {
-                    weights1[off] = p1;
-                    p1 = ext5_mul(p1, d.u1);
-                }
-            }
+// Precomputes `out[r] = u^r` for `0 <= r < height` in 32-row segments (1 pass,
+// ~0.2 ms for h = 2^21), eliminating redundant per-tile `v7_ext5_pow` across
+// all columns and matrices sharing `(height, u)`!
+__global__ void v7_init_ext5_powers_kernel(Ext5* __restrict__ out, size_t height, Ext5 u) {
+    constexpr size_t SEG = 32U;
+    const size_t segs = (height + SEG - 1U) / SEG;
+    const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+    for (size_t seg = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         seg < segs; seg += stride) {
+        const size_t first = seg * SEG;
+        const size_t end = first + SEG < height ? first + SEG : height;
+        Ext5 p = v7_ext5_pow(u, static_cast<uint64_t>(first));
+        for (size_t r = first; r < end; ++r) {
+            out[r] = p;
+            p = ext5_mul(p, u);
         }
     }
-    __syncthreads();
+}
 
-    const size_t col = d.column_begin + threadIdx.x;
-    Ext5 s0 = ext5_zero();
-    Ext5 s1 = ext5_zero();
-    if (col < d.width) {
-        GlAcc192 a0 = gl_acc192_zero(), a1 = gl_acc192_zero(),
-                 a2 = gl_acc192_zero(), a3 = gl_acc192_zero(),
-                 a4 = gl_acc192_zero();
-        if (d.has_p1) {
-            GlAcc192 b0 = gl_acc192_zero(), b1 = gl_acc192_zero(),
-                     b2 = gl_acc192_zero(), b3 = gl_acc192_zero(),
-                     b4 = gl_acc192_zero();
-            for (size_t row = d.row_begin + threadIdx.y; row < d.row_end;
-                 row += V7_INTERP_LANES) {
-                const uint64_t v = gl_canonicalize(__ldg(d.values + row * d.width + col));
-                const size_t wi = row - d.row_begin;
-                const Ext5 w0 = weights0[wi];
-                const Ext5 w1 = weights1[wi];
-                gl_acc192_madd(a0, w0.c0, v);
-                gl_acc192_madd(a1, w0.c1, v);
-                gl_acc192_madd(a2, w0.c2, v);
-                gl_acc192_madd(a3, w0.c3, v);
-                gl_acc192_madd(a4, w0.c4, v);
+__device__ __forceinline__ Ext5 v7_warp_reduce_ext5(Ext5 v) {
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        Ext5 other;
+        other.c0 = __shfl_down_sync(0xffffffffU, v.c0, offset);
+        other.c1 = __shfl_down_sync(0xffffffffU, v.c1, offset);
+        other.c2 = __shfl_down_sync(0xffffffffU, v.c2, offset);
+        other.c3 = __shfl_down_sync(0xffffffffU, v.c3, offset);
+        other.c4 = __shfl_down_sync(0xffffffffU, v.c4, offset);
+        v = ext5_add(v, other);
+    }
+    return v;
+}
+
+// Column-major fast path for direct OOD evaluation of 1x shifted coefficients:
+// block(32, 8) = 8 warps = 8 columns, lane `tx` reads 32 consecutive rows
+// (100% coalesced 256B loads + warp-shuffle reduction, ONLY 2.5 KiB SMEM -> 100% occupancy!).
+__global__ void v7_eval_shifted_coeffs_colmajor_kernel(
+    const V7ShiftedEvalBlockDesc* __restrict__ blocks) {
+    const V7ShiftedEvalBlockDesc d = blocks[blockIdx.x];
+    const size_t tile_idx = d.row_begin / V7_SHIFTED_EVAL_ROWS;
+    __shared__ Ext5 s_w0[32];
+    __shared__ Ext5 s_w1[32];
+    const unsigned int tx = threadIdx.x;
+    const unsigned int ty = threadIdx.y;
+    const size_t col = d.column_begin + ty;
+    const bool col_valid = (col < d.width);
+    const uint64_t* col_ptr = col_valid ? (d.values + col * d.col_stride) : nullptr;
+
+    GlAcc192 a0 = gl_acc192_zero(), a1 = gl_acc192_zero(),
+             a2 = gl_acc192_zero(), a3 = gl_acc192_zero(),
+             a4 = gl_acc192_zero();
+    GlAcc192 b0 = gl_acc192_zero(), b1 = gl_acc192_zero(),
+             b2 = gl_acc192_zero(), b3 = gl_acc192_zero(),
+             b4 = gl_acc192_zero();
+
+    for (size_t rb = d.row_begin; rb < d.row_end; rb += 32U) {
+        const size_t r = rb + tx;
+        const bool r_valid = (r < d.row_end);
+        if (ty == 0U && r_valid) {
+            s_w0[tx] = d.u0_pows[r];
+        } else if (ty == 1U && d.has_p1 && r_valid) {
+            s_w1[tx] = d.u1_pows[r];
+        }
+        __syncthreads();
+        if (col_valid && r_valid) {
+            const uint64_t v = gl_canonicalize(__ldg(col_ptr + r));
+            const Ext5 w0 = s_w0[tx];
+            gl_acc192_madd(a0, w0.c0, v);
+            gl_acc192_madd(a1, w0.c1, v);
+            gl_acc192_madd(a2, w0.c2, v);
+            gl_acc192_madd(a3, w0.c3, v);
+            gl_acc192_madd(a4, w0.c4, v);
+            if (d.has_p1) {
+                const Ext5 w1 = s_w1[tx];
                 gl_acc192_madd(b0, w1.c0, v);
                 gl_acc192_madd(b1, w1.c1, v);
                 gl_acc192_madd(b2, w1.c2, v);
                 gl_acc192_madd(b3, w1.c3, v);
                 gl_acc192_madd(b4, w1.c4, v);
             }
-            s1 = {gl_acc192_reduce(b0), gl_acc192_reduce(b1),
-                  gl_acc192_reduce(b2), gl_acc192_reduce(b3),
-                  gl_acc192_reduce(b4)};
-        } else {
-            for (size_t row = d.row_begin + threadIdx.y; row < d.row_end;
-                 row += V7_INTERP_LANES) {
-                const uint64_t v = gl_canonicalize(__ldg(d.values + row * d.width + col));
-                const Ext5 w0 = weights0[row - d.row_begin];
-                gl_acc192_madd(a0, w0.c0, v);
-                gl_acc192_madd(a1, w0.c1, v);
-                gl_acc192_madd(a2, w0.c2, v);
-                gl_acc192_madd(a3, w0.c3, v);
-                gl_acc192_madd(a4, w0.c4, v);
+        }
+        __syncthreads();
+    }
+    if (col_valid) {
+        Ext5 s0 = {gl_acc192_reduce(a0), gl_acc192_reduce(a1),
+                   gl_acc192_reduce(a2), gl_acc192_reduce(a3),
+                   gl_acc192_reduce(a4)};
+        s0 = v7_warp_reduce_ext5(s0);
+        if (tx == 0U) {
+            d.partial0[tile_idx * d.width + col] = s0;
+        }
+        if (d.has_p1) {
+            Ext5 s1 = {gl_acc192_reduce(b0), gl_acc192_reduce(b1),
+                       gl_acc192_reduce(b2), gl_acc192_reduce(b3),
+                       gl_acc192_reduce(b4)};
+            s1 = v7_warp_reduce_ext5(s1);
+            if (tx == 0U) {
+                d.partial1[tile_idx * d.width + col] = s1;
             }
         }
+    }
+}
+
+// Row-major direct OOD evaluation of 1x shifted coefficients using precomputed
+// `u0_pows` / `u1_pows` (ZERO per-tile `v7_ext5_pow`!).
+__global__ void v7_eval_shifted_coeffs_blocks_kernel(
+    const V7ShiftedEvalBlockDesc* __restrict__ blocks) {
+    const V7ShiftedEvalBlockDesc d = blocks[blockIdx.x];
+    const size_t tile_idx = d.row_begin / V7_SHIFTED_EVAL_ROWS;
+
+    // Row-major path: block(32, 8) processes 32 cols x V7_SHIFTED_EVAL_ROWS in
+    // 256-row SMEM weight strips loaded coalesced from precomputed `u0_pows/u1_pows`.
+    __shared__ Ext5 sums0[V7_INTERP_LANES][V7_INTERP_COLUMNS];
+    __shared__ Ext5 sums1[V7_INTERP_LANES][V7_INTERP_COLUMNS];
+    __shared__ Ext5 weights0[V7_INTERP_ROWS];
+    __shared__ Ext5 weights1[V7_INTERP_ROWS];
+
+    const size_t linear =
+        static_cast<size_t>(threadIdx.y) * V7_INTERP_COLUMNS + threadIdx.x;
+    const size_t col = d.column_begin + threadIdx.x;
+    const bool col_valid = (col < d.width);
+
+    GlAcc192 a0 = gl_acc192_zero(), a1 = gl_acc192_zero(),
+             a2 = gl_acc192_zero(), a3 = gl_acc192_zero(),
+             a4 = gl_acc192_zero();
+    GlAcc192 b0 = gl_acc192_zero(), b1 = gl_acc192_zero(),
+             b2 = gl_acc192_zero(), b3 = gl_acc192_zero(),
+             b4 = gl_acc192_zero();
+
+    for (size_t rb = d.row_begin; rb < d.row_end; rb += V7_INTERP_ROWS) {
+        const size_t re =
+            rb + V7_INTERP_ROWS < d.row_end ? rb + V7_INTERP_ROWS : d.row_end;
+        if (rb + linear < re) {
+            weights0[linear] = d.u0_pows[rb + linear];
+            if (d.has_p1) {
+                weights1[linear] = d.u1_pows[rb + linear];
+            }
+        }
+        __syncthreads();
+        if (col_valid) {
+            if (d.has_p1) {
+                for (size_t row = rb + threadIdx.y; row < re;
+                     row += V7_INTERP_LANES) {
+                    const uint64_t v = gl_canonicalize(__ldg(d.values + row * d.width + col));
+                    const size_t wi = row - rb;
+                    const Ext5 w0 = weights0[wi];
+                    const Ext5 w1 = weights1[wi];
+                    gl_acc192_madd(a0, w0.c0, v);
+                    gl_acc192_madd(a1, w0.c1, v);
+                    gl_acc192_madd(a2, w0.c2, v);
+                    gl_acc192_madd(a3, w0.c3, v);
+                    gl_acc192_madd(a4, w0.c4, v);
+                    gl_acc192_madd(b0, w1.c0, v);
+                    gl_acc192_madd(b1, w1.c1, v);
+                    gl_acc192_madd(b2, w1.c2, v);
+                    gl_acc192_madd(b3, w1.c3, v);
+                    gl_acc192_madd(b4, w1.c4, v);
+                }
+            } else {
+                for (size_t row = rb + threadIdx.y; row < re;
+                     row += V7_INTERP_LANES) {
+                    const uint64_t v = gl_canonicalize(__ldg(d.values + row * d.width + col));
+                    const Ext5 w0 = weights0[row - rb];
+                    gl_acc192_madd(a0, w0.c0, v);
+                    gl_acc192_madd(a1, w0.c1, v);
+                    gl_acc192_madd(a2, w0.c2, v);
+                    gl_acc192_madd(a3, w0.c3, v);
+                    gl_acc192_madd(a4, w0.c4, v);
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    Ext5 s0 = ext5_zero();
+    Ext5 s1 = ext5_zero();
+    if (col_valid) {
         s0 = {gl_acc192_reduce(a0), gl_acc192_reduce(a1),
               gl_acc192_reduce(a2), gl_acc192_reduce(a3),
               gl_acc192_reduce(a4)};
+        if (d.has_p1) {
+            s1 = {gl_acc192_reduce(b0), gl_acc192_reduce(b1),
+                  gl_acc192_reduce(b2), gl_acc192_reduce(b3),
+                  gl_acc192_reduce(b4)};
+        }
     }
     sums0[threadIdx.y][threadIdx.x] = s0;
     sums1[threadIdx.y][threadIdx.x] = s1;
@@ -1825,8 +1978,8 @@ __global__ void v7_eval_shifted_coeffs_blocks_kernel(
         }
         __syncthreads();
     }
-    if (threadIdx.y == 0 && col < d.width) {
-        const size_t at = (d.row_begin / V7_INTERP_ROWS) * d.width + col;
+    if (threadIdx.y == 0 && col_valid) {
+        const size_t at = tile_idx * d.width + col;
         d.partial0[at] = sums0[0][threadIdx.x];
         if (d.has_p1) {
             d.partial1[at] = sums1[0][threadIdx.x];
@@ -3500,9 +3653,10 @@ extern "C" int multi_stark_cuda_v7_hash_device_panel(
     size_t total_base_words = 0;
     for (size_t i = 0; i < matrix_count; ++i) {
         const uint64_t* dev_ptr = nullptr;
-        size_t lde_h = 0, lde_w = 0;
+        size_t lde_h = 0, lde_w = 0, col_stride = 0;
         if (!lde_handles[i] ||
-            multi_stark_cuda_lde_inspect(lde_handles[i], &dev_ptr, &lde_h, &lde_w) != 0 ||
+            multi_stark_cuda_lde_inspect_layout(
+                lde_handles[i], &dev_ptr, &lde_h, &lde_w, &col_stride) != 0 ||
             !dev_ptr || lde_h != row_count || lde_w == 0) {
             delete[] host_views;
             return static_cast<int>(cudaErrorInvalidValue);
@@ -3513,7 +3667,11 @@ extern "C" int multi_stark_cuda_v7_hash_device_panel(
             delete[] host_views;
             return static_cast<int>(cudaErrorInvalidValue);
         }
-        host_views[i] = {dev_ptr + c_off, c_w, lde_w};
+        if (col_stride != 0) {
+            host_views[i] = {dev_ptr + c_off * col_stride, c_w, col_stride, true};
+        } else {
+            host_views[i] = {dev_ptr + c_off, c_w, lde_w, false};
+        }
         total_base_words += c_w;
     }
     if (!is_last_panel && (total_base_words == 0 || (total_base_words & 15U) != 0U)) {
@@ -4763,7 +4921,9 @@ extern "C" int multi_stark_cuda_v7_fri_interpolate_device_traces_batch(
 
 // Direct OOD evaluation of device-resident 1x shifted-coefficient matrices
 // (`P_col(z) = sum_r c[r, col] * u^r`), pairing consecutive tasks on the same
-// matrix so `(zeta, zeta*g)` read `c` only once with ZERO NTTs!
+// matrix so `(zeta, zeta*g)` read `c` only once, precomputing `u^r` ONCE per
+// unique `(u, max_height)` (zero redundant `v7_ext5_pow`!), and supporting both
+// row-major and column-major 1x shifted-coefficient buffers!
 extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
     int device_id, uint64_t* output, size_t output_count,
     const void* const* trace_handles, const size_t* heights,
@@ -4775,16 +4935,37 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
     cudaError_t status = cudaSetDevice(device_id);
     if (status != cudaSuccess) return static_cast<int>(status);
 
+    // Deduplicate unique `u` values across all tasks and track max required height
+    // so every distinct `u` builds `u^0..u^(max_h-1)` ONCE on the GPU (~0.2 ms).
+    struct UniqueU {
+        Ext5 u;
+        size_t max_h;
+        size_t offset;
+    };
+    std::vector<UniqueU> unique_us;
+    std::vector<size_t> task_u_idx(task_count, 0);
+    auto intern_u = [&](Ext5 u, size_t h) -> size_t {
+        for (size_t k = 0; k < unique_us.size(); ++k) {
+            const Ext5& e = unique_us[k].u;
+            if (e.c0 == u.c0 && e.c1 == u.c1 && e.c2 == u.c2 && e.c3 == u.c3 && e.c4 == u.c4) {
+                if (h > unique_us[k].max_h) unique_us[k].max_h = h;
+                return k;
+            }
+        }
+        unique_us.push_back({u, h, 0});
+        return unique_us.size() - 1;
+    };
+
     size_t partial_count = 0;
     size_t block_count = 0;
     size_t finish_count = 0;
     for (size_t i = 0; status == cudaSuccess && i < task_count;) {
         const uint64_t* trace_ptr = nullptr;
-        size_t trace_h = 0, trace_w = 0;
+        size_t trace_h = 0, trace_w = 0, trace_cs = 0;
         const size_t h = heights[i];
         if (!trace_handles[i] ||
-            multi_stark_cuda_lde_inspect_trace(trace_handles[i], &trace_ptr,
-                                               &trace_h, &trace_w) != 0 ||
+            multi_stark_cuda_lde_inspect_trace_layout(
+                trace_handles[i], &trace_ptr, &trace_h, &trace_w, &trace_cs) != 0 ||
             !trace_ptr || h == 0 || h > trace_h ||
             output_offsets[i] > output_count ||
             trace_w > output_count - output_offsets[i]) {
@@ -4797,17 +4978,28 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
             heights[i + 1] == h &&
             output_offsets[i + 1] <= output_count &&
             trace_w <= output_count - output_offsets[i + 1];
-        const size_t partial_rows = (h + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
-        const size_t col_tiles =
-            (trace_w + V7_INTERP_COLUMNS - 1) / V7_INTERP_COLUMNS;
+        task_u_idx[i] = intern_u(ext5_load(u_points + 5 * i), h);
+        if (pair) {
+            task_u_idx[i + 1] = intern_u(ext5_load(u_points + 5 * (i + 1)), h);
+        }
+        const size_t partial_rows = (h + V7_SHIFTED_EVAL_ROWS - 1) / V7_SHIFTED_EVAL_ROWS;
+        const size_t col_step = (trace_cs != 0) ? size_t(V7_INTERP_LANES) : size_t(V7_INTERP_COLUMNS);
+        const size_t col_tiles = (trace_w + col_step - 1) / col_step;
         partial_count += partial_rows * trace_w * (pair ? 2 : 1);
         block_count += partial_rows * col_tiles;
         finish_count += trace_w * (pair ? 2 : 1);
         i += pair ? 2 : 1;
     }
 
+    size_t total_u_pows = 0;
+    for (auto& uu : unique_us) {
+        uu.offset = total_u_pows;
+        total_u_pows += uu.max_h;
+    }
+
     Ext5* dev_out = nullptr;
     Ext5* dev_partials = nullptr;
+    Ext5* dev_u_pows = nullptr;
     if (status == cudaSuccess) {
         status = v7_malloc(reinterpret_cast<void**>(&dev_out),
                            output_count * sizeof(Ext5));
@@ -4815,6 +5007,17 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
     if (status == cudaSuccess) {
         status = v7_malloc(reinterpret_cast<void**>(&dev_partials),
                            partial_count * sizeof(Ext5));
+    }
+    if (status == cudaSuccess) {
+        status = v7_malloc(reinterpret_cast<void**>(&dev_u_pows),
+                           total_u_pows * sizeof(Ext5));
+    }
+    for (size_t k = 0; status == cudaSuccess && k < unique_us.size(); ++k) {
+        const size_t segs = (unique_us[k].max_h + 31U) >> 5;
+        v7_init_ext5_powers_kernel<<<v7_blocks_for(segs), V7_THREADS, 0,
+                                     cudaStreamPerThread>>>(
+            dev_u_pows + unique_us[k].offset, unique_us[k].max_h, unique_us[k].u);
+        status = cudaGetLastError();
     }
 
     V7ShiftedEvalBlockDesc* host_blocks =
@@ -4830,13 +5033,18 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
     }
 
     size_t partial_at = 0;
-    size_t block_at = 0;
+    size_t cm_block_count = 0;
+    size_t rm_block_count = 0;
     size_t finish_at = 0;
+    std::vector<V7ShiftedEvalBlockDesc> cm_blocks;
+    std::vector<V7ShiftedEvalBlockDesc> rm_blocks;
+    cm_blocks.reserve(block_count);
+    rm_blocks.reserve(block_count);
     for (size_t i = 0; status == cudaSuccess && i < task_count;) {
         const uint64_t* trace_ptr = nullptr;
-        size_t trace_h = 0, trace_w = 0;
-        (void)multi_stark_cuda_lde_inspect_trace(trace_handles[i], &trace_ptr,
-                                                 &trace_h, &trace_w);
+        size_t trace_h = 0, trace_w = 0, trace_cs = 0;
+        (void)multi_stark_cuda_lde_inspect_trace_layout(
+            trace_handles[i], &trace_ptr, &trace_h, &trace_w, &trace_cs);
         const size_t h = heights[i];
         const bool pair =
             (i + 1 < task_count) &&
@@ -4844,19 +5052,22 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
             heights[i + 1] == h &&
             output_offsets[i + 1] <= output_count &&
             trace_w <= output_count - output_offsets[i + 1];
-        const size_t partial_rows = (h + V7_INTERP_ROWS - 1) / V7_INTERP_ROWS;
+        const size_t partial_rows = (h + V7_SHIFTED_EVAL_ROWS - 1) / V7_SHIFTED_EVAL_ROWS;
         const size_t one_count = partial_rows * trace_w;
         Ext5* p0 = dev_partials + partial_at;
         Ext5* p1 = pair ? (p0 + one_count) : nullptr;
-        const Ext5 u0 = ext5_load(u_points + 5 * i);
-        const Ext5 u1 = pair ? ext5_load(u_points + 5 * (i + 1)) : ext5_zero();
-        for (size_t row = 0; row < h; row += V7_INTERP_ROWS) {
+        const Ext5* u0_ptr = dev_u_pows + unique_us[task_u_idx[i]].offset;
+        const Ext5* u1_ptr = pair ? (dev_u_pows + unique_us[task_u_idx[i + 1]].offset) : nullptr;
+        const size_t col_step = (trace_cs != 0) ? size_t(V7_INTERP_LANES) : size_t(V7_INTERP_COLUMNS);
+        auto& dst_vec = (trace_cs != 0) ? cm_blocks : rm_blocks;
+        for (size_t row = 0; row < h; row += V7_SHIFTED_EVAL_ROWS) {
             const size_t row_end =
-                row + V7_INTERP_ROWS < h ? row + V7_INTERP_ROWS : h;
-            for (size_t col = 0; col < trace_w; col += V7_INTERP_COLUMNS) {
-                host_blocks[block_at++] = {
-                    trace_ptr, p0, p1, u0, u1, trace_w, col, row, row_end, pair,
-                };
+                row + V7_SHIFTED_EVAL_ROWS < h ? row + V7_SHIFTED_EVAL_ROWS : h;
+            for (size_t col = 0; col < trace_w; col += col_step) {
+                dst_vec.push_back({
+                    trace_ptr, u0_ptr, u1_ptr, p0, p1, trace_w, trace_cs,
+                    col, row, row_end, pair,
+                });
             }
         }
         const Ext5 one = ext5_one();
@@ -4874,6 +5085,18 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
         }
         partial_at += one_count * (pair ? 2 : 1);
         i += pair ? 2 : 1;
+    }
+    if (status == cudaSuccess) {
+        cm_block_count = cm_blocks.size();
+        rm_block_count = rm_blocks.size();
+        if (cm_block_count > 0) {
+            memcpy(host_blocks, cm_blocks.data(),
+                   cm_block_count * sizeof(V7ShiftedEvalBlockDesc));
+        }
+        if (rm_block_count > 0) {
+            memcpy(host_blocks + cm_block_count, rm_blocks.data(),
+                   rm_block_count * sizeof(V7ShiftedEvalBlockDesc));
+        }
     }
 
     auto align64 = [](size_t n) { return (n + 63) & ~size_t(63); };
@@ -4899,11 +5122,18 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
         status = cudaMemcpyAsync(dev_finishes, host_finishes, finishes_bytes,
                                  cudaMemcpyHostToDevice, cudaStreamPerThread);
     }
-    if (status == cudaSuccess) {
+    if (status == cudaSuccess && cm_block_count > 0) {
         const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
-        v7_eval_shifted_coeffs_blocks_kernel<<<static_cast<unsigned int>(block_count),
-                                               block, 0, cudaStreamPerThread>>>(
+        v7_eval_shifted_coeffs_colmajor_kernel<<<static_cast<unsigned int>(cm_block_count),
+                                                 block, 0, cudaStreamPerThread>>>(
             dev_blocks);
+        status = cudaGetLastError();
+    }
+    if (status == cudaSuccess && rm_block_count > 0) {
+        const dim3 block(V7_INTERP_COLUMNS, V7_INTERP_LANES);
+        v7_eval_shifted_coeffs_blocks_kernel<<<static_cast<unsigned int>(rm_block_count),
+                                               block, 0, cudaStreamPerThread>>>(
+            dev_blocks + cm_block_count);
         status = cudaGetLastError();
     }
     if (status == cudaSuccess) {
@@ -4917,14 +5147,16 @@ extern "C" int multi_stark_cuda_v7_eval_shifted_coeffs_batch(
                                  cudaMemcpyDeviceToHost, cudaStreamPerThread);
     }
     const cudaError_t f1 = v7_free(desc_slab);
-    const cudaError_t f2 = v7_free(dev_partials);
-    const cudaError_t f3 = v7_free(dev_out);
+    const cudaError_t f2 = v7_free(dev_u_pows);
+    const cudaError_t f3 = v7_free(dev_partials);
+    const cudaError_t f4 = v7_free(dev_out);
     const cudaError_t synced = cudaStreamSynchronize(cudaStreamPerThread);
     delete[] host_finishes;
     delete[] host_blocks;
     if (status == cudaSuccess) status = f1;
     if (status == cudaSuccess) status = f2;
     if (status == cudaSuccess) status = f3;
+    if (status == cudaSuccess) status = f4;
     if (status == cudaSuccess) status = synced;
     return static_cast<int>(status);
 }

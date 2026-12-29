@@ -643,7 +643,7 @@ private theorem whirOracleOfDb_hashBytes_none {D : WhirQromX → Option WhirQrom
     (hnone : D (.hash dom (BoundedBytes.ofByteArray bs hsz)) = none) :
     (whirOracleOfDb D).hashBytes dom bs = V7Challenger.zeroDigest := by
   have hbeq : (dom == .whirSqueeze) = false := beq_false_of_ne hdom
-  unfold whirOracleOfDb
+  unfold whirOracleOfDb whirOracleOfPreds
   dsimp only
   rw [hbeq, ite_eq_right Bool.false_ne_true, dite_eq_left hsz, hnone]
   rfl
@@ -651,7 +651,7 @@ private theorem whirOracleOfDb_hashBytes_none {D : WhirQromX → Option WhirQrom
 private theorem whirOracleOfDb_compressPair_none {D : WhirQromX → Option WhirQromY}
     {dom : Blake2bDomain} {l r : Digest64} (hnone : D (.compress dom l r) = none) :
     (whirOracleOfDb D).compressPair dom l r = V7Challenger.zeroDigest := by
-  unfold whirOracleOfDb; dsimp only; rw [hnone]; rfl
+  unfold whirOracleOfDb whirOracleOfPreds; dsimp only; rw [hnone]; rfl
 
 private theorem nvDb_powParent_ge9 {r : UInt64} {st : Digest64} (hr : 9 ≤ r.toNat) :
     powParentOfDb nvDb r st = none := by
@@ -701,7 +701,7 @@ private theorem nvDb_absorbParent_ge9 {r : UInt64} {st : Digest64} (hr : 9 ≤ r
 
 private theorem whirOracleOfDb_sqz_ge9 {r ctr : UInt64} {st : Digest64} (hr : 9 ≤ r.toNat) :
     nvH.hashBytes .whirSqueeze (squeezeMsg r st ctr) = V7Challenger.zeroDigest := by
-  unfold nvH whirOracleOfDb; dsimp only
+  unfold nvH whirOracleOfDb whirOracleOfPreds; dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
   dsimp only
@@ -1324,7 +1324,7 @@ private theorem nvY_succ (tag : UInt64) (i : Nat) (hi : i + 1 < 25) :
 private theorem nv_hashBytes_sqz_ge24 {D : WhirQromX → Option WhirQromY}
     {r ctr : UInt64} {st : Digest64} (hge : ¬ ctr.toNat < 24) :
     (whirOracleOfDb D).hashBytes .whirSqueeze (squeezeMsg r st ctr) = V7Challenger.zeroDigest := by
-  unfold whirOracleOfDb; dsimp only
+  unfold whirOracleOfDb whirOracleOfPreds; dsimp only
   rw [show (Blake2bDomain.whirSqueeze == .whirSqueeze) = true from rfl, ite_eq_left rfl,
     decodeSqueezeMsg_squeezeMsg]
   dsimp only; rw [dite_eq_right hge]; rfl
@@ -3730,7 +3730,7 @@ theorem emptyH_compressPair (dom : Blake2bDomain) (l r : Digest64) :
 
 theorem emptyH_hashBytes (dom : Blake2bDomain) (bs : ByteArray) :
     emptyH.hashBytes dom bs = V7Challenger.zeroDigest := by
-  unfold emptyH whirOracleOfDb; dsimp only
+  unfold emptyH whirOracleOfDb whirOracleOfPreds; dsimp only
   by_cases hdom : (dom == .whirSqueeze) = true
   · rw [hdom, ite_eq_left rfl]
     cases hdec : decodeSqueezeMsg bs with

@@ -900,7 +900,8 @@ def cpuSharedResiduals (w : MacroRow EF) : List EF :=
   let stepB2 := w 1 14
   [ selCpu * (step - (stepB0 + fieldOfNat 256 * stepB1 + fieldOfNat 65536 * stepB2)) ]
 
-/-- `s_CpuAlu` (`W[3][3] = 1`, `op = 0..9`) algebraic residuals (all `deg_W ≤ 4`, matching `gadgets.rs:765-862`). -/
+/-- `s_CpuAlu` (`W[3][3] = 1`, `op = 0..9`) algebraic residuals (all `deg_W ≤ 4`, matching
+`gadgets.rs:722-814` term-for-term in `zeta`-fold order). -/
 def cpuAluResiduals (w : MacroRow EF) : List EF :=
   let selAlu := selCpuAlu w
   let step := w 1 0
@@ -935,15 +936,16 @@ def cpuAluResiduals (w : MacroRow EF) : List EF :=
     aluOh 1 + fieldOfNat 2 * aluOh 2 + fieldOfNat 3 * aluOh 3 + fieldOfNat 4 * aluOh 4 +
     fieldOfNat 5 * aluOh 5 + fieldOfNat 6 * aluOh 6 + fieldOfNat 7 * aluOh 7 +
     fieldOfNat 8 * aluOh 8 + fieldOfNat 9 * aluOh 9
+  let aluOpAux :=
+    [ selAlu * (aluOhSum - 1),
+      selAlu * (op - aluOpVal) ]
   let ohRes := (List.finRange 4).flatMap fun k =>
     [ selAlu * oh k * (oh k - 1),
       selAlu * oh k * (vSel - r k),
       selAlu * (movR k - (oh k * r 0 + ((1 : EF) - oh k) * r k)) ]
   let ohSum := oh 0 + oh 1 + oh 2 + oh 3
-  let coreAux :=
-    [ selAlu * (aluOhSum - 1),
-      selAlu * (op - aluOpVal),
-      selAlu * (ohSum - 1),
+  let ohAux :=
+    [ selAlu * (ohSum - 1),
       selAlu * (a0 - (oh 1 + fieldOfNat 2 * oh 2 + fieldOfNat 3 * oh 3)),
       selAlu * eqF * (eqF - 1),
       selAlu * eqF * (r 0 - vSel),
@@ -958,31 +960,34 @@ def cpuAluResiduals (w : MacroRow EF) : List EF :=
   let keepR3 := aluOh 0 + aluOh 1 + aluOh 2 + aluOh 4 + aluOh 5 + aluOh 7 + aluOh 8
   let keepE := (1 : EF) - aluOh 8 - aluOh 9
   let pcInc := aluOh 0 + aluOh 1 + aluOh 2 + aluOh 3 + aluOh 7 + aluOh 8
-  let keepERes := (List.finRange 5).map fun k => selAlu * keepE * (eNext k - eCur k)
-  let movRes := (List.finRange 4).map fun k => selAlu * aluOh 3 * (rNext k - movR k)
-  let haltRRes := (List.finRange 4).map fun k => selAlu * aluOh 9 * rNext k
-  let haltERes := (List.finRange 5).map fun k => selAlu * aluOh 9 * eNext k
-  let transRes :=
+  let keepRRes :=
     [ selAlu * keepR0 * (rNext 0 - r 0),
       selAlu * keepR12 * (rNext 1 - r 1),
       selAlu * keepR12 * (rNext 2 - r 2),
-      selAlu * keepR3 * (rNext 3 - r 3),
-      selAlu * pcInc * (pcNext - (pc + 1)),
+      selAlu * keepR3 * (rNext 3 - r 3) ]
+  let keepERes := (List.finRange 5).map fun k => selAlu * keepE * (eNext k - eCur k)
+  let transPreMov :=
+    [ selAlu * pcInc * (pcNext - (pc + 1)),
       selAlu * ((1 : EF) - aluOh 9) * (stepNext - (step + 1)),
       selAlu * aluOh 0 * (rNext 0 - linRes),
       selAlu * aluOh 1 * (rNext 0 - (r 0 - vSel + imm)),
-      selAlu * aluOh 2 * (rNext 0 - (prod + imm)),
-      selAlu * aluOh 4 * (pcNext - wBpc),
+      selAlu * aluOh 2 * (rNext 0 - (prod + imm)) ]
+  let movRes := (List.finRange 4).map fun k => selAlu * aluOh 3 * (rNext k - movR k)
+  let transPostMov :=
+    [ selAlu * aluOh 4 * (pcNext - wBpc),
       selAlu * aluOh 5 * (pcNext - (imm + pc + 1 - wBpc)),
       selAlu * aluOh 6 * (pcNext - jmpTgt),
       selAlu * aluOh 6 * (rNext 3 - r3Jmp),
       selAlu * aluOh 9 * (r 0 - 1),
       selAlu * aluOh 9 * (pcNext - fieldOfNat pcHaltSentinel),
       selAlu * aluOh 9 * stepNext ]
-  aluOhBools ++ ohRes ++ coreAux ++ keepERes ++ movRes ++ haltRRes ++ haltERes ++ transRes
+  let haltRRes := (List.finRange 4).map fun k => selAlu * aluOh 9 * rNext k
+  let haltERes := (List.finRange 5).map fun k => selAlu * aluOh 9 * eNext k
+  aluOhBools ++ aluOpAux ++ ohRes ++ ohAux ++ keepRRes ++ keepERes ++
+    transPreMov ++ movRes ++ transPostMov ++ haltRRes ++ haltERes
 
 /-- `s_CpuMemExt` (`W[3][4] = 1`, `op = 10..17`, inline Bank-0 `Ext5` FMA + `5`-`Fp` `TAG_MEM`)
-algebraic residuals (all `deg_W ≤ 4`, matching `gadgets.rs:864-936`). -/
+algebraic residuals (all `deg_W ≤ 4`, matching `gadgets.rs:814-897` term-for-term in `zeta`-fold order). -/
 def cpuMemExtResiduals (w : MacroRow EF) : List EF :=
   let selMe := selCpuMemExt w
   let step := w 1 0
@@ -1033,6 +1038,9 @@ def cpuMemExtResiduals (w : MacroRow EF) : List EF :=
     fieldOfNat 10 + meOh 1 + fieldOfNat 2 * meOh 2 + fieldOfNat 3 * meOh 3 +
     fieldOfNat 4 * meOh 4 + fieldOfNat 5 * meOh 5 + fieldOfNat 6 * meOh 6 +
     fieldOfNat 7 * meOh 7
+  let meOhAux :=
+    [ selMe * (meOhSum - 1),
+      selMe * (op - meOpVal) ]
   let limbRes := (List.finRange 5).flatMap fun k =>
     [ selMe * limbOh k * (limbOh k - 1),
       selMe * limbOh k * (eSel - meECur k) ]
@@ -1041,10 +1049,8 @@ def cpuMemExtResiduals (w : MacroRow EF) : List EF :=
     limbOh 1 + fieldOfNat 2 * limbOh 2 + fieldOfNat 3 * limbOh 3 + fieldOfNat 4 * limbOh 4
   let cMemEn := meOh 0 + meOh 1 + meOh 2 + meOh 3 + meOh 4
   let meKeepR0 := (1 : EF) - meOh 0 - meOh 7
-  let ctrlRes :=
-    [ selMe * (meOhSum - 1),
-      selMe * (op - meOpVal),
-      selMe * (limbSum - 1),
+  let ctrlPostLimb :=
+    [ selMe * (limbSum - 1),
       selMe * (a0 - limbIdx),
       selMe * cMemEn *
         ((step - memPrevTs) - (dtB0 + fieldOfNat 256 * dtB1 + fieldOfNat 65536 * dtB2)),
@@ -1071,7 +1077,7 @@ def cpuMemExtResiduals (w : MacroRow EF) : List EF :=
       selMe * fdE * (fd k - meECur k),
       selMe * fdZero * fd k,
       selMe * meOh 6 * (fd k - k0R0) ]
-  fmaRes ++ baseRes ++ meOhBools ++ limbRes ++ ctrlRes ++ bindRes
+  fmaRes ++ baseRes ++ meOhBools ++ meOhAux ++ limbRes ++ ctrlPostLimb ++ bindRes
 
 /-- `s_CpuIo` (`W[3][5] = 1`, `op = 18..25`) algebraic residuals (all `deg_W ≤ 4`, matching `gadgets.rs:938-958`). -/
 def cpuIoResiduals (w : MacroRow EF) : List EF :=

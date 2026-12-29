@@ -70,6 +70,13 @@ pub const AGGREGATION_V7_A_VK64_HEX: &str = "59d5ea6b6985ffc03af6d6af8bc8919dc3c
 /// Pinned `aggregation-v7-c-vk64` (`ix-aggr-v7-c-w2`) hex digest from `ix-0.6/tools/formal-aiur.keys`.
 pub const AGGREGATION_V7_C_VK64_HEX: &str = "bb5ea18beda5e2dee4c7f4a5486d6829dceb367b4d69f0f66adc2903cdfe1c5bc240cc11442f4a83b6d2c0d438e0b5f5da945c48a306ec2d02c31b769d7e1cbe";
 
+/// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) ROM length (`§8.7`).
+pub const HOP3_CDHZ25_PROG_ROM_LEN: usize = 23_672;
+/// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) RAM size (`§8.7`).
+pub const HOP3_CDHZ25_MEM_SIZE: usize = 51_432;
+/// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) `progRomDigest64` (`§8.7`).
+pub const HOP3_CDHZ25_PROG_ROM_DIGEST64_HEX: &str = "672221b77ef6b27f178c1a807307cd256c06340367a2da7d0670a60858ad0a70d191af11b56dd6cd92f2daaa28b6f0477a637386f7b6cd495ddfb6a2a150412f";
+
 /// Parses a 128-char lowercase hex string into a canonical `Digest64`.
 pub fn digest64_from_hex(hex: &str) -> Digest64 {
     assert_eq!(hex.len(), 128, "Digest64 hex must be 128 chars");

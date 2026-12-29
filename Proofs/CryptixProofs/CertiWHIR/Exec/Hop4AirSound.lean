@@ -2543,14 +2543,15 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
   have hmemAlu : ∀ x ∈ cpuAluResiduals w, x = Goldilocks.zero := hres
   let aluOh : Fin 10 → Goldilocks := fun k => w 0 ⟨10 + k.val, by omega⟩
   let oh : Fin 4 → Goldilocks := fun k => w 2 ⟨k.val, by omega⟩
-  -- Note `cpuAluResiduals` is left-associative:
-  -- `(((((((aluOhBools ++ ohRes) ++ coreAux) ++ keepERes) ++ movRes) ++ haltRRes) ++ haltERes) ++ transRes)`
+  -- Note `cpuAluResiduals` is left-associative (matching `gadgets.rs:722-814`):
+  -- `((((((((((aluOhBools ++ aluOpAux) ++ ohRes) ++ ohAux) ++ keepRRes) ++ keepERes) ++ transPreMov) ++ movRes) ++ transPostMov) ++ haltRRes) ++ haltERes)`
   have haluBool : ∀ k : Fin 10, aluOh k = 0 ∨ aluOh k = 1 := fun k => by
     have h0 : selCpuAlu w * aluOh k * (aluOh k - 1) = Goldilocks.zero := by
       refine hmemAlu _ ?_; unfold cpuAluResiduals
       exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
         (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_left _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩)))))))
+          (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+            (List.mem_append_left _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩))))))))))
     exact gl_mul_sub_one_eq_zero (gl_mul_eq_zero_of_one hsAlu (toZMod_injective (by
       have hz := congrArg Goldilocks.toZMod h0
       simpa [Goldilocks.toZMod_mul, mul_assoc] using hz)))
@@ -2559,7 +2560,8 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
       refine hmemAlu _ ?_; unfold cpuAluResiduals
       exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
         (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_right _ (List.mem_flatMap.mpr ⟨k, List.mem_finRange k, by simp [oh]⟩)))))))
+          (List.mem_append_left _ (List.mem_append_left _
+            (List.mem_append_right _ (List.mem_flatMap.mpr ⟨k, List.mem_finRange k, by simp [oh]⟩)))))))))
     exact gl_mul_sub_one_eq_zero (gl_mul_eq_zero_of_one hsAlu (toZMod_injective (by
       have hz := congrArg Goldilocks.toZMod h0
       simpa [Goldilocks.toZMod_mul, mul_assoc] using hz)))
@@ -2583,8 +2585,33 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
          selCpuAlu w * (w 2 11 - (((1 : Goldilocks) - w 1 17) * w 1 5 + w 1 17 * (w 1 1 + 1))) ][i]'hi) =
         Goldilocks.zero := fun i hi => by
     refine hmemAlu _ ?_; unfold cpuAluResiduals
-    exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-      (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ (List.getElem_mem hi))))))
+    let aluOhSum := aluOh 0 + aluOh 1 + aluOh 2 + aluOh 3 + aluOh 4 +
+      aluOh 5 + aluOh 6 + aluOh 7 + aluOh 8 + aluOh 9
+    let aluOpVal := aluOh 1 + fieldOfNat 2 * aluOh 2 + fieldOfNat 3 * aluOh 3 +
+      fieldOfNat 4 * aluOh 4 + fieldOfNat 5 * aluOh 5 + fieldOfNat 6 * aluOh 6 +
+      fieldOfNat 7 * aluOh 7 + fieldOfNat 8 * aluOh 8 + fieldOfNat 9 * aluOh 9
+    have hm : _ ∈
+        [ selCpuAlu w * (aluOhSum - 1),
+          selCpuAlu w * (w 1 15 - aluOpVal) ] ++
+        [ selCpuAlu w * (oh 0 + oh 1 + oh 2 + oh 3 - 1),
+          selCpuAlu w * (w 1 16 - (oh 1 + fieldOfNat 2 * oh 2 + fieldOfNat 3 * oh 3)),
+          selCpuAlu w * w 2 5 * (w 2 5 - 1),
+          selCpuAlu w * w 2 5 * (w 1 2 - w 2 4),
+          selCpuAlu w * (((1 : Goldilocks) - w 2 5) - (w 1 2 - w 2 4) * w 2 6),
+          selCpuAlu w * (w 2 7 - (w 2 5 * w 1 19 + ((1 : Goldilocks) - w 2 5) * (w 1 1 + 1))),
+          selCpuAlu w * (w 2 8 - w 1 2 * w 2 4),
+          selCpuAlu w * (w 2 9 - (w 1 17 * w 1 2 + w 1 18 * w 2 4 + w 1 19)),
+          selCpuAlu w * (w 2 10 - (((1 : Goldilocks) - w 1 18) * w 1 19 + w 1 18 * w 1 5)),
+          selCpuAlu w * (w 2 11 - (((1 : Goldilocks) - w 1 17) * w 1 5 + w 1 17 * (w 1 1 + 1))) ] :=
+      List.getElem_mem hi
+    rcases List.mem_append.mp hm with h1 | h2
+    · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+          (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+            (List.mem_append_right _ h1)))))))))
+    · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+          (List.mem_append_left _ (List.mem_append_right _ h2)))))))
   -- Obtain unique `op : Fin 10` and `a0 : Fin 4`!
   have haluSum : ((List.finRange 10).map aluOh).sum = 1 := by
     rw [gl_sum_fin10]
@@ -2617,7 +2644,8 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
       refine hmemAlu _ ?_; unfold cpuAluResiduals
       exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
         (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_right _ (List.mem_flatMap.mpr ⟨a0F, List.mem_finRange a0F, by simp [oh]⟩)))))))
+          (List.mem_append_left _ (List.mem_append_left _
+            (List.mem_append_right _ (List.mem_flatMap.mpr ⟨a0F, List.mem_finRange a0F, by simp [oh]⟩)))))))))
     have h1 : selCpuAlu w * oh a0F = 1 := by rw [hsAlu, ha01]; decide
     exact gl_toZMod_sub_eq_zero (gl_mul_eq_zero_of_one h1 h0)
   have hmovR : ∀ k : Fin 4, w 2 ⟨12 + k.val, by omega⟩ =
@@ -2628,7 +2656,8 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
       refine hmemAlu _ ?_; unfold cpuAluResiduals
       exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
         (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_right _ (List.mem_flatMap.mpr ⟨k, List.mem_finRange k, by simp [oh]⟩)))))))
+          (List.mem_append_left _ (List.mem_append_left _
+            (List.mem_append_right _ (List.mem_flatMap.mpr ⟨k, List.mem_finRange k, by simp [oh]⟩)))))))))
     have h1 := gl_toZMod_sub_eq_zero (gl_mul_eq_zero_of_one hsAlu h0)
     by_cases hk : k = a0F
     · subst hk; simp only [↓reduceIte]; apply toZMod_injective
@@ -2675,7 +2704,7 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
     gl_toZMod_sub_eq_zero (gl_mul_eq_zero_of_one hsAlu (haux 10 (by decide)))
   have hr3Jmp : w 2 11 = ((1 : Goldilocks) - w 1 17) * w 1 5 + w 1 17 * (w 1 1 + 1) :=
     gl_toZMod_sub_eq_zero (gl_mul_eq_zero_of_one hsAlu (haux 11 (by decide)))
-  -- Extract transition equations from `cpuAluResiduals` (`transRes` is the RIGHTMOST segment!)
+  -- Extract transition equations from `cpuAluResiduals` (`keepRRes`, `transPreMov`, `transPostMov`)
   have htrans : ∀ (i : Nat) (hi : i < 16),
       let keepR0 := aluOh 4 + aluOh 5 + aluOh 6 + aluOh 8
       let keepR12 := aluOh 0 + aluOh 1 + aluOh 2 + aluOh 4 + aluOh 5 + aluOh 6 + aluOh 7 + aluOh 8
@@ -2698,7 +2727,36 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
          selCpuAlu w * aluOh 9 * (w 1 6 - fieldOfNat pcHaltSentinel),
          selCpuAlu w * aluOh 9 * w 1 11 ][i]'hi) = Goldilocks.zero := fun i hi => by
     refine hmemAlu _ ?_; unfold cpuAluResiduals
-    exact List.mem_append_right _ (List.getElem_mem hi)
+    let keepR0 := aluOh 4 + aluOh 5 + aluOh 6 + aluOh 8
+    let keepR12 := aluOh 0 + aluOh 1 + aluOh 2 + aluOh 4 + aluOh 5 + aluOh 6 + aluOh 7 + aluOh 8
+    let keepR3 := aluOh 0 + aluOh 1 + aluOh 2 + aluOh 4 + aluOh 5 + aluOh 7 + aluOh 8
+    let pcInc := aluOh 0 + aluOh 1 + aluOh 2 + aluOh 3 + aluOh 7 + aluOh 8
+    have hm : _ ∈
+        ([ selCpuAlu w * keepR0 * (w 1 7 - w 1 2),
+           selCpuAlu w * keepR12 * (w 1 8 - w 1 3),
+           selCpuAlu w * keepR12 * (w 1 9 - w 1 4),
+           selCpuAlu w * keepR3 * (w 1 10 - w 1 5) ] ++
+         [ selCpuAlu w * pcInc * (w 1 6 - (w 1 1 + 1)),
+           selCpuAlu w * ((1 : Goldilocks) - aluOh 9) * (w 1 11 - (w 1 0 + 1)),
+           selCpuAlu w * aluOh 0 * (w 1 7 - w 2 9),
+           selCpuAlu w * aluOh 1 * (w 1 7 - (w 1 2 - w 2 4 + w 1 19)),
+           selCpuAlu w * aluOh 2 * (w 1 7 - (w 2 8 + w 1 19)) ]) ++
+        [ selCpuAlu w * aluOh 4 * (w 1 6 - w 2 7),
+          selCpuAlu w * aluOh 5 * (w 1 6 - (w 1 19 + w 1 1 + 1 - w 2 7)),
+          selCpuAlu w * aluOh 6 * (w 1 6 - w 2 10),
+          selCpuAlu w * aluOh 6 * (w 1 10 - w 2 11),
+          selCpuAlu w * aluOh 9 * (w 1 2 - 1),
+          selCpuAlu w * aluOh 9 * (w 1 6 - fieldOfNat pcHaltSentinel),
+          selCpuAlu w * aluOh 9 * w 1 11 ] :=
+      List.getElem_mem hi
+    rcases List.mem_append.mp hm with h12 | h3
+    · rcases List.mem_append.mp h12 with h1 | h2
+      · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+          (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+            (List.mem_append_right _ h1))))))
+      · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+          (List.mem_append_left _ (List.mem_append_right _ h2))))
+    · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ h3))
   -- Pre-prove all subset-selector `= 1` facts ONCE before `fin_cases opF`!
   have hsel_r0 : opF.val ∈ [4, 5, 6, 8] →
       selCpuAlu w * (aluOh 4 + aluOh 5 + aluOh 6 + aluOh 8) = 1 := fun hm => by
@@ -2728,7 +2786,8 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
           (w 0 ⟨5 + k.val, by omega⟩ - w 0 ⟨k.val, by omega⟩) = Goldilocks.zero := by
         refine hmemAlu _ ?_; unfold cpuAluResiduals
         exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_left _ (List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩)))))
+          (List.mem_append_left _ (List.mem_append_left _
+            (List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩))))))
       have h8z : aluOh 8 = 0 := hop0 ⟨8, by decide⟩ (fun h => hne8 (congrArg Fin.val h).symm)
       have h9z : aluOh 9 = 0 := hop0 ⟨9, by decide⟩ (fun h => hne9 (congrArg Fin.val h).symm)
       have h1 : selCpuAlu w * ((1 : Goldilocks) - aluOh 8 - aluOh 9) = 1 := by rw [hsAlu, h8z, h9z]; decide
@@ -3008,14 +3067,13 @@ theorem sCpuAlu_row_sound (w : MacroRow Goldilocks) (hsAlu : selCpuAlu w = 1)
     have hrn_0 : ∀ k : Fin 4, w 1 ⟨7 + k.val, by omega⟩ = 0 := fun k => by
       have h0 : selCpuAlu w * aluOh 9 * w 1 ⟨7 + k.val, by omega⟩ = Goldilocks.zero := by
         refine hmemAlu _ ?_; unfold cpuAluResiduals
-        exact List.mem_append_left _ (List.mem_append_left _
-          (List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩)))
+        exact List.mem_append_left _
+          (List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩))
       exact gl_mul_eq_zero_of_one h1_9 h0
     have hen_0 : ∀ k : Fin 5, w 0 ⟨5 + k.val, by omega⟩ = 0 := fun k => by
       have h0 : selCpuAlu w * aluOh 9 * w 0 ⟨5 + k.val, by omega⟩ = Goldilocks.zero := by
         refine hmemAlu _ ?_; unfold cpuAluResiduals
-        exact List.mem_append_left _
-          (List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩))
+        exact List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩)
       exact gl_mul_eq_zero_of_one h1_9 h0
     refine ⟨rfl, hr0_1, hpc_h, hst_0, hrn_0 0, hrn_0 1, hrn_0 2, hrn_0 3,
       hen_0 0, hen_0 1, hen_0 2, hen_0 3, hen_0 4, ?_⟩
@@ -3058,8 +3116,8 @@ theorem sCpuMemExt_row_sound (w : MacroRow Goldilocks) (hsMe : selCpuMemExt w = 
         stNext.e = ⟨w 0 15, w 0 16, w 0 17, w 0 18, w 0 19⟩ ∧
         (op = 11 → stNext.mem = fun a => if a == (w 1 3 + w 1 19).toNat then stCur.e else mem a) ∧
         (op ≠ 11 → stNext.mem = mem) := by
-  -- Note `cpuMemExtResiduals` is left-associative:
-  -- `(((((fmaRes ++ baseRes) ++ meOhBools) ++ limbRes) ++ ctrlRes) ++ bindRes)`
+  -- Note `cpuMemExtResiduals` is left-associative (matching `gadgets.rs:814-897`):
+  -- `((((((fmaRes ++ baseRes) ++ meOhBools) ++ meOhAux) ++ limbRes) ++ ctrlPostLimb) ++ bindRes)`
   -- 1. Refine Bank-0 inline `Ext5` FMA via `Ext5AirSound.ext5Fma_refines_mul_add`!
   have hFma : ext5OfCoords (fun k : Fin 5 => w 0 ⟨15 + k.val, by omega⟩) =
       ext5OfCoords (fun k : Fin 5 => w 0 ⟨k.val, by omega⟩) *
@@ -3069,7 +3127,7 @@ theorem sCpuMemExt_row_sound (w : MacroRow Goldilocks) (hsMe : selCpuMemExt w = 
     exact hres r (by
       unfold cpuMemExtResiduals; rw [hsMe]
       exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_left _ (List.mem_append_left _ hr)))))
+        (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ hr))))))
   have hFma_eq : (⟨w 0 15, w 0 16, w 0 17, w 0 18, w 0 19⟩ : GoldilocksExt5) =
       ((⟨w 0 0, w 0 1, w 0 2, w 0 3, w 0 4⟩ : GoldilocksExt5).mul
         ⟨w 0 5, w 0 6, w 0 7, w 0 8, w 0 9⟩).add
@@ -3089,7 +3147,7 @@ theorem sCpuMemExt_row_sound (w : MacroRow Goldilocks) (hsMe : selCpuMemExt w = 
          selCpuMemExt w * w 1 17 * (w 1 17 - 1) ][i]'hi) = Goldilocks.zero := fun i hi => by
     refine hres _ ?_; unfold cpuMemExtResiduals
     exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-      (List.mem_append_left _ (List.mem_append_right _ (List.getElem_mem hi)))))
+      (List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _ (List.getElem_mem hi))))))
   have hpcNext : w 1 6 = Goldilocks.ofNat (pc + 1) := by
     have h := gl_toZMod_sub_eq_zero (gl_mul_eq_zero_of_one hsMe (hbase 0 (by decide)))
     apply toZMod_injective
@@ -3119,7 +3177,7 @@ theorem sCpuMemExt_row_sound (w : MacroRow Goldilocks) (hsMe : selCpuMemExt w = 
     have h0 : selCpuMemExt w * meOh k * (meOh k - 1) = Goldilocks.zero := by
       refine hres _ ?_; unfold cpuMemExtResiduals
       exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
-        (List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩))))
+        (List.mem_append_left _ (List.mem_append_right _ (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩)))))
     exact gl_mul_sub_one_eq_zero (gl_mul_eq_zero_of_one hsMe (toZMod_injective (by
       have hz := congrArg Goldilocks.toZMod h0; simpa [Goldilocks.toZMod_mul, mul_assoc] using hz)))
   have hlimbBool : ∀ k : Fin 5, limbOh k = 0 ∨ limbOh k = 1 := fun k => by
@@ -3147,7 +3205,28 @@ theorem sCpuMemExt_row_sound (w : MacroRow Goldilocks) (hsMe : selCpuMemExt w = 
          selCpuMemExt w * meOh 0 * (w 1 7 - w 0 5),
          selCpuMemExt w * meOh 7 * (w 1 7 - w 3 0) ][i]'hi) = Goldilocks.zero := fun i hi => by
     refine hres _ ?_; unfold cpuMemExtResiduals
-    exact List.mem_append_left _ (List.mem_append_right _ (List.getElem_mem hi))
+    let meOhSum := meOh 0 + meOh 1 + meOh 2 + meOh 3 + meOh 4 + meOh 5 + meOh 6 + meOh 7
+    let meOpVal := fieldOfNat 10 + meOh 1 + fieldOfNat 2 * meOh 2 + fieldOfNat 3 * meOh 3 +
+      fieldOfNat 4 * meOh 4 + fieldOfNat 5 * meOh 5 + fieldOfNat 6 * meOh 6 + fieldOfNat 7 * meOh 7
+    let limbSum := limbOh 0 + limbOh 1 + limbOh 2 + limbOh 3 + limbOh 4
+    let limbIdx := limbOh 1 + fieldOfNat 2 * limbOh 2 + fieldOfNat 3 * limbOh 3 + fieldOfNat 4 * limbOh 4
+    let cMemEn := meOh 0 + meOh 1 + meOh 2 + meOh 3 + meOh 4
+    let meKeepR0 := (1 : Goldilocks) - meOh 0 - meOh 7
+    have hm : _ ∈
+        [ selCpuMemExt w * (meOhSum - 1),
+          selCpuMemExt w * (w 1 15 - meOpVal) ] ++
+        [ selCpuMemExt w * (limbSum - 1),
+          selCpuMemExt w * (w 1 16 - limbIdx),
+          selCpuMemExt w * cMemEn *
+            ((w 1 0 - w 2 5) - (w 2 6 + fieldOfNat 256 * w 2 7 + fieldOfNat 65536 * w 2 8)),
+          selCpuMemExt w * meKeepR0 * (w 1 7 - w 1 2),
+          selCpuMemExt w * meOh 0 * (w 1 7 - w 0 5),
+          selCpuMemExt w * meOh 7 * (w 1 7 - w 3 0) ] :=
+      List.getElem_mem hi
+    rcases List.mem_append.mp hm with h1 | h2
+    · exact List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
+        (List.mem_append_right _ h1)))
+    · exact List.mem_append_left _ (List.mem_append_right _ h2)
   have hmeSum : ((List.finRange 8).map meOh).sum = 1 := by
     rw [gl_sum_fin8]
     exact gl_toZMod_sub_eq_zero (gl_mul_eq_zero_of_one hsMe (hctrl 0 (by decide)))

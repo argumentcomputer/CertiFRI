@@ -1257,9 +1257,9 @@ fn emit_phase1_system_vk(
     emit_assert_le_imm(pb, lay.n_circ, lay.max_circ);
 
     // Cursor accumulators: `t[0]=ci`, `t[1]=node_cur`, `t[2]=const_cur`, `t[3]=zero_cur`, `t[4]=lkp_cur`, `t[5]=lkp_arg_cur`, `t[6]=ranked_prep`:
-    for k in 0..=6usize {
+    for &tk in lay.t.iter().take(7) {
         pb.movi(0);
-        pb.store_r0_abs(lay.t[k]);
+        pb.store_r0_abs(tk);
     }
 
     pb.label("p1_circ_loop");
@@ -1392,9 +1392,9 @@ fn emit_phase1_system_vk(
     // Read `tag` -> `t[14]`, default `a0=0, a1=0, col=0, deg=0` in `t[15..19]`:
     pb.read_wit_scalar();
     pb.store_r0_abs(lay.t[14]);
-    for k in 15..=19usize {
+    for &tk in lay.t.iter().skip(15) {
         pb.movi(0);
-        pb.store_r0_abs(lay.t[k]);
+        pb.store_r0_abs(tk);
     }
     pb.load_abs(lay.t[14]);
     pb.beq_imm(0, "p1_nd_const");
@@ -6232,8 +6232,8 @@ pub fn encode_hop3_witness_tapes(
         }
 
         // `constraintsOk` inverses (`3` per active circuit):
-        for pos in 0..act.len() {
-            let k = proof.log_degrees[pos] as usize;
+        for &ld in proof.log_degrees.iter().take(act.len()) {
+            let k = ld as usize;
             let van = zeta.exp_power_of_2(k) - Ext5::ONE;
             let last = ext5_from_base(two_adic_root(k).inverse());
             wit_e.push(van.inverse());

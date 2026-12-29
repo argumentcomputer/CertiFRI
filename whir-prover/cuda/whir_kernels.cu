@@ -1457,7 +1457,12 @@ int whir_cuda_commit_base_oracle(
 }
 
 // High-level fused Round >= 1 `Ext5` polynomial LDE + BLAKE2b-512 Merkle tree commitment
-// directly from device-resident `d_poly[2^log_m]`, returning resident `d_lde[5][D]`.
+// directly from device-resident `d_poly[2^log_m]`.
+// - If `keep_resident != 0` (or `log_m < k`), pins the full `[5][D]` LDE in VRAM and stores
+//   it in `*d_lde_resident_out` (`*d_cols5_out = nullptr`).
+// - Otherwise streams `chunk_q` sub-cosets at a time using bounded VRAM (`<= 4 GiB`), sets
+//   `*d_lde_resident_out = nullptr`, and returns the deinterleaved `[5][2^log_m]` coefficients
+//   in `*d_cols5_out` for on-demand sub-coset leaf openings (`whir_cuda_gather_ext5_leaves_from_coeffs`).
 int whir_cuda_commit_ext5_oracle(
     int device,
     const Ext5* d_poly,
@@ -1468,9 +1473,13 @@ int whir_cuda_commit_ext5_oracle(
     uint64_t coset_shift,
     uint64_t omega_domain,
     const uint8_t* salt_seed_32,
+    int keep_resident,
     uint64_t** d_lde_resident_out,
+    uint64_t** d_cols5_out,
     Digest64* h_nodes_out) noexcept {
-    if (d_poly == nullptr || d_lde_resident_out == nullptr || h_nodes_out == nullptr || cut > 8U) {
+    if (device < 0 || d_poly == nullptr || d_lde_resident_out == nullptr ||
+        d_cols5_out == nullptr || h_nodes_out == nullptr || cut > 8U ||
+        log_inv_rate >= 32U || log_m > 32U || log_inv_rate > 32U - log_m) {
         return WHIR_ERR_INVALID_ARG;
     }
     const uint32_t log_domain = log_m + log_inv_rate;
@@ -1481,17 +1490,21 @@ int whir_cuda_commit_ext5_oracle(
     if (cut > depth) {
         return WHIR_ERR_INVALID_ARG;
     }
+    *d_lde_resident_out = nullptr;
+    *d_cols5_out = nullptr;
     WHIR_CUDA_CHECK(cudaSetDevice(device));
 
     const size_t n = static_cast<size_t>(1U) << log_m;
     const size_t d = static_cast<size_t>(1U) << log_domain;
+    if (static_cast<size_t>(5U) > (SIZE_MAX / sizeof(uint64_t)) / d) {
+        return WHIR_ERR_INVALID_ARG;
+    }
     const size_t num_leaves = static_cast<size_t>(1U) << depth;
     const size_t total_nodes = ((2U * num_leaves) >> cut) - 1U;
     const uint32_t total_q = 1U << log_inv_rate;
 
-    DeviceBufGuard d_cols_buf, d_lde_buf, d_nodes_buf, tw_lo, tw_hi, g_lo, g_hi, d_salt_key_buf;
+    DeviceBufGuard d_cols_buf, d_nodes_buf, tw_lo, tw_hi, g_lo, g_hi, d_salt_key_buf;
     WHIR_CUDA_CHECK(cudaMalloc(&d_cols_buf.ptr, 5U * n * sizeof(uint64_t)));
-    WHIR_CUDA_CHECK(cudaMalloc(&d_lde_buf.ptr, 5U * d * sizeof(uint64_t)));
     WHIR_CUDA_CHECK(cudaMalloc(&d_nodes_buf.ptr, total_nodes * sizeof(Digest64)));
 
     deinterleave_ext5_cols_kernel<<<static_cast<unsigned>((n + 255U) / 256U), 256U>>>(
@@ -1502,30 +1515,6 @@ int whir_cuda_commit_ext5_oracle(
         omega_domain, coset_shift, log_m, log_domain, tw_lo, tw_hi, g_lo, g_hi);
     if (tbl_rc != 0) {
         return tbl_rc;
-    }
-
-    uint64_t* d_lde = static_cast<uint64_t*>(d_lde_buf.ptr);
-    const dim3 init_block(256U, 1U, 1U);
-    const dim3 init_grid(static_cast<unsigned>((d + 255U) / 256U), 5U, 1U);
-    ntt_init_subcosets_kernel<<<init_grid, init_block>>>(
-        static_cast<const uint64_t*>(d_cols_buf.ptr), d_lde,
-        static_cast<const uint64_t*>(tw_lo.ptr),
-        static_cast<const uint64_t*>(tw_hi.ptr),
-        static_cast<const uint64_t*>(g_lo.ptr),
-        static_cast<const uint64_t*>(g_hi.ptr),
-        n, log_inv_rate, 0U, total_q, 5U);
-    WHIR_CUDA_CHECK(cudaGetLastError());
-
-    const uint64_t omega4 = (log_domain >= 2U)
-        ? gl_pow(omega_domain, 1ULL << (log_domain - 2U))
-        : 1ULL;
-    const int ntt_rc = launch_dif_ntt_stages(
-        d_lde,
-        static_cast<const uint64_t*>(tw_lo.ptr),
-        static_cast<const uint64_t*>(tw_hi.ptr),
-        log_m, log_domain, total_q, 5U, omega4);
-    if (ntt_rc != 0) {
-        return ntt_rc;
     }
 
     const bool is_zk = (salt_seed_32 != nullptr);
@@ -1539,16 +1528,122 @@ int whir_cuda_commit_ext5_oracle(
             d_salt_key_buf.ptr, h_keyed, 8U * sizeof(uint64_t), cudaMemcpyHostToDevice));
     }
 
+    const uint64_t omega4 = (log_domain >= 2U)
+        ? gl_pow(omega_domain, 1ULL << (log_domain - 2U))
+        : 1ULL;
     Digest64* d_nodes = static_cast<Digest64*>(d_nodes_buf.ptr);
-    const uint32_t block_threads = (num_leaves < 256U)
-        ? static_cast<uint32_t>(num_leaves)
+
+    const bool resident = (keep_resident != 0) || (log_m < k);
+    if (resident) {
+        DeviceBufGuard d_lde_buf;
+        WHIR_CUDA_CHECK(cudaMalloc(&d_lde_buf.ptr, 5U * d * sizeof(uint64_t)));
+        uint64_t* d_lde = static_cast<uint64_t*>(d_lde_buf.ptr);
+
+        const dim3 init_block(256U, 1U, 1U);
+        const dim3 init_grid(static_cast<unsigned>((d + 255U) / 256U), 5U, 1U);
+        ntt_init_subcosets_kernel<<<init_grid, init_block>>>(
+            static_cast<const uint64_t*>(d_cols_buf.ptr), d_lde,
+            static_cast<const uint64_t*>(tw_lo.ptr),
+            static_cast<const uint64_t*>(tw_hi.ptr),
+            static_cast<const uint64_t*>(g_lo.ptr),
+            static_cast<const uint64_t*>(g_hi.ptr),
+            n, log_inv_rate, 0U, total_q, 5U);
+        WHIR_CUDA_CHECK(cudaGetLastError());
+
+        const int ntt_rc = launch_dif_ntt_stages(
+            d_lde,
+            static_cast<const uint64_t*>(tw_lo.ptr),
+            static_cast<const uint64_t*>(tw_hi.ptr),
+            log_m, log_domain, total_q, 5U, omega4);
+        if (ntt_rc != 0) {
+            return ntt_rc;
+        }
+
+        const uint32_t block_threads = (num_leaves < 256U)
+            ? static_cast<uint32_t>(num_leaves)
+            : 256U;
+        const unsigned leaf_blocks = static_cast<unsigned>(num_leaves / block_threads);
+        merkle_hash_leaves_ext5_kernel<<<leaf_blocks, block_threads>>>(
+            d_lde, d, k, cut, is_zk,
+            static_cast<const uint64_t*>(d_salt_key_buf.ptr),
+            static_cast<uint64_t>(num_leaves), 0ULL, d_nodes);
+        WHIR_CUDA_CHECK(cudaGetLastError());
+
+        const int int_rc = launch_merkle_internal_levels(d_nodes, num_leaves, depth, cut);
+        if (int_rc != 0) {
+            return int_rc;
+        }
+        WHIR_CUDA_CHECK(cudaMemcpyAsync(
+            h_nodes_out, d_nodes, total_nodes * sizeof(Digest64), cudaMemcpyDeviceToHost));
+        WHIR_CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+
+        *d_lde_resident_out = static_cast<uint64_t*>(d_lde_buf.release());
+        return 0;
+    }
+
+    // Streaming bounded-VRAM path: choose power-of-2 `chunk_q` such that
+    // `chunk_q * n >= 2^(k + cut)` and buffer fits comfortably in `<= min(free_vram / 2, 4 GiB)`.
+    size_t free_vram = 0, total_vram = 0;
+    WHIR_CUDA_CHECK(cudaMemGetInfo(&free_vram, &total_vram));
+    const size_t half_free = (free_vram > (1ULL << 30)) ? (free_vram / 2U) : (256ULL << 20);
+    const size_t max_chunk_bytes = 4ULL << 30;
+    const size_t target_bytes = (half_free < max_chunk_bytes) ? half_free : max_chunk_bytes;
+    const size_t min_rows = static_cast<size_t>(1U) << (k + cut);
+    uint32_t min_q = 1U;
+    while (static_cast<size_t>(min_q) * n < min_rows && min_q < total_q) {
+        min_q <<= 1;
+    }
+    uint32_t chunk_q = total_q;
+    while (chunk_q > min_q
+           && static_cast<size_t>(5U) * static_cast<size_t>(chunk_q) * n * sizeof(uint64_t)
+                  > target_bytes) {
+        chunk_q >>= 1;
+    }
+
+    const size_t chunk_rows = static_cast<size_t>(chunk_q) * n;
+    const size_t chunk_leaves = chunk_rows >> k;
+    DeviceBufGuard d_chunk_buf;
+    WHIR_CUDA_CHECK(cudaMalloc(
+        &d_chunk_buf.ptr,
+        static_cast<size_t>(5U) * chunk_rows * sizeof(uint64_t)));
+    uint64_t* d_chunk = static_cast<uint64_t*>(d_chunk_buf.ptr);
+
+    const uint32_t block_threads = (chunk_leaves < 256U)
+        ? static_cast<uint32_t>(chunk_leaves)
         : 256U;
-    const unsigned leaf_blocks = static_cast<unsigned>(num_leaves / block_threads);
-    merkle_hash_leaves_ext5_kernel<<<leaf_blocks, block_threads>>>(
-        d_lde, d, k, cut, is_zk,
-        static_cast<const uint64_t*>(d_salt_key_buf.ptr),
-        static_cast<uint64_t>(num_leaves), 0ULL, d_nodes);
-    WHIR_CUDA_CHECK(cudaGetLastError());
+    const unsigned leaf_blocks = static_cast<unsigned>(chunk_leaves / block_threads);
+
+    for (uint32_t q_start = 0U; q_start < total_q; q_start += chunk_q) {
+        const dim3 init_block(256U, 1U, 1U);
+        const dim3 init_grid(
+            static_cast<unsigned>((chunk_rows + 255U) / 256U),
+            5U,
+            1U);
+        ntt_init_subcosets_kernel<<<init_grid, init_block>>>(
+            static_cast<const uint64_t*>(d_cols_buf.ptr), d_chunk,
+            static_cast<const uint64_t*>(tw_lo.ptr),
+            static_cast<const uint64_t*>(tw_hi.ptr),
+            static_cast<const uint64_t*>(g_lo.ptr),
+            static_cast<const uint64_t*>(g_hi.ptr),
+            n, log_inv_rate, q_start, chunk_q, 5U);
+        WHIR_CUDA_CHECK(cudaGetLastError());
+
+        const int ntt_rc = launch_dif_ntt_stages(
+            d_chunk,
+            static_cast<const uint64_t*>(tw_lo.ptr),
+            static_cast<const uint64_t*>(tw_hi.ptr),
+            log_m, log_domain, chunk_q, 5U, omega4);
+        if (ntt_rc != 0) {
+            return ntt_rc;
+        }
+
+        const uint64_t leaf_base = (static_cast<uint64_t>(q_start) * n) >> k;
+        merkle_hash_leaves_ext5_kernel<<<leaf_blocks, block_threads>>>(
+            d_chunk, chunk_rows, k, cut, is_zk,
+            static_cast<const uint64_t*>(d_salt_key_buf.ptr),
+            static_cast<uint64_t>(num_leaves), leaf_base, d_nodes);
+        WHIR_CUDA_CHECK(cudaGetLastError());
+    }
 
     const int int_rc = launch_merkle_internal_levels(d_nodes, num_leaves, depth, cut);
     if (int_rc != 0) {
@@ -1558,7 +1653,7 @@ int whir_cuda_commit_ext5_oracle(
         h_nodes_out, d_nodes, total_nodes * sizeof(Digest64), cudaMemcpyDeviceToHost));
     WHIR_CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 
-    *d_lde_resident_out = static_cast<uint64_t*>(d_lde_buf.release());
+    *d_cols5_out = static_cast<uint64_t*>(d_cols_buf.release());
     return 0;
 }
 
@@ -1745,6 +1840,139 @@ int whir_cuda_gather_base_leaves_from_coeffs(
         const size_t total_w = match_count * words_per_leaf;
         gather_base_leaves_kernel<<<static_cast<unsigned>((total_w + 255U) / 256U), 256U>>>(
             d_sub, n, num_cols, k,
+            static_cast<const uint64_t*>(d_idx_buf.ptr), match_count,
+            static_cast<uint64_t*>(d_out_buf.ptr));
+        err = cudaGetLastError();
+        if (err != cudaSuccess) {
+            rc = static_cast<int>(err);
+            break;
+        }
+        err = cudaMemcpyAsync(
+            h_tmp_words, d_out_buf.ptr, total_w * sizeof(uint64_t), cudaMemcpyDeviceToHost);
+        if (err != cudaSuccess) {
+            rc = static_cast<int>(err);
+            break;
+        }
+        err = cudaStreamSynchronize(cudaStreamPerThread);
+        if (err != cudaSuccess) {
+            rc = static_cast<int>(err);
+            break;
+        }
+
+        for (size_t j = 0; j < match_count; ++j) {
+            std::memcpy(
+                h_out_words + h_orig_pos[j] * words_per_leaf,
+                h_tmp_words + j * words_per_leaf,
+                words_per_leaf * sizeof(uint64_t));
+        }
+    }
+
+    delete[] h_local_idx;
+    delete[] h_orig_pos;
+    delete[] h_tmp_words;
+    return rc;
+}
+
+// Recomputes ONLY the touched sub-cosets on GPU (bounded VRAM) to gather `num_indices`
+// Round >= 1 `Ext5` leaf payloads from deinterleaved `d_cols5[5][2^log_m]` when the full
+// `[5][D]` LDE was streamed. Requires `log_m >= k` (enforced by `whir_cuda_commit_ext5_oracle`).
+int whir_cuda_gather_ext5_leaves_from_coeffs(
+    int device,
+    const uint64_t* d_cols5,
+    uint32_t log_m,
+    uint32_t log_inv_rate,
+    uint32_t k,
+    uint64_t coset_shift,
+    uint64_t omega_domain,
+    const uint64_t* h_leaf_indices,
+    size_t num_indices,
+    uint64_t* h_out_words) noexcept {
+    if (num_indices == 0U) {
+        return 0;
+    }
+    if (device < 0 || d_cols5 == nullptr || h_leaf_indices == nullptr || h_out_words == nullptr ||
+        log_m < k || log_inv_rate >= 32U || log_m > 32U || log_inv_rate > 32U - log_m) {
+        return WHIR_ERR_INVALID_ARG;
+    }
+    const uint32_t log_domain = log_m + log_inv_rate;
+    if (log_domain > 32U) {
+        return WHIR_ERR_INVALID_ARG;
+    }
+    WHIR_CUDA_CHECK(cudaSetDevice(device));
+
+    const size_t n = static_cast<size_t>(1U) << log_m;
+    const size_t leaves_per_q = n >> k;
+    const uint32_t total_q = 1U << log_inv_rate;
+    const size_t words_per_leaf = static_cast<size_t>(5U) * (static_cast<size_t>(1U) << k);
+
+    DeviceBufGuard tw_lo, tw_hi, g_lo, g_hi, d_sub_lde;
+    const int tbl_rc = build_ntt_tables(
+        omega_domain, coset_shift, log_m, log_domain, tw_lo, tw_hi, g_lo, g_hi);
+    if (tbl_rc != 0) {
+        return tbl_rc;
+    }
+    WHIR_CUDA_CHECK(cudaMalloc(&d_sub_lde.ptr, 5U * n * sizeof(uint64_t)));
+    uint64_t* d_sub = static_cast<uint64_t*>(d_sub_lde.ptr);
+
+    const uint64_t omega4 = (log_domain >= 2U)
+        ? gl_pow(omega_domain, 1ULL << (log_domain - 2U))
+        : 1ULL;
+
+    DeviceBufGuard d_idx_buf, d_out_buf;
+    WHIR_CUDA_CHECK(cudaMalloc(&d_idx_buf.ptr, num_indices * sizeof(uint64_t)));
+    WHIR_CUDA_CHECK(cudaMalloc(&d_out_buf.ptr, num_indices * words_per_leaf * sizeof(uint64_t)));
+
+    uint64_t* h_local_idx = new uint64_t[num_indices];
+    size_t* h_orig_pos = new size_t[num_indices];
+    uint64_t* h_tmp_words = new uint64_t[num_indices * words_per_leaf];
+    int rc = 0;
+
+    for (uint32_t q = 0U; q < total_q; ++q) {
+        size_t match_count = 0U;
+        for (size_t i = 0; i < num_indices; ++i) {
+            const uint64_t leaf_idx = h_leaf_indices[i];
+            if (static_cast<uint32_t>(leaf_idx / leaves_per_q) == q) {
+                h_local_idx[match_count] = leaf_idx - static_cast<uint64_t>(q) * leaves_per_q;
+                h_orig_pos[match_count] = i;
+                ++match_count;
+            }
+        }
+        if (match_count == 0U) {
+            continue;
+        }
+
+        const dim3 init_block(256U, 1U, 1U);
+        const dim3 init_grid(static_cast<unsigned>((n + 255U) / 256U), 5U, 1U);
+        ntt_init_subcosets_kernel<<<init_grid, init_block>>>(
+            d_cols5, d_sub,
+            static_cast<const uint64_t*>(tw_lo.ptr),
+            static_cast<const uint64_t*>(tw_hi.ptr),
+            static_cast<const uint64_t*>(g_lo.ptr),
+            static_cast<const uint64_t*>(g_hi.ptr),
+            n, log_inv_rate, q, 1U, 5U);
+        cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) {
+            rc = static_cast<int>(err);
+            break;
+        }
+        rc = launch_dif_ntt_stages(
+            d_sub,
+            static_cast<const uint64_t*>(tw_lo.ptr),
+            static_cast<const uint64_t*>(tw_hi.ptr),
+            log_m, log_domain, 1U, 5U, omega4);
+        if (rc != 0) {
+            break;
+        }
+
+        err = cudaMemcpyAsync(
+            d_idx_buf.ptr, h_local_idx, match_count * sizeof(uint64_t), cudaMemcpyHostToDevice);
+        if (err != cudaSuccess) {
+            rc = static_cast<int>(err);
+            break;
+        }
+        const size_t total_w = match_count * words_per_leaf;
+        gather_ext5_leaves_kernel<<<static_cast<unsigned>((total_w + 255U) / 256U), 256U>>>(
+            d_sub, n, k,
             static_cast<const uint64_t*>(d_idx_buf.ptr), match_count,
             static_cast<uint64_t*>(d_out_buf.ptr));
         err = cudaGetLastError();

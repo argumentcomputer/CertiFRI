@@ -34,8 +34,8 @@ use whir_prover::hop4_air::{prove_air_transparent, verify_air_transparent};
 use whir_prover::hop4_whir_ver_air::{
     CompiledHop4WhirVer, Hop4InnerSpec, Hop4WhirVerAir, build_hop4_whir_ver, build_prog_verify_whir,
     compute_hop4a_vk_digest64, hop3_params_for_tier, hop4a_m24_params_for_preset,
-    prove_hop4_bound_transparent, prove_hop4_bridged_zk_seeded, verify_hop4_bound_envelope,
-    verify_hop4_bound_envelope_bridged,
+    prove_hop4_bound_transparent, prove_hop4_bound_zk_seeded, prove_hop4_bridged_zk_seeded,
+    verify_hop4_bound_envelope, verify_hop4_bound_envelope_bridged,
 };
 use whir_prover::micro_vm::{
     ProgramBuilder, compile_micro_vm_trace_to_air, compute_prog_rom_digest64, run_micro_vm,
@@ -178,6 +178,118 @@ fn main() {
             .nth(1)
             .expect("usage: export_lean_whir_ver <out_dir>"),
     );
+
+    if std::env::var("WHIR_M23_GPU_KAT").ok().as_deref() == Some("1") {
+        fs::create_dir_all(&out_dir).expect("create out_dir");
+        let backend = WhirBackend::best_available();
+        let h3_params = WhirParams {
+            log_n: 17,
+            num_cols: 20,
+            initial_log_inv_rate: 2,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 5,
+            ood_samples: 2,
+            query_pow_bits: 4,
+            queries: vec![2, 2, 2, 2],
+        };
+        let h4_params = WhirParams::hop4_v7_j_zk(32);
+        eprintln!(
+            "[M23-WHIRVER-KAT] proving Hop 3 + locked Option A m=23 F9 05 ZK WhirVerAir (backend={})...",
+            backend.name()
+        );
+        let (h3_proof, h3_rom, inner_vk, claim_digest) =
+            build_kat_hop3_proof(&h3_params, b"blackwell-m23-whir-ver-zk");
+        let hop3_vk = compute_hop3_vk_digest64(&h3_params, &inner_vk);
+        let zk_seed = [0xD2u8; 32];
+        let (env, root0, stats) = prove_hop4_bound_zk_seeded(
+            &h3_params,
+            &h3_rom,
+            &h4_params,
+            WhirEnvelopePreset::V7J,
+            Hop3Tier::Shard1,
+            &inner_vk,
+            &claim_digest,
+            &h3_proof,
+            backend,
+            Some(4),
+            Some(&zk_seed),
+        )
+        .expect("m=23 WhirVerAir ZK prove failed");
+        let (hdr, vr, v_ms) = verify_hop4_bound_envelope(
+            &env,
+            &inner_vk,
+            &claim_digest,
+            Some(&h3_params),
+            Some(&h3_rom),
+            Some(&h4_params),
+            true,
+        )
+        .expect("m=23 WhirVerAir ZK Rust verify failed");
+        assert!(hdr.is_zk() && !hdr.via_m24_bridge && vr == root0);
+        let air = Hop4WhirVerAir::new(h3_params.clone(), h3_rom, inner_vk, claim_digest);
+        let bin_path = out_dir.join("m23_whir_ver_zk.bin");
+        fs::write(&bin_path, &env).expect("write m23_whir_ver_zk.bin");
+
+        let mut lean = String::new();
+        lean.push_str(
+            "import Cryptix.CertiWHIR.Hop4Air\n\
+             open Cryptix.CertiFRI.P3\n\
+             open Cryptix.CertiWHIR\n\
+             open Cryptix.CertiWHIR.Hop4Air\n\n\
+             private def pe (op p0 p1 p2 nxt : Nat) : PhaseEntry :=\n\
+             \x20 PhaseEntry.ofNat op p0 p1 p2 nxt\n\n",
+        );
+        let _ = writeln!(lean, "def m23InnerVk : Digest64 := {}", lean_digest64(&inner_vk));
+        let _ = writeln!(lean, "def m23Claim : Digest64 := {}", lean_digest64(&claim_digest));
+        let _ = writeln!(lean, "def m23Hop3Vk : Digest64 := {}", lean_digest64(&hop3_vk));
+        let _ = writeln!(lean, "def m23Root0 : Digest64 := {}\n", lean_digest64(&root0));
+        emit_lean_phase_table(&mut lean, "m23PhaseTable", &air.compiled.phase_table);
+        let _ = writeln!(
+            lean,
+            "def m23Cfg : WhirVerConfig :=\n\
+             \x20 {{ innerDagDigest64 := {},\n\
+             \x20   dagLen := {},\n\
+             \x20   memSize := {},\n\
+             \x20   phaseTable := m23PhaseTable }}\n\n\
+             def flipByte (bs : ByteArray) (idx : Nat) : ByteArray :=\n\
+             \x20 bs.set! idx (bs.get! idx ^^^ 0x01)\n\n\
+             def checkEnv (env : ByteArray) : Bool :=\n\
+             \x20 match decodeWhirEnvelopeV2 env true true with\n\
+             \x20 | none => false\n\
+             \x20 | some (hdr, innerBody) =>\n\
+             \x20   if hdr.innerVkDigest64 != m23InnerVk || hdr.claimDigest64 != m23Claim then false\n\
+             \x20   else\n\
+             \x20     let p := hop4ParamsForHeader hdr\n\
+             \x20     verifyBoundHop4ZkForWhirVerWith blake2bWhirOracle m23Cfg p m23InnerVk m23Claim m23Hop3Vk innerBody none\n\n\
+             def main (args : List String) : IO Unit := do\n\
+             \x20 let path := args.head!\n\
+             \x20 let env ← IO.FS.readBinFile path\n\
+             \x20 let t0 ← IO.monoMsNow\n\
+             \x20 let ok := checkEnv env\n\
+             \x20 let dt := (← IO.monoMsNow) - t0\n\
+             \x20 if !ok then throw (IO.userError \"UNMODIFIED LEAN WhirVerAir m=23 F9 05 ZK REJECTED!\")\n\
+             \x20 let bHdr := checkEnv (flipByte env 20)\n\
+             \x20 let bAir := checkEnv (flipByte env 200)\n\
+             \x20 let bWhir := checkEnv (flipByte env (env.size - 100))\n\
+             \x20 if bHdr || bAir || bWhir then throw (IO.userError \"TAMPER ACCEPTED!\")\n\
+             \x20 IO.println s!\"[UNMODIFIED-LEAN-WHIRVER-M23-ZK-ACCEPT] {{env.size}} B | verify={{dt}} ms | tamper(hdr/air/whir)=REJECT\"\n",
+            lean_digest64(&air.compiled.dag.digest_64),
+            air.compiled.dag.entries.len(),
+            air.compiled.mem_size,
+        );
+        fs::write(out_dir.join("verify_m23_whir_ver.lean"), &lean)
+            .expect("write verify_m23_whir_ver.lean");
+        println!(
+            "[M23-WHIRVER-ZK] {} B ({:.2} KiB, air={:.2} KiB) | prove={:.1} ms | verify={v_ms:.2} ms",
+            env.len(),
+            env.len() as f64 / 1024.0,
+            stats.air_sumcheck_bytes as f64 / 1024.0,
+            stats.prove_ms,
+        );
+        return;
+    }
+
     let kats_dir = out_dir.join("whir_e2e_kats");
     fs::create_dir_all(&kats_dir).expect("create output dirs");
 

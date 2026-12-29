@@ -2,6 +2,7 @@ import Cryptix.CertiWHIR.Verify
 import Cryptix.CertiWHIR.VerifyZk
 import Cryptix.CertiWHIR.Ext5Air
 import Cryptix.CertiWHIR.Blake2b512Air
+import Cryptix.CertiWHIR.WhirVerTables
 
 /-!
 # Executable Bound `Hop 4` Verifier (`WHIR-in-WHIR`, Option A `m_4 = 23`, Transparent & ZK)
@@ -51,6 +52,7 @@ open Cryptix.CertiFRI.P3.V7
 open Cryptix.CertiWHIR
 open Cryptix.CertiWHIR.Ext5Air
 open Cryptix.CertiWHIR.Blake2b512Air
+open Cryptix.CertiWHIR.WhirVerTables
 
 /-! ## 1. Option A (`m_4 = 23`) Parameter Presets, Kernel Certificates & `WhirEnvelopeHeaderV2` -/
 
@@ -70,38 +72,7 @@ def hop4MaxTransparentEnvelopeBytes : Nat := 512000
 /-- `WhirEnvelopeHeaderV2` fixed header length in bytes (`whir-d2-interface-spec.md` §5). -/
 def hop4EnvelopeHeaderBytes : Nat := 141
 
-/-- `Hop 4` security preset tag (`[5]` in `WhirEnvelopeHeaderV2`). -/
-inductive Hop4Preset where
-  | v7J    -- `1`: `v7-J` dyadic Johnson
-  | cdhz25 -- `2`: `CDHZ25` 128-bit PQ QROM
-  deriving DecidableEq, Repr, Inhabited
-
-def Hop4Preset.toUInt8 : Hop4Preset → UInt8
-  | .v7J => 1
-  | .cdhz25 => 2
-
-def Hop4Preset.ofUInt8? : UInt8 → Option Hop4Preset
-  | 1 => some .v7J
-  | 2 => some .cdhz25
-  | _ => none
-
-/-- `Hop 3` inner WHIR shard-capacity tier (`flags` bits `1..2` in `WhirEnvelopeHeaderV2`). -/
-inductive Hop3Tier where
-  | s8 -- `0`: `S ≤ 8` general (`m = 27`)
-  | s1 -- `1`: `S = 1` fast (`m = 24`)
-  | s5 -- `2`: `S ≤ 5` Init/Mathlib (`m = 26`)
-  deriving DecidableEq, Repr, Inhabited
-
-def Hop3Tier.toBits : Hop3Tier → Nat
-  | .s8 => 0
-  | .s1 => 1
-  | .s5 => 2
-
-def Hop3Tier.ofBits? : Nat → Option Hop3Tier
-  | 0 => some .s8
-  | 1 => some .s1
-  | 2 => some .s5
-  | _ => none
+-- `Hop4Preset` and `Hop3Tier` are exported in `Cryptix.CertiWHIR.Hop4Air` by `WhirVerTables.lean`.
 
 /-- Certified transparent `Hop 3` `WhirParams` per tier (`whir-d2-interface-spec.md` §0 & `#1276` Path I):
 - `.s1` (`S = 1`): kernel-certified `hop3V7J1ShB8Params` (`m=24, b0=8, fln=9, qpow=32, q=[65,49,41,35,32]`)
@@ -365,10 +336,13 @@ def readDigest64At (bs : ByteArray) (off : Nat) : Option Digest64 :=
     some ⟨rd 0, rd 1, rd 2, rd 3, rd 4, rd 5, rd 6, rd 7⟩
 
 /-- Decode and validate the `141`-byte `WhirEnvelopeHeader` v2 (`whir-d2-interface-spec.md` §5 & §8.1),
-strictly rejecting `v1` stubs (`envelopeVersion != 2`), retired prefixes, invalid `flags`, and
-(when `enforceSizeCap = true`) any envelope violating its mode cap
-(`< 512,000 B` for `.transparent`, `< 560,000 B` for `.zk`). -/
-def decodeWhirEnvelopeV2 (bs : ByteArray) (enforceSizeCap : Bool := true) :
+strictly matching `whir-prover/src/wire.rs::WhirEnvelopeHeaderV2::decode`:
+- Rejects `v1` stubs (`envelopeVersion != 2`), retired prefixes, and reserved `flags` (`>= 16`).
+- When `enforceSizeCap = true`, enforces strict `< 512,000 B` (`.transparent`) / `< 560,000 B` (`.zk`).
+- When `enforceProdGeometry = true` (default), enforces exact locked Option A (`m_4 = 23`) /
+  `Hop 4a` (`m = 24` transparent) `(logN, queryPowBits, numCols, viaM24Bridge)` geometry. -/
+def decodeWhirEnvelopeV2 (bs : ByteArray) (enforceSizeCap : Bool := true)
+    (enforceProdGeometry : Bool := true) :
     Option (WhirEnvelopeHeaderV2 × ByteArray) :=
   if bs.size < hop4EnvelopeHeaderBytes then
     none
@@ -417,11 +391,23 @@ def decodeWhirEnvelopeV2 (bs : ByteArray) (enforceSizeCap : Bool := true) :
                 match Hop3Tier.ofBits? ((flags / 2) % 4) with
                 | none => none
                 | some hop3Tier =>
+                  let geomOk : Bool :=
+                    if enforceProdGeometry then
+                      match mode with
+                      | .zk =>
+                        let expectedQpow := match preset with | .v7J => 32 | .cdhz25 => 34
+                        logN == 23 && numCols == 20 && queryPowBits == expectedQpow
+                      | .transparent =>
+                        numCols == 20 && !viaM24Bridge &&
+                        ((logN == 23 && queryPowBits == 28) ||
+                         (logN == 24 && queryPowBits == 32))
+                    else
+                      logN != 0 && logN <= 30 && numCols != 0 && queryPowBits < 64
                   let modeOk : Bool :=
                     match mode with
                     | .transparent => saltBytes == 0 && !viaM24Bridge
                     | .zk => fixedOuterShape && saltBytes == 64
-                  if !modeOk then
+                  if !geomOk || !modeOk then
                     none
                   else
                     match readDigest64At bs 13, readDigest64At bs 77 with
@@ -670,18 +656,18 @@ def Hop4ZkMaskLayout.build (m : Nat) : Hop4ZkMaskLayout :=
   }
 
 /-- Validate `Hop 4` ZK parameter & blinding budgets (`whir-d2-interface-spec.md` §4.3 &
-`hop4_air.rs::validate_hop4_zk_layout`):
-1. `p.mode == .zk && p.zkSaltBytes == 64 && p.shapeValid && p.numCols == 20 && p.logNumRows >= 2`,
+`hop4_air.rs::validate_air_zk_layout`, Helium QC P1-4 tightened):
+1. `p.mode == .zk && p.zkSaltBytes == 64 && p.shapeValid && p.numCols == 20 && p.logNumRows >= 5`,
 2. Combined Round-0 + OOD + `ExtraMaskOpening` + MSB slot budget:
-   `q_0 * 2^k + 5 * (ood + 2) + totalSlots ≤ 2^m`,
+   `q_0 * 2^k + 5 * (ood + 8) + totalSlots ≤ 2^m`,
 3. Terminal residual mixing bound: `2^(numRounds * k) > totalSlots`. -/
 def validateHop4ZkLayout (p : WhirParams) : Option Hop4ZkMaskLayout := do
-  if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid || p.numCols != 20 || p.logNumRows < 2 then
+  if p.mode != .zk || p.zkSaltBytes != 64 || !p.shapeValid || p.numCols != 20 || p.logNumRows < 5 then
     failure
   let layout := Hop4ZkMaskLayout.build p.logNumRows
   let n := 2 ^ p.logNumRows
   let q0 := p.queries.headD 0
-  let r0Budget := q0 * (2 ^ p.foldingFactor) + 5 * (p.oodSamples + 2) + layout.totalSlots
+  let r0Budget := q0 * (2 ^ p.foldingFactor) + 5 * (p.oodSamples + 8) + layout.totalSlots
   if layout.totalSlots > n || r0Budget > n then
     failure
   let foldBits := p.numRounds * p.foldingFactor
@@ -1869,7 +1855,7 @@ def verifyAirSectionTransparentWithSpec (H : WhirHashOracle)
       MacroRow GoldilocksExt5 → ShiftIn GoldilocksExt5 → Option (GoldilocksExt5 × GoldilocksExt5))
     (p : WhirParams) (pubIoBytes : ByteArray) (signedPubEntries : Array SignedPubEntry)
     (airBytes : ByteArray) : Option OuterAirTransparentResult := do
-  if p.mode != .transparent || p.numCols != 20 || p.logNumRows < 2 then failure
+  if p.mode != .transparent || p.numCols != 20 || p.logNumRows < 5 then failure
   let (mode, cur0) ← TwoCursor.init airBytes
   if mode != .transparent then failure
   let ch0 := initAirChallengerWith H p pubIoBytes
@@ -1978,7 +1964,7 @@ def verifyAirSectionZkWithSpec (H : WhirHashOracle)
     (p : WhirParams) (layout : Hop4ZkMaskLayout) (pubIoBytes : ByteArray)
     (signedPubEntries : Array SignedPubEntry) (airBytes : ByteArray) :
     Option OuterAirZkResult := do
-  if p.mode != .zk || p.numCols != 20 || p.logNumRows < 2 then failure
+  if p.mode != .zk || p.numCols != 20 || p.logNumRows < 5 then failure
   let (mode, cur0) ← TwoCursor.init airBytes
   if mode != .zk then failure
   let ch0 := initAirChallengerWith H p pubIoBytes
@@ -2101,7 +2087,7 @@ def verifyAirSectionZkWith (H : WhirHashOracle)
   verifyAirSectionZkWithSpec H evalCoreBankedAirResidual evalCore16LogupLeaves
     p layout pubIoBytes signedPubEntries airBytes
 
-/-! ## 6. Pure Mathlib-Free Executable `MicroVm` (`op = 0..25`), `VmAsm`, and `progVerifyWhirCore` -/
+/-! ## 6. Pure Mathlib-Free Executable `MicroVm` (`op = 0..25`) & `VmAsm` Gadgets -/
 
 -- Frozen `s_CPU` opcodes (`whir-d2-interface-spec.md` §7.3 & `micro_vm.rs:24-53`).
 def opAddLin        : Nat := 0
@@ -2458,7 +2444,7 @@ def runMicroVm (prog : Array VmInstr) (pubIo : PubIoMap) (memSize maxSteps : Nat
     (tape : VmTape) : Option Bool :=
   runMicroVmFuel prog pubIo memSize tape maxSteps VmState.init
 
-/-! ### Compositional `VmAsm` Gadgets & Concrete `progVerifyWhirCore` (`op = 0..25`) -/
+/-! ### Compositional `VmAsm` Gadgets (`op = 0..25`) -/
 
 /-- Pure instruction-list helpers for assembling concrete certified Micro-VM programs. -/
 def insMovi (v : Goldilocks) : VmInstr := { op := opAddLin, a0 := 0, a1 := 0, a2 := 0, imm := v }
@@ -2656,67 +2642,10 @@ def asmCheckExt5Mul (sA sB sC failPc : Nat) : List VmInstr :=
     { op := opExt5SubMem, imm := Goldilocks.ofNat sC } ] ++
   asmAssertExt5Zero failPc
 
-/-- RAM size used by `progVerifyWhirCore` (`512` 5-`Fp` cells, `< 65536`). -/
-def hop4CoreMemSize : Nat := 512
+/-! ## 7. Generic `CoreChipAir` v2 Bound Verifiers (Explicit `CoreProgramConfig` Only — No Toy ROM) -/
 
-/-- Concrete executable `CoreChipAir` v2 `Hop 4` verification ROM (`op = 0..25`, `8 ∣ L`, `< 65535`):
-1. Reads ALL `12` statement `TAG_PUB_IO` tuples (`0..3`: `innerVk`, `4..7`: `claim`, `8..11`: `hop3Vk`)
-   into RAM `[0..47]`.
-2. Splits `innerVk`'s 16 `u32` limbs into 64 exact bytes at RAM `[64..127]` via `OP_SPLIT_U64(byte)`.
-3. Computes exact 2-block RFC 7693 `BLAKE2b-512` `WHIR_TX_INIT("ix/whir/hop3vk/v2\0" ||
-   hop3Params.encodeSeedHeader || innerVk)` in-circuit via `B2_FEED_U32_PAIR` + `B2_COMPRESS_INIT`
-   and asserts ALL 16 `u32` output limbs equal `hop3Vk` via `B2_READ_OUT_LANE`!
-4. Verifies `v_den_0 ≠ 0` (`v_den_0 * v_den_inv == 1`), GKR root boundary `v_num_0 == pub_rat * v_den_0`,
-   and terminal WHIR polynomial equation `claimFin == termW * resEval` in `GoldilocksExt5`!
-5. Halts with `r0 = 1` (`OP_HALT_ACCEPT`), trapping any check failure to `failTrap` (`r0 = 0`). -/
-def progVerifyWhirCore (hop3Params : WhirParams) : Array VmInstr :=
-  let pre0 := "ix/whir/hop3vk/v2\x00".toUTF8 ++ hop3Params.encodeSeedHeader
-  let totalLen := pre0.size + 64
-  let body (failPc : Nat) : List VmInstr :=
-    -- 1. Read `innerVk` (`0..3`), `claim` (`4..7`), `hop3Vk` (`8..11`) into RAM `0..47`
-    asmReadPubDigest 0 0 ++
-    asmReadPubDigest 4 16 ++
-    asmReadPubDigest 8 32 ++
-    -- 2. Split `innerVk` (`16` `u32` limbs at RAM `0..15`) into `64` bytes at RAM `64..127`
-    ((List.range 16).flatMap fun j => asmSplitU32ToBytes j (64 + 4 * j)) ++
-    -- 3. Compute exact 2-block `WHIR_TX_INIT` `hop3VkDigest64(hop3Params, innerVk)` in-circuit!
-    asmHashBlock pre0 0 100 128 0 1 0 ++
-    asmHashBlock pre0 128 101 totalLen 1 0 100 ++
-    -- 4. Assert `b2Out(101) == hop3Vk` (`RAM[32..47]`)
-    asmAssertB2OutEqRam 101 32 failPc ++
-    -- 5. Verify GKR root `v_den_0 ≠ 0` & `v_num_0 == pub_rat * v_den_0` and WHIR `claimFin == termW * resEval`
-    [ insMoviNat 0, insMovFromR0 1,
-      { op := opReadWitExt5 }, { op := opStoreMem, imm := Goldilocks.ofNat 300 }, -- v_den_0
-      { op := opReadWitExt5 }, { op := opStoreMem, imm := Goldilocks.ofNat 301 }, -- v_den_inv
-      { op := opLoadMem, imm := Goldilocks.ofNat 300 },
-      { op := opExt5MulMem, imm := Goldilocks.ofNat 301 } ] ++
-    asmAssertExt5One failPc ++
-    [ insMoviNat 0, insMovFromR0 1,
-      { op := opReadWitExt5 }, { op := opStoreMem, imm := Goldilocks.ofNat 302 }, -- pub_rat
-      { op := opReadWitExt5 }, { op := opStoreMem, imm := Goldilocks.ofNat 303 }, -- v_num_0
-      { op := opLoadMem, imm := Goldilocks.ofNat 302 },
-      { op := opExt5MulMem, imm := Goldilocks.ofNat 300 },
-      { op := opExt5SubMem, imm := Goldilocks.ofNat 303 } ] ++
-    asmAssertExt5Zero failPc ++
-    asmCheckExt5Mul 304 305 306 failPc ++
-    -- 6. Accept (`r0 = 1; HALT_ACCEPT`)
-    [ insMoviNat 1, { op := opHaltAccept } ]
-  let failPc := (body 0).length
-  let full := body failPc ++ [ insMoviNat 0, { op := opHaltAccept } ]
-  padRomTo8 full.toArray
-
-/-- Default `CoreProgramConfig` for `progVerifyWhirCore hop3Params`. -/
-def hop4CoreProgramConfigWith (H : WhirHashOracle) (hop3Params : WhirParams) : CoreProgramConfig :=
-  let prog := progVerifyWhirCore hop3Params
-  { progRomDigest64 := progRomDigest64With H prog
-    romLen := prog.size
-    memSize := hop4CoreMemSize }
-
-/-! ## 7. Top-Level Executable Bound `Hop 4` Verifiers (`CoreChipAir` v2) -/
-
-/-- Oracle-parameterized executable transparent `Hop 4` verifier (`F9 04`) for an arbitrary
-pinned `CoreProgramConfig` `cfg` (supporting both `progVerifyWhirCore` and Rust `PROG_VERIFY_WHIR`)
-bound to `(innerVkDigest64, claimDigest64, hop3VkDigest64)`:
+/-- Oracle-parameterized executable transparent `Hop 4` verifier (`F9 04`) for an explicit
+certified `CoreProgramConfig` `cfg` bound to `(innerVkDigest64, claimDigest64, hop3VkDigest64)`:
 1. Validates `p` and `cfg.isValid`.
 2. Unpacks `(airSection, whirBody)` from `innerEnvelope`.
 3. Verifies `CoreChipAir` v2 `airSection` (`root_0`-first + `4`-ary GKR with signed `pub_rat`
@@ -2739,16 +2668,8 @@ def verifyBoundHop4TransparentForProgWith (H : WhirHashOracle) (cfg : CoreProgra
     some ()
   run.isSome
 
-/-- Default transparent `Hop 4` verifier (`CoreChipAir` v2 `progVerifyWhirCore (hop3TierParams .s8)`). -/
-def verifyBoundHop4CoreTransparentWith (H : WhirHashOracle) (p : WhirParams)
-    (innerVkDigest64 claimDigest64 hop3VkDigest64 : Digest64)
-    (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop4TransparentForProgWith H
-    (hop4CoreProgramConfigWith H (hop3TierParams .s8))
-    p innerVkDigest64 claimDigest64 hop3VkDigest64 innerEnvelope
-
-/-- Oracle-parameterized executable hiding ZK `Hop 4` verifier (`F9 05`) for an arbitrary
-pinned `CoreProgramConfig` `cfg` bound to `(innerVkDigest64, claimDigest64, hop3VkDigest64)`:
+/-- Oracle-parameterized executable hiding ZK `Hop 4` verifier (`F9 05`) for an explicit
+certified `CoreProgramConfig` `cfg` bound to `(innerVkDigest64, claimDigest64, hop3VkDigest64)`:
 1. Validates `Hop4ZkMaskLayout` and `cfg.isValid`.
 2. Unpacks `(airSection, whirBody)` from `innerEnvelope`.
 3. Verifies ZK `CoreChipAir` v2 `airSection` (`root_0`-first + `4`-ary ZK-GKR with signed `pub_rat`
@@ -2771,52 +2692,6 @@ def verifyBoundHop4ZkForProgWith (H : WhirHashOracle) (cfg : CoreProgramConfig)
     some ()
   run.isSome
 
-/-- Default hiding ZK `Hop 4` verifier (`CoreChipAir` v2 `progVerifyWhirCore (hop3TierParams .s8)`). -/
-def verifyBoundHop4CoreZkWith (H : WhirHashOracle) (p : WhirParams)
-    (innerVkDigest64 claimDigest64 hop3VkDigest64 : Digest64)
-    (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop4ZkForProgWith H
-    (hop4CoreProgramConfigWith H (hop3TierParams .s8))
-    p innerVkDigest64 claimDigest64 hop3VkDigest64 innerEnvelope
-
-/-- Full `141`-byte `WhirEnvelopeHeaderV2` production verifier parameterized by per-tier
-`CoreProgramConfig` (`< 512_000 B`, `envelopeVersion = 2`, recomputing `hop3VkDigest64` from
-`(hdr.hop3Tier, expectedInnerVk)` and checking exact equality with `(expectedInnerVk, expectedClaim)`). -/
-def verifyBoundHop4EnvelopeForProgWith (H : WhirHashOracle)
-    (cfgOfTier : Hop3Tier → CoreProgramConfig)
-    (expectedInnerVk expectedClaim : Digest64) (envelope : ByteArray) : Bool :=
-  let run : Option Unit := do
-    let (hdr, innerBody) ← decodeWhirEnvelopeV2 envelope true
-    if hdr.innerVkDigest64 != expectedInnerVk || hdr.claimDigest64 != expectedClaim then
-      failure
-    let p := hop4ProdParams hdr.preset hdr.mode
-    if hdr.logN != p.logNumRows || hdr.queryPowBits != p.queryPowBits ||
-        hdr.numCols != p.numCols || hdr.saltBytes != p.zkSaltBytes then
-      failure
-    let hop3Params := hop3TierParams hdr.hop3Tier
-    let hop3Vk := hop3VkDigest64With H hop3Params expectedInnerVk
-    let cfg := cfgOfTier hdr.hop3Tier
-    let ok := match hdr.mode with
-      | .transparent =>
-        verifyBoundHop4TransparentForProgWith H cfg p expectedInnerVk expectedClaim hop3Vk innerBody
-      | .zk =>
-        verifyBoundHop4ZkForProgWith H cfg p expectedInnerVk expectedClaim hop3Vk innerBody
-    if !ok then failure
-    some ()
-  run.isSome
-
-/-- Default full `141`-byte `WhirEnvelopeHeaderV2` production verifier. -/
-def verifyBoundHop4EnvelopeWith (H : WhirHashOracle)
-    (expectedInnerVk expectedClaim : Digest64) (envelope : ByteArray) : Bool :=
-  verifyBoundHop4EnvelopeForProgWith H
-    (fun tier => hop4CoreProgramConfigWith H (hop3TierParams tier))
-    expectedInnerVk expectedClaim envelope
-
-/-- Concrete `BLAKE2b-512` full `141`-byte `WhirEnvelopeHeaderV2` production verifier (`CoreChipAir` v2). -/
-def verifyBoundHop4CoreEnvelope (expectedInnerVk expectedClaim : Digest64)
-    (envelope : ByteArray) : Bool :=
-  verifyBoundHop4EnvelopeWith blake2bWhirOracle expectedInnerVk expectedClaim envelope
-
 /-! ## 8. `WhirVerAir` (`§8`, Option A `#1295` + `#1298` FINALIZED): Zero-ROM Hardwired FSM for `Hop 4` & `Hop 4a`
 
 Byte-for-byte Mathlib-free formalization of finalized `whir-prover/src/whir_ver_air.rs` (`C = 20`,
@@ -2835,8 +2710,7 @@ sumcheck degree `≤ 5`, ZERO extra proof bytes):
 - **4 Flat `s_T` FSM Row Types (`W[3][2..5]`):** `s_FsmMathA` (`op = 0..6`), `s_FsmMerkle`
   (`op = 12..18`), `s_FsmMathB` (`op = 7..11`), `s_FsmCh` (`op = 19..38`). -/
 
-/-- Size of virtual constant table `PhaseProgLut` (`2^11 = 2048 ≤ 4096`, `eq_11(xHi[0..11])`). -/
-def phaseLutSize : Nat := 2048
+-- `phaseLutSize := 2048` is exported in `Cryptix.CertiWHIR.Hop4Air` by `WhirVerTables.lean`.
 
 -- Frozen `WhirVerAir` flat 1-cycle opcodes (`0..38`, matching finalized `whir_ver_air.rs:62-108` `#1298`).
 -- `s_FsmMathA` (`W[3][2] = 1`): `0..6` (`addr = p0 + p1 * a0`)
@@ -2889,18 +2763,8 @@ def regJ   : Nat := 1
 def regA0  : Nat := 2
 def regA1  : Nat := 3
 
-/-- One declarative entry `(op, p0, p1, p2, nxt)` in virtual constant table `PhaseProgLut(2048)`. -/
-structure PhaseEntry where
-  op  : Nat
-  p0  : Goldilocks := Goldilocks.zero
-  p1  : Goldilocks := Goldilocks.zero
-  p2  : Goldilocks := Goldilocks.zero
-  nxt : Nat := 0
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Construct a `PhaseEntry` from small `Nat` parameters. -/
-def PhaseEntry.ofNat (op p0 p1 p2 nxt : Nat) : PhaseEntry :=
-  { op, p0 := Goldilocks.ofNat p0, p1 := Goldilocks.ofNat p1, p2 := Goldilocks.ofNat p2, nxt }
+-- `PhaseEntry`, `PhaseEntry.ofNat`, `WhirVerConfig`, and `WhirVerConfig.isValid`
+-- are exported in `Cryptix.CertiWHIR.Hop4Air` by `WhirVerTables.lean`.
 
 /-- Multilinear `PhaseProgLut(2048)` tuple `(st, op, p0, p1, p2, nxt)` evaluated from
 `xHi[0..11]` (`eq_11`), matching `whir_ver_air.rs::phase_prog_lut_tuple` bit-for-bit.
@@ -2951,21 +2815,6 @@ def phaseProgLutTuple {EF : Type} [FieldOps EF] (xHi : Array EF) (table : Array 
         let delta := (Goldilocks.ofNat e.nxt).sub (Goldilocks.ofNat seqNxt)
         dnxt := dnxt + w * fieldOfNat delta.toNat
     return (stLin, o1, o2, o3, o4, stLin + (1 : EF) + dnxt)
-
-/-- Pinned `WhirVerAir` (`§8`) verifier configuration entering `pub_rat` and `PhaseProgLut(2048)`. -/
-structure WhirVerConfig where
-  innerDagDigest64 : Digest64
-  dagLen           : Nat
-  memSize          : Nat
-  phaseTable       : Array PhaseEntry
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Validate `WhirVerConfig` geometry (`8 ∣ dagLen`, `8 ≤ dagLen < 0xFFFF`, `1 ≤ memSize ≤ 65536`,
-`1 ≤ phaseTable.size ≤ 2048`). -/
-def WhirVerConfig.isValid (cfg : WhirVerConfig) : Bool :=
-  cfg.dagLen >= 8 && cfg.dagLen % 8 == 0 && cfg.dagLen < fsmHaltSentinel &&
-  cfg.memSize >= 1 && cfg.memSize <= 65536 &&
-  cfg.phaseTable.size >= 1 && cfg.phaseTable.size <= phaseLutSize
 
 /-- Mandatory `WhirVerAir` (`§8.6`) boundary tuples entering `pub_rat`,
 matching `whir_ver_air.rs::whir_ver_boundary_tuples` bit-for-bit:
@@ -3411,8 +3260,7 @@ def whirVerAirResiduals (inv2_32 inv2 inv256 : EF) (xHi : Array EF)
   globalSelectorResiduals w ++
   whirVerSubSelectorResiduals w ++
   gCallResiduals inv2_32 w sIn ++
-  b2BoundaryResiduals xHi w ++
-  b2FinPredResiduals w sIn ++
+  b2BoundaryWithPredResiduals xHi w sIn ++
   ext5DagResiduals w ++
   whirVerCarry4TableResiduals w ++
   whirVerFsmSharedResiduals w ++
@@ -4233,29 +4081,11 @@ def runWhirVerFsm (table : Array PhaseEntry) (pubIo : PubIoMap) (memSize maxStep
     (tape : FsmTape) : Option Bool :=
   runWhirVerFsmFuel table pubIo memSize tape maxSteps FsmState.init
 
-/-- Canonical straight-line SSA `WhirVerDag` verifying a `GoldilocksExt5` product and inverse
-(`reg[19] = reg[16] * reg[17] + 0`, `reg[16] * reg[20] = 1`; all register IDs `≥ 16` matching
-`dag_reg::PUB_INNER_VK = 16`, Helium QC P0-2), padded to `8` entries (`1` `BLAKE2b` block). -/
-def defaultWhirVerDag : Array DagEntry :=
-  padDagTo8 #[
-    .const 26 Goldilocks.zero,
-    .ops { ta := 16, tb := 17, td := 26, to_ := 19 }
-         { ta := 16, tb := 0, td := dagInvSentinel, to_ := 20 }
-  ]
-
-/-- Minimal default `WhirVerAir` phase table (`PhaseProgLut(1024)`) checking statement `PUB_IO(0..11)`
-and halting cleanly (`OP_FSM_HALT_ACCEPT`). -/
-def defaultWhirVerPhaseTable : Array PhaseEntry :=
-  #[ PhaseEntry.ofNat opChPubIo 0 0 0 1,
-     PhaseEntry.ofNat opMRegLin regA0 0 1 2,
-     PhaseEntry.ofNat opFsmHaltAccept 0 0 0 0 ]
-
-/-- Default `WhirVerConfig` pinned to `defaultWhirVerDag` and `defaultWhirVerPhaseTable`. -/
-def defaultWhirVerConfigWith (H : WhirHashOracle) : WhirVerConfig :=
-  { innerDagDigest64 := dagDigest64With H defaultWhirVerDag
-    dagLen := defaultWhirVerDag.size
-    memSize := 256
-    phaseTable := defaultWhirVerPhaseTable }
+/-- Select the exact compiled production `WhirVerConfig` (from `Cryptix.CertiWHIR.WhirVerTables`,
+all 9 `(viaM24Bridge, hop3Tier, preset)` configurations pinned to §8.7 `innerDagDigest64`s) for a
+decoded `WhirEnvelopeHeaderV2`. -/
+def prodWhirVerConfig (hdr : WhirEnvelopeHeaderV2) : WhirVerConfig :=
+  WhirVerTables.prodWhirVerConfigFor hdr.viaM24Bridge hdr.hop3Tier hdr.preset
 
 /-! ## 9. Top-Level Option A / Path I `WhirVerAir` Bound `Hop 4` / `Hop 4a` / `Hop 4b` Verifiers (`#1295` / `#1298`) -/
 
@@ -4300,12 +4130,13 @@ def verifyBoundHop4ZkForWhirVerWith (H : WhirHashOracle) (cfg : WhirVerConfig)
 production verifier supporting BOTH direct `Hop 3 → Hop 4` (`viaM24Bridge = false`, `208 B`
 `TAG_PUB_IO(0..11)`) AND 2-hop bridged `Hop 3 → Hop 4a (m=24 trans) → Hop 4b (m_4=23 ZK)`
 (`viaM24Bridge = true`, `272 B` `TAG_PUB_IO(0..15)` pinning BOTH `hop3VkDigest64` and
-`hop4aVkDigest64`), enforcing strict `< 512,000 B` (Transparent) / `< 560,000 B` (ZK)! -/
+`hop4aVkDigest64`), enforcing strict `< 512,000 B` (Transparent) / `< 560,000 B` (ZK) and
+locked production geometry! -/
 def verifyBoundHop4EnvelopeForWhirVerWith (H : WhirHashOracle)
     (cfgOfHeader : WhirEnvelopeHeaderV2 → WhirVerConfig)
     (expectedInnerVk expectedClaim : Digest64) (envelope : ByteArray) : Bool :=
   let run : Option Unit := do
-    let (hdr, innerBody) ← decodeWhirEnvelopeV2 envelope true
+    let (hdr, innerBody) ← decodeWhirEnvelopeV2 envelope true true
     if hdr.innerVkDigest64 != expectedInnerVk || hdr.claimDigest64 != expectedClaim then
       failure
     let p := hop4ParamsForHeader hdr
@@ -4324,41 +4155,54 @@ def verifyBoundHop4EnvelopeForWhirVerWith (H : WhirHashOracle)
     some ()
   run.isSome
 
-/-- Default oracle-parameterized Path I (`§8 WhirVerAir`) transparent `Hop 4` / `Hop 4a` verifier (`F9 04`). -/
-def verifyBoundHop4TransparentWith (H : WhirHashOracle) (p : WhirParams)
-    (innerVkDigest64 claimDigest64 prevVkDigest64 : Digest64)
-    (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop4TransparentForWhirVerWith H (defaultWhirVerConfigWith H)
-    p innerVkDigest64 claimDigest64 prevVkDigest64 innerEnvelope
+/-- Oracle-parameterized production Path I (`§8 WhirVerAir`) transparent `Hop 4` / `Hop 4a`
+verifier (`F9 04`), selecting the exact compiled `WhirVerTables.prodWhirVerConfigFor` schedule
+for `(hop4aVkDigest64?.isSome, tier, preset)` and binding `208 B` (direct) / `272 B` (bridged) `pub_io`. -/
+def verifyBoundHop4TransparentWith (H : WhirHashOracle)
+    (tier : Hop3Tier) (preset : Hop4Preset) (p : WhirParams)
+    (innerVkDigest64 claimDigest64 hop3VkDigest64 : Digest64)
+    (innerEnvelope : ByteArray) (hop4aVkDigest64? : Option Digest64 := none) : Bool :=
+  verifyBoundHop4TransparentForWhirVerWith H
+    (WhirVerTables.prodWhirVerConfigFor hop4aVkDigest64?.isSome tier preset)
+    p innerVkDigest64 claimDigest64 hop3VkDigest64 innerEnvelope hop4aVkDigest64?
 
-/-- Concrete `BLAKE2b-512` Path I (`§8 WhirVerAir`) transparent `Hop 4` / `Hop 4a` verifier (`F9 04`),
-matching W4 `BoundVerifier.lean`'s exact drop-in `BoundHop4Backend.verifyTransparent` signature. -/
-def verifyBoundHop4Transparent (p : WhirParams)
-    (innerVkDigest64 claimDigest64 prevVkDigest64 : Digest64)
-    (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop4TransparentWith blake2bWhirOracle p
-    innerVkDigest64 claimDigest64 prevVkDigest64 innerEnvelope
+/-- Concrete `BLAKE2b-512` production Path I (`§8 WhirVerAir`) transparent `Hop 4` / `Hop 4a`
+verifier (`F9 04`) backed by compiled `WhirVerTables` (ZERO toy/default FSM!). -/
+def verifyBoundHop4Transparent (tier : Hop3Tier) (preset : Hop4Preset) (p : WhirParams)
+    (innerVkDigest64 claimDigest64 hop3VkDigest64 : Digest64)
+    (innerEnvelope : ByteArray) (hop4aVkDigest64? : Option Digest64 := none) : Bool :=
+  verifyBoundHop4TransparentWith blake2bWhirOracle tier preset p
+    innerVkDigest64 claimDigest64 hop3VkDigest64 innerEnvelope hop4aVkDigest64?
 
-/-- Default oracle-parameterized Path I (`§8 WhirVerAir`) hiding ZK `Hop 4` / `Hop 4b` verifier (`F9 05`). -/
-def verifyBoundHop4ZkWith (H : WhirHashOracle) (p : WhirParams)
-    (innerVkDigest64 claimDigest64 prevVkDigest64 : Digest64)
-    (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop4ZkForWhirVerWith H (defaultWhirVerConfigWith H)
-    p innerVkDigest64 claimDigest64 prevVkDigest64 innerEnvelope
+/-- Oracle-parameterized production Path I (`§8 WhirVerAir`) hiding ZK `Hop 4` / `Hop 4b`
+verifier (`F9 05`), selecting the exact compiled `WhirVerTables.prodWhirVerConfigFor` schedule
+for `(hop4aVkDigest64?.isSome, tier, preset)` and binding `208 B` (direct) / `272 B` (bridged) `pub_io`. -/
+def verifyBoundHop4ZkWith (H : WhirHashOracle)
+    (tier : Hop3Tier) (preset : Hop4Preset) (p : WhirParams)
+    (innerVkDigest64 claimDigest64 hop3VkDigest64 : Digest64)
+    (innerEnvelope : ByteArray) (hop4aVkDigest64? : Option Digest64 := none) : Bool :=
+  verifyBoundHop4ZkForWhirVerWith H
+    (WhirVerTables.prodWhirVerConfigFor hop4aVkDigest64?.isSome tier preset)
+    p innerVkDigest64 claimDigest64 hop3VkDigest64 innerEnvelope hop4aVkDigest64?
 
-/-- Concrete `BLAKE2b-512` Path I (`§8 WhirVerAir`) hiding ZK `Hop 4` / `Hop 4b` verifier (`F9 05`),
-matching W4 `BoundVerifier.lean`'s exact drop-in `BoundHop4Backend.verifyZk` signature. -/
-def verifyBoundHop4Zk (p : WhirParams)
-    (innerVkDigest64 claimDigest64 prevVkDigest64 : Digest64)
-    (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop4ZkWith blake2bWhirOracle p
-    innerVkDigest64 claimDigest64 prevVkDigest64 innerEnvelope
+/-- Concrete `BLAKE2b-512` production Path I (`§8 WhirVerAir`) hiding ZK `Hop 4` / `Hop 4b`
+verifier (`F9 05`) backed by compiled `WhirVerTables` (ZERO toy/default FSM!). -/
+def verifyBoundHop4Zk (tier : Hop3Tier) (preset : Hop4Preset) (p : WhirParams)
+    (innerVkDigest64 claimDigest64 hop3VkDigest64 : Digest64)
+    (innerEnvelope : ByteArray) (hop4aVkDigest64? : Option Digest64 := none) : Bool :=
+  verifyBoundHop4ZkWith blake2bWhirOracle tier preset p
+    innerVkDigest64 claimDigest64 hop3VkDigest64 innerEnvelope hop4aVkDigest64?
 
-/-- Concrete `BLAKE2b-512` Path I (`§8 WhirVerAir`) full `141`-byte `WhirEnvelopeHeaderV2` verifier. -/
+/-- Oracle-parameterized production Path I (`§8 WhirVerAir`) full `141`-byte `WhirEnvelopeHeaderV2`
+verifier selecting `prodWhirVerConfig hdr` (all 9 compiled `(viaM24Bridge, hop3Tier, preset)` configs). -/
+def verifyBoundHop4EnvelopeWith (H : WhirHashOracle)
+    (expectedInnerVk expectedClaim : Digest64) (envelope : ByteArray) : Bool :=
+  verifyBoundHop4EnvelopeForWhirVerWith H prodWhirVerConfig expectedInnerVk expectedClaim envelope
+
+/-- Concrete `BLAKE2b-512` production Path I (`§8 WhirVerAir`) full `141`-byte `WhirEnvelopeHeaderV2`
+verifier backed by compiled `WhirVerTables` (ZERO toy/default FSM!). -/
 def verifyBoundHop4Envelope (expectedInnerVk expectedClaim : Digest64)
     (envelope : ByteArray) : Bool :=
-  verifyBoundHop4EnvelopeForWhirVerWith blake2bWhirOracle
-    (fun _ => defaultWhirVerConfigWith blake2bWhirOracle)
-    expectedInnerVk expectedClaim envelope
+  verifyBoundHop4EnvelopeWith blake2bWhirOracle expectedInnerVk expectedClaim envelope
 
 end Cryptix.CertiWHIR.Hop4Air

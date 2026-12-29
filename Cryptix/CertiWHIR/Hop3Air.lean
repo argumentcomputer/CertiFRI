@@ -312,224 +312,27 @@ def v7VkDigestPreimage (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMe
 def v7VkDigest64 (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta) : Digest64 :=
   Blake2bDomain.v7VerifyingKey.hashBytes (v7VkDigestPreimage sys vkMeta)
 
-/-! ### Concrete Executable `progVerifyBatchV7Core` (`op = 0..25`) -/
+/-! ### Pinned §8.7 Production `Hop 3` `PROG_VERIFY_BATCH_V7` (`cdhz25 = true`) Configuration -/
 
-/-- Compare 16 `u32` limbs at RAM `[ramBase..ramBase+15]` against a constant `Digest64`:
-jumps to `eqPc` if ALL 16 limbs match, otherwise jumps to `nextPc`! -/
-def asmJumpIfRamEqDigestAt (ramBase : Nat) (d : Digest64) (eqPc nextPc : Nat) : List VmInstr :=
-  ((List.range 4).flatMap fun k =>
-    let (l0, h0, l1, h1) := digest64PairLimbs d k
-    let base := ramBase + 4 * k
-    [ insMovi l0, insMovFromR0 2,
-      { op := opLoadMem, imm := Goldilocks.ofNat base },
-      { op := opBne, a0 := 2, imm := Goldilocks.ofNat nextPc },
-      insMovi h0, insMovFromR0 2,
-      { op := opLoadMem, imm := Goldilocks.ofNat (base + 1) },
-      { op := opBne, a0 := 2, imm := Goldilocks.ofNat nextPc },
-      insMovi l1, insMovFromR0 2,
-      { op := opLoadMem, imm := Goldilocks.ofNat (base + 2) },
-      { op := opBne, a0 := 2, imm := Goldilocks.ofNat nextPc },
-      insMovi h1, insMovFromR0 2,
-      { op := opLoadMem, imm := Goldilocks.ofNat (base + 3) },
-      { op := opBne, a0 := 2, imm := Goldilocks.ofNat nextPc } ]) ++
-  [ { op := opJmpJalJr, a1 := 0, a2 := 0, imm := Goldilocks.ofNat eqPc } ]
+/-- Exact §8.7 pinned `progRomDigest64` for the production Rust `CoreChipAir` v2
+`PROG_VERIFY_BATCH_V7` (`cdhz25 = true`, `rom_len = 23672`, `mem = 51432`, verified by
+`whir-prover::option_d2_production_rom_digests_deterministic`, closing Helium QC P0-2 & P1-3):
+`672221b77ef6b27f178c1a807307cd256c06340367a2da7d0670a60858ad0a70d191af11b56dd6cd92f2daaa28b6f0477a637386f7b6cd495ddfb6a2a150412f`. -/
+def pinnedHop3Cdhz25RomDigest64 : Digest64 :=
+  Cryptix.CertiWHIR.WhirVerTables.hop3Cdhz25ProgRomDigest64
 
-/-- Assert scalar `r0` equals `c`, jumping to `failPc` otherwise (preserves `r1 = 0`). -/
-def asmAssertR0Eq (c failPc : Nat) : List VmInstr :=
-  [ insMovFromR0 2, insMoviNat c,
-    { op := opBne, a0 := 2, imm := Goldilocks.ofNat failPc } ]
-
-/-- Assert scalar at RAM `addr` is Boolean (`v * (v - 1) == 0`), jumping to `failPc` otherwise. -/
-def asmAssertBoolRam (addr failPc : Nat) : List VmInstr :=
-  [ insMoviNat 0, insMovFromR0 1,
-    { op := opLoadMem, imm := Goldilocks.ofNat addr },
-    insMovFromR0 2,
-    { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := Goldilocks.one.neg }, -- r0 = v - 1
-    { op := opMul, a0 := 2 },                                                -- r0 = v * (v - 1)
-    insMovFromR0 2, insMoviNat 0,
-    { op := opBne, a0 := 2, imm := Goldilocks.ofNat failPc } ]
-
-/-- Assert `active[s+1] * (1 - active[s]) == 0` for RAM `addrCur = active[s]`,
-`addrNext = active[s+1]`, jumping to `failPc` otherwise. -/
-def asmAssertMonoRam (addrCur addrNext failPc : Nat) : List VmInstr :=
-  [ insMoviNat 0, insMovFromR0 1,
-    { op := opLoadMem, imm := Goldilocks.ofNat addrCur },
-    insMovFromR0 2,
-    insMoviNat 1, { op := opSub, a0 := 2 },                                  -- r0 = 1 - active[s]
-    insMovFromR0 2,
-    { op := opLoadMem, imm := Goldilocks.ofNat addrNext },
-    { op := opMul, a0 := 2 },                                                -- r0 = active[s+1] * (1 - active[s])
-    insMovFromR0 2, insMoviNat 0,
-    { op := opBne, a0 := 2, imm := Goldilocks.ofNat failPc } ]
-
-/-- RAM size used by `progVerifyBatchV7Core` (`512` 5-`Fp` cells, `< 65536`). -/
-def hop3CoreMemSize : Nat := 512
-
-/-- Concrete executable `CoreChipAir` v2 `Hop 3` verification ROM (`op = 0..25`, `8 ∣ L`, `< 65535`):
-1. Reads ALL `8` statement `TAG_PUB_IO` tuples (`0..3`: `innerVk`, `4..7`: `claim`) into RAM `[0..31]`.
-2. Enforces pinned-VK admission: `innerVk ∈ {pinnedAggregationV7Vk64, pinnedAggregationV7AVk64,
-   pinnedAggregationV7CVk64}` (exact 16-limb `u32` match against the 3 frozen constants in ROM;
-   any other VK jumps to `failTrap`!).
-3. Reads `FRI` parameters `(capHeight, commitPowBits, queryPowBits, logBlowup, maxLogArity,
-   logFinalPolyLen, numQueries)` from witness scalar tape and checks the strict `CDHZ25`
-   128-bit PQ floor (`capHeight == 0`, `commitPowBits == 0`, `queryPowBits == 28`,
-   `logFinalPolyLen == 8`, and `(logBlowup = 3 ∧ maxLogArity ∈ {3, 4} ∧ numQueries ≥ 187)`
-   or `(logBlowup = 4 ∧ maxLogArity ∈ {3, 4} ∧ numQueries ≥ 142)` or
-   `(logBlowup = 4 ∧ maxLogArity = 3 ∧ numQueries = 136)` — strictly rejecting `maxLogArity = 1`!).
-   For `numQueries ≥ minQ`, checks `numQueries = minQ + qDiff` with `qDiff = b0 + 256*b1`
-   via `OP_SPLIT_U64(byte)` so wraparound modulo `p` is impossible!
-4. Reads `8` shard activation flags `active[0..7]` into RAM `[100..107]`, asserting `active[0] == 1`,
-   Booleanity, and monotone prefix `active[s+1] * (1 - active[s]) == 0` (`1 ≤ S ≤ 8`).
-5. Reads `messagesAcc` and `8` shard residuals `residual[0..7]` via `OP_READ_WIT_EXT5` and checks
-   exact cross-shard LogUp closure `messagesAcc + ∑_{s=0}^7 active[s] * residual[s] == 0` in `GoldilocksExt5`!
-6. Halts with `r0 = 1` (`OP_HALT_ACCEPT`), trapping any check failure to `failTrap` (`r0 = 0`). -/
-def progVerifyBatchV7Core : Array VmInstr :=
-  -- Step 1: Read `innerVk` (`0..3`) and `claim` (`4..7`) into RAM `0..31`
-  let sec1 : List VmInstr :=
-    asmReadPubDigest 0 0 ++
-    asmReadPubDigest 4 16 ++
-    [ insMoviNat 0, insMovFromR0 1 ]
-  let pcVk0 := sec1.length
-  let vkBlockLen := (asmJumpIfRamEqDigestAt 0 pinnedAggregationV7Vk64 0 0).length
-  let pcVk1 := pcVk0 + vkBlockLen
-  let pcVk2 := pcVk1 + vkBlockLen
-  let pcVkFail := pcVk2 + vkBlockLen
-  let pcAfterVk := pcVkFail + 1
-  -- Build post-VK sections parameterized by `failPc`
-  let secFriAndShards (failPc : Nat) : List VmInstr :=
-    -- Step 3: Read FRI params `(cap, cpow, qpow, lb, mla, fln, nq)` into RAM `40..46`
-    -- and verify strict CDHZ25 floor (`cap=0, cpow=0, qpow=28, fln=8`, branch on `(lb, mla, nq)`)
-    let readFri : List VmInstr :=
-      [ insMoviNat 0, insMovFromR0 1 ] ++
-      ((List.range 7).flatMap fun i =>
-        [ { op := opReadWitScalar },
-          { op := opExt5MulXAddR0, a1 := 0 },
-          { op := opStoreMem, imm := Goldilocks.ofNat (40 + i) } ]) ++
-      -- `cap == 0`, `cpow == 0`, `qpow == 28`, `fln == 8`
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 40 } ] ++ asmAssertR0Eq 0 failPc ++
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 41 } ] ++ asmAssertR0Eq 0 failPc ++
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 42 } ] ++ asmAssertR0Eq 28 failPc ++
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 45 } ] ++ asmAssertR0Eq 8 failPc ++
-      -- Verify `(mla == 3 ∨ mla == 4)` via `(mla - 3) * (mla - 4) == 0`
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 44 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 3).neg },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 44 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 4).neg },
-        { op := opMul, a0 := 2 } ] ++ asmAssertR0Eq 0 failPc ++
-      -- Verify `(lb == 3 ∨ lb == 4)` via `(lb - 3) * (lb - 4) == 0`
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 43 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 3).neg },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 43 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 4).neg },
-        { op := opMul, a0 := 2 } ] ++ asmAssertR0Eq 0 failPc ++
-      -- Read witness `minQ` (stored at RAM `47`) and verify exact `(lb, mla, minQ)` table:
-      --   if `lb == 3`: `minQ == 187`
-      --   if `lb == 4`: `(minQ == 142) ∨ (mla == 3 ∧ minQ == 136)`
-      -- Specifically: `(lb - 3) * (minQ - 142) * (minQ - 136) = 0`,
-      --   `(lb - 4) * (minQ - 187) = 0`, and `(mla - 3) * (minQ - 142) * (lb - 3) = 0`,
-      --   plus `nq - minQ < 2^16` via two `SPLIT_U64(byte)` checks (`q2 == 0`)!
-      [ { op := opReadWitScalar },
-        { op := opExt5MulXAddR0, a1 := 0 },
-        { op := opStoreMem, imm := Goldilocks.ofNat 47 },
-        -- Check 1: `(lb - 4) * (minQ - 187) == 0`
-        { op := opLoadMem, imm := Goldilocks.ofNat 43 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 4).neg },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 47 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 187).neg },
-        { op := opMul, a0 := 2 } ] ++ asmAssertR0Eq 0 failPc ++
-      -- Check 2: `(lb - 3) * (minQ - 142) * (minQ - 136) == 0`
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 43 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 3).neg },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 47 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 142).neg },
-        { op := opMul, a0 := 2 },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 47 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 136).neg },
-        { op := opMul, a0 := 2 } ] ++ asmAssertR0Eq 0 failPc ++
-      -- Check 3: `(lb - 3) * (mla - 3) * (minQ - 142) == 0` (if `lb=4, mla=4`, forbids `minQ=136`)
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 43 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 3).neg },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 44 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 3).neg },
-        { op := opMul, a0 := 2 },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 47 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 142).neg },
-        { op := opMul, a0 := 2 } ] ++ asmAssertR0Eq 0 failPc ++
-      -- Check 4: `nq - minQ ∈ [0, 65535]` (two `SPLIT_U64(byte)` -> high quotient == 0!)
-      -- AND if `minQ == 136`, force `nq == 136` (`(minQ - 187)*(minQ - 142)*(nq - 136) == 0`)!
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 47 }, insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 46 }, { op := opSub, a0 := 2 }, -- r0 = nq - minQ
-        { op := opSplitU64, a1 := splitModeByte }, insMovToR0 1,
-        { op := opSplitU64, a1 := splitModeByte }, insMovToR0 1 ] ++ asmAssertR0Eq 0 failPc ++
-      [ insMoviNat 0, insMovFromR0 1,
-        { op := opLoadMem, imm := Goldilocks.ofNat 47 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 187).neg },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 47 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 142).neg },
-        { op := opMul, a0 := 2 },
-        insMovFromR0 2,
-        { op := opLoadMem, imm := Goldilocks.ofNat 46 },
-        { op := opAddLin, a0 := 0, a1 := 1, a2 := 0, imm := (Goldilocks.ofNat 136).neg },
-        { op := opMul, a0 := 2 } ] ++ asmAssertR0Eq 0 failPc
-    -- Step 4: Read `8` shard activation flags `active[0..7]` into RAM `100..107`
-    let readActive : List VmInstr :=
-      [ insMoviNat 0, insMovFromR0 1 ] ++
-      ((List.range 8).flatMap fun s =>
-        [ { op := opReadWitScalar },
-          { op := opExt5MulXAddR0, a1 := 0 },
-          { op := opStoreMem, imm := Goldilocks.ofNat (100 + s) } ]) ++
-      -- `active[0] == 1`
-      [ { op := opLoadMem, imm := Goldilocks.ofNat 100 } ] ++ asmAssertR0Eq 1 failPc ++
-      -- `active[s] ∈ {0, 1}` for `s = 0..7`
-      ((List.range 8).flatMap fun s => asmAssertBoolRam (100 + s) failPc) ++
-      -- `active[s+1] * (1 - active[s]) == 0` for `s = 0..6`
-      ((List.range 7).flatMap fun s => asmAssertMonoRam (100 + s) (100 + s + 1) failPc)
-    -- Step 5: Read `messagesAcc` into RAM `120` and `residual[0..7]` into RAM `121..128`,
-    -- accumulate `acc := messagesAcc + ∑_{s=0}^7 active[s] * residual[s]` in RAM `130`, assert `acc == 0`!
-    let crossShard : List VmInstr :=
-      [ insMoviNat 0, insMovFromR0 1,
-        { op := opReadWitExt5 },
-        { op := opStoreMem, imm := Goldilocks.ofNat 130 } ] ++
-      ((List.range 8).flatMap fun s =>
-        [ insMoviNat 0, insMovFromR0 1,
-          { op := opLoadMem, imm := Goldilocks.ofNat (100 + s) }, -- r0 = active[s]
-          { op := opReadWitExt5 },                                -- E = residual[s]
-          { op := opExt5MulR0 },                                  -- E = active[s] * residual[s]
-          { op := opExt5AddMem, imm := Goldilocks.ofNat 130 },    -- E = acc + active[s] * residual[s]
-          { op := opStoreMem, imm := Goldilocks.ofNat 130 } ]) ++
-      [ insMoviNat 0, insMovFromR0 1,
-        { op := opLoadMem, imm := Goldilocks.ofNat 130 } ] ++
-      asmAssertExt5Zero failPc ++
-      [ insMoviNat 1, { op := opHaltAccept } ]
-    readFri ++ readActive ++ crossShard
-  let failPc := pcAfterVk + (secFriAndShards 0).length
-  let sec2 : List VmInstr :=
-    asmJumpIfRamEqDigestAt 0 pinnedAggregationV7Vk64 pcAfterVk pcVk1 ++
-    asmJumpIfRamEqDigestAt 0 pinnedAggregationV7AVk64 pcAfterVk pcVk2 ++
-    asmJumpIfRamEqDigestAt 0 pinnedAggregationV7CVk64 pcAfterVk pcVkFail ++
-    [ { op := opJmpJalJr, a1 := 0, a2 := 0, imm := Goldilocks.ofNat failPc } ]
-  let full := sec1 ++ sec2 ++ secFriAndShards failPc ++ [ insMoviNat 0, { op := opHaltAccept } ]
-  padRomTo8 full.toArray
-
-/-- Default `CoreProgramConfig` for `progVerifyBatchV7Core`. -/
-def hop3CoreProgramConfigWith (H : WhirHashOracle) : CoreProgramConfig :=
-  { progRomDigest64 := progRomDigest64With H progVerifyBatchV7Core
-    romLen := progVerifyBatchV7Core.size
-    memSize := hop3CoreMemSize }
+/-- Pinned §8.7 production `CoreProgramConfig` for `Hop 3` (`PROG_VERIFY_BATCH_V7`, `cdhz25 = true`,
+`romLen = 23672`, `memSize = 51432`). No toy/skeleton ROM is ever admitted in production APIs. -/
+def hop3Cdhz25ProdConfig : CoreProgramConfig :=
+  { progRomDigest64 := pinnedHop3Cdhz25RomDigest64
+    romLen := Cryptix.CertiWHIR.WhirVerTables.hop3Cdhz25RomLen
+    memSize := Cryptix.CertiWHIR.WhirVerTables.hop3Cdhz25MemSize }
 
 /-! ## 4. Top-Level Executable Bound `Hop 3` Transparent Verifiers (`F9 04`, `CoreChipAir` v2) -/
 
-/-- Oracle-parameterized executable transparent `Hop 3` verifier (`F9 04`) for an arbitrary
-pinned `CoreProgramConfig` `cfg` (supporting both `progVerifyBatchV7Core` and Rust `PROG_VERIFY_BATCH_V7`)
-bound to `(innerVkDigest64, claimDigest64)` (`whir-d2-interface-spec.md` §3.2, §4.3 & §7.5):
+/-- Oracle-parameterized executable transparent `Hop 3` verifier (`F9 04`) for an explicit
+certified `CoreProgramConfig` `cfg` (e.g. `hop3Cdhz25ProdConfig`) bound to
+`(innerVkDigest64, claimDigest64)` (`whir-d2-interface-spec.md` §3.2, §4.3, §7.5 & §8.7):
 1. Validates `p` and `cfg.isValid`.
 2. Unpacks `(airSection, whirBody)` from `innerEnvelope`.
 3. Verifies `CoreChipAir` v2 transparent `airSection` bound to `hop3PubIoBytes` (`144 B`) &
@@ -551,19 +354,20 @@ def verifyBoundHop3TransparentForProgWith (H : WhirHashOracle) (cfg : CoreProgra
     some ()
   run.isSome
 
-/-- Default transparent `Hop 3` verifier using `progVerifyBatchV7Core`. -/
+/-- Production transparent `Hop 3` verifier pinned to §8.7 `hop3Cdhz25ProdConfig`
+(`PROG_VERIFY_BATCH_V7`, `romLen = 23672`, `memSize = 51432`, `romDigest64 = 672221b7…`). -/
 def verifyBoundHop3TransparentWith (H : WhirHashOracle) (p : WhirParams)
     (innerVkDigest64 claimDigest64 : Digest64)
     (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop3TransparentForProgWith H (hop3CoreProgramConfigWith H) p
+  verifyBoundHop3TransparentForProgWith H hop3Cdhz25ProdConfig p
     innerVkDigest64 claimDigest64 innerEnvelope
 
-/-- Concrete `BLAKE2b-512` bound transparent `Hop 3` verifier (`F9 04`). -/
+/-- Concrete `BLAKE2b-512` bound transparent `Hop 3` verifier (`F9 04`, pinned to §8.7 `hop3Cdhz25ProdConfig`). -/
 def verifyBoundHop3Transparent (p : WhirParams)
     (innerVkDigest64 claimDigest64 : Digest64) (innerEnvelope : ByteArray) : Bool :=
   verifyBoundHop3TransparentWith blake2bWhirOracle p innerVkDigest64 claimDigest64 innerEnvelope
 
-/-- Production pinned-VK `Hop 3` verifier for an arbitrary `CoreProgramConfig` `cfg`. -/
+/-- Production pinned-VK `Hop 3` verifier for an explicit `CoreProgramConfig` `cfg`. -/
 def verifyBoundHop3PinnedForProgWith (H : WhirHashOracle) (cfg : CoreProgramConfig)
     (tier : Hop3Tier) (innerVkDigest64 claimDigest64 : Digest64)
     (innerEnvelope : ByteArray) : Bool :=
@@ -572,10 +376,11 @@ def verifyBoundHop3PinnedForProgWith (H : WhirHashOracle) (cfg : CoreProgramConf
     innerVkDigest64 claimDigest64 innerEnvelope
 
 /-- Production pinned-VK `Hop 3` verifier: rejects any `innerVkDigest64` outside the 3 frozen
-`aggregation-v7{,-a,-c}` verifying keys and verifies under `hop3TierParams tier`. -/
+`aggregation-v7{,-a,-c}` verifying keys and verifies against §8.7 `hop3Cdhz25ProdConfig`
+under `hop3TierParams tier`. -/
 def verifyBoundHop3PinnedWith (H : WhirHashOracle) (tier : Hop3Tier)
     (innerVkDigest64 claimDigest64 : Digest64) (innerEnvelope : ByteArray) : Bool :=
-  verifyBoundHop3PinnedForProgWith H (hop3CoreProgramConfigWith H) tier
+  verifyBoundHop3PinnedForProgWith H hop3Cdhz25ProdConfig tier
     innerVkDigest64 claimDigest64 innerEnvelope
 
 /-- Concrete `BLAKE2b-512` production pinned-VK `Hop 3` verifier. -/

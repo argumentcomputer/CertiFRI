@@ -167,11 +167,12 @@ pub fn eq_pi_d(z_hi: &[Ext5], y: &[Ext5]) -> Ext5 {
     even_term + odd_term
 }
 
-/// Evaluates the 3 verifier shift-batching weights `[w_A, w_B, w_C]` at `z_whir` (`len = m`)
-/// matching `whir-d2-interface-spec.md` §4.3 step 5 in `O(m)` field operations:
-/// - `w_A`: cols `0..7`  (`cur + mu_a * bank2 * eq_π_a + mu_b * bank3 * eq_π_b`)
-/// - `w_B`: cols `8..15` (`cur + mu_c * bank2 * eq_π_c + mu_d * bank3 * eq_π_d`)
-/// - `w_C`: cols `16..19` (`cur`)
+/// Evaluates the 4 verifier shift-batching weights `[w_A, w_B, w_S, w_C]` at `z_whir` (`len = m`)
+/// matching `whir-d2-interface-spec.md` §4.3 step 5 & §7/§8 (P0-1) in `O(m)` field operations:
+/// - `w_A`: cols `0..7`   (`cur + mu_a * bank2 * eq_π_a + mu_b * bank3 * eq_π_b`)
+/// - `w_B`: cols `8..15`  (`cur + mu_c * bank2 * eq_π_c + mu_d * bank3 * eq_π_d`)
+/// - `w_S`: cols `16..17` (`cur + bank3 * (mu_a * eq_π_a + mu_b * eq_π_b + mu_c * eq_π_c + mu_d * eq_π_d)`)
+/// - `w_C`: cols `18..19` (`cur`)
 #[allow(clippy::too_many_arguments)]
 pub fn eval_shift_batch_weights(
     z_whir: &[Ext5],
@@ -182,7 +183,7 @@ pub fn eval_shift_batch_weights(
     mu_b: Ext5,
     mu_c: Ext5,
     mu_d: Ext5,
-) -> [Ext5; 3] {
+) -> [Ext5; 4] {
     assert_eq!(z_whir.len(), z_hi.len() + 2);
     let xb = &z_whir[..2];
     let xhi = &z_whir[2..];
@@ -195,12 +196,13 @@ pub fn eval_shift_batch_weights(
     let pd = eq_pi_d(z_hi, xhi);
     let w_a = base + mu_a * bank2 * pa + mu_b * bank3 * pb;
     let w_b = base + mu_c * bank2 * pc + mu_d * bank3 * pd;
+    let w_s = base + bank3 * (mu_a * pa + mu_b * pb + mu_c * pc + mu_d * pd);
     let w_c = base;
-    [w_a, w_b, w_c]
+    [w_a, w_b, w_s, w_c]
 }
 
-/// Builds the 3 length-`2^m` weight tables `[w_A, w_B, w_C]` for the degree-2
-/// shift-batching sumcheck (`whir-d2-interface-spec.md` §4.3 step 5) in `O(2^m)` time.
+/// Builds the 4 length-`2^m` weight tables `[w_A, w_B, w_S, w_C]` for the degree-2
+/// shift-batching sumcheck (`whir-d2-interface-spec.md` §4.3 step 5 & §7/§8 P0-1) in `O(2^m)` time.
 #[allow(clippy::too_many_arguments)]
 pub fn build_shift_batch_weight_tables(
     z_0: Ext5,
@@ -210,7 +212,7 @@ pub fn build_shift_batch_weight_tables(
     mu_b: Ext5,
     mu_c: Ext5,
     mu_d: Ext5,
-) -> [Vec<Ext5>; 3] {
+) -> [Vec<Ext5>; 4] {
     let m_hi = z_hi.len();
     let num_macro = 1usize << m_hi;
     let n = num_macro << 2;
@@ -224,6 +226,7 @@ pub fn build_shift_batch_weight_tables(
 
     let mut w_a = vec![Ext5::ZERO; n];
     let mut w_b = vec![Ext5::ZERO; n];
+    let mut w_s = vec![Ext5::ZERO; n];
     let mut w_c = vec![Ext5::ZERO; n];
 
     // Base term `eq((z_0, z_1), bank) * eq(z_hi, g)` across all macro-rows.
@@ -233,6 +236,7 @@ pub fn build_shift_batch_weight_tables(
             let v = eq_b[b] * eg;
             w_a[base_row + b] = v;
             w_b[base_row + b] = v;
+            w_s[base_row + b] = v;
             w_c[base_row + b] = v;
         }
     }
@@ -244,9 +248,13 @@ pub fn build_shift_batch_weight_tables(
         w_a[(pb << 2) + 3] += mu_b * eg;
         w_b[(pc << 2) + 2] += mu_c * eg;
         w_b[(pd << 2) + 3] += mu_d * eg;
+        w_s[(pa << 2) + 3] += mu_a * eg;
+        w_s[(pb << 2) + 3] += mu_b * eg;
+        w_s[(pc << 2) + 3] += mu_c * eg;
+        w_s[(pd << 2) + 3] += mu_d * eg;
     }
 
-    [w_a, w_b, w_c]
+    [w_a, w_b, w_s, w_c]
 }
 
 /// Builds the full `2^point.len()` equality table `eq(point, ·)` in LSB-first order:
@@ -626,7 +634,7 @@ impl ZookMaskPoly {
         let mut p = blake2b_simd::Params::new();
         p.hash_length(64)
             .key(&seed)
-            .personal(b"ix/whir/zkleaf00");
+            .personal(b"ix/whir/zkmask00");
         let mut ctr = 0u64;
         let mut buf = [0u8; 64];
         let mut pos = 64usize;

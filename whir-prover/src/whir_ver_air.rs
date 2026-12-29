@@ -1,15 +1,15 @@
 //! `Hop 4` Dedicated Zero-ROM Hardwired Algebraic FSM (`WhirVerAir`, `whir-d2-interface-spec.md` §8).
 //!
-//! Replaces the 26-opcode `CoreChipAir` v2 Micro-VM **exclusively on `Hop 4` (`m = 22` ZK &
-//! `Hop 4a` `m = 24` transparent)** while keeping `§7 CoreChipAir` v2 100% untouched for `Hop 3`:
+//! Replaces the 26-opcode `CoreChipAir` v2 Micro-VM **exclusively on `Hop 4` (`m = 23` ZK &
+//! `Hop 4a` `m = 24` transparent)** while keeping `§7 CoreChipAir` v2 for `Hop 3`:
 //! - **100% Reused Shell (`C = 20`, `4`-row LSB-banked, `16` leaves/macro-row `4`-ary GKR,
-//!   strict witness deg `<= 4` → outer sumcheck deg `<= 5`, ZERO extra proof bytes):**
-//!   `Blake2b512Chip` (`s_G, s_B_init, s_B_fin`), `MsgSchedule` (`s_M0..s_M3`), `ByteXorLut(2^16)`,
-//!   `Carry4Lut(81)`, `DomH0Lut(32)`, `ConstExt5Lut(8)`, `s_Mem`, `d_merkle`, `d_pack`, `d_chain`,
+//!   strict witness deg `<= 4` → outer sumcheck deg `<= 5`):**
+//!   `Blake2b512Chip` (`s_G, s_B_init, s_B_fin` + P0-1 `w_shift[32..40]`), `MsgSchedule` (`s_M0..s_M3`),
+//!   `ByteXorLut(2^16)`, `Carry4Lut(81)`, `DomH0Lut(32)`, `s_Mem`, `d_merkle`, `d_pack`, `d_chain`,
 //!   and `d_pub` are bit-identical to `§7`.
-//! - **Zero CPU ROM (`PhaseProgLut(512)` in `s_Lut`):**
+//! - **Zero CPU ROM (`PhaseProgLut(2048)` in `s_Lut`):**
 //!   The declarative verifier phase schedule lives directly in virtual constant table
-//!   `PhaseProgLut(512)` (`eq_9(z_hi[0..9])`, paired with `TAG_XOR(12)` on `s_Lut` leaf `j = 12`).
+//!   `PhaseProgLut(2048)` (`eq_11(z_hi[0..11])`, paired with `TAG_XOR(12)` on `s_Lut` leaf `j = 12`).
 //! - **Authenticated Straight-Line SSA `Ext5` Circuit (`s_DagAuth` + `s_E`):**
 //!   Evaluates the 4 one-time pure-algebraic formulas (`pub_rat`, `eval_inner_air`,
 //!   `shift_init_claim`, `eval_shift_batch_weights`) via a pinned `~1,500`-row SSA FMA/Inv DAG
@@ -36,7 +36,7 @@ use crate::gadgets::{
     TAG_EXT5_BUS, TAG_FSM_EXEC, TAG_MEM, TAG_MEM_INIT, TAG_MSG_PAIR, TAG_PACK_CALL,
     TAG_PHASE_CFG, TAG_PUB_IO, TAG_ROM_BLK_AUTH, TAG_ROM_CHAIN, TAG_ROM_HASH_CHAIN,
     TAG_U64_PACK, TAG_V7_CIRC, TAG_XOR, XOR_LUT_MACRO_ROWS, algebraic_h, blake2b_compress_ref,
-    blake2b_domain_h0, byte_u64, comb_pair, comb_triple, const_ext5_lut_tuple,
+    blake2b_domain_h0, byte_u64, comb_pair, comb_triple,
     digest64_to_pub_io_tuples, dom_h0_lut_tuple, eq4_table_gen, eq_lanes,
     ext5_fma_coords, hi32_ext,
     hi32_u64, lo32_ext, lo32_u64, xor_lut_triple,
@@ -95,7 +95,7 @@ pub const OP_CH_MRK_MERGE_INT: u8 = 26; // `+1 TAG_B2_MERKLE_CALL(4*step, a0, E[
 pub const OP_CH_MRK_MERGE_SIB0: u8 = 27; // `b[0..7]` -> 2× `TAG_PACK_CALL(4, .., a0..+2)`, `a0'+=2`
 pub const OP_CH_MRK_MERGE_SIB1: u8 = 28; // `b[0..7]` -> 2× `TAG_PACK_CALL(4)` + `TAG_B2_CALL(NODE)` + `TAG_PACK_CALL(5)`, `E'=[1,a1,E[2],E[3],0]`
 pub const OP_CH_MRK_MARK_NODE: u8 = 29; // RMW `MEM[p0+a0]` (`[1,b1..b4] -> [0,b1..b4]`, `a0<4096`), `E'=[b1,b2,b3,b4,0]`
-pub const OP_CH_DAG_PUSH: u8 = 30; // `-b[0] TAG_EXT5_BUS(p0+j, E_cur)`
+pub const OP_CH_DAG_PUSH: u8 = 30; // `-p2 TAG_EXT5_BUS(p0+j, E_cur)` (p2 pinned in PhaseProgLut!)
 pub const OP_CH_DAG_POP: u8 = 31; // `+1 TAG_EXT5_BUS(p0+j, b[0..4])` -> `E' = b[0..4]`
 pub const OP_CH_E_ROTATE: u8 = 32; // `a0' = E[0]`, `E' = [E[1], E[2], E[3], E[4], a0]`
 pub const OP_CH_MOV_IDX: u8 = 33; // `idx' = a0`
@@ -111,7 +111,7 @@ pub const REG_J: u64 = 1;
 pub const REG_A0: u64 = 2;
 pub const REG_A1: u64 = 3;
 
-/// One declarative entry `(op, p0, p1, p2, nxt)` in virtual constant table `PhaseProgLut(512)`.
+/// One declarative entry `(op, p0, p1, p2, nxt)` in virtual constant table `PhaseProgLut(2048)`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhaseEntry {
     pub op: u8,
@@ -384,11 +384,17 @@ pub fn eval_whir_ver_air_constraints_gen<T: CoreExpr>(
 
     // 2. `Blake2b512Chip` `G`-call constraints (`s_G = 1`, identical to `§1` & `§7`).
     let c_in = &w_shift[8..16];
+    let s_g_prev = &w_shift[32..36];
+    let s_b_init_prev = &w_shift[36..40];
     let d1 = &w_cur[0][8..16];
     let c1 = &w_cur[1][0..8];
     let c2 = &w_cur[2][8..16];
     let d2 = &w_cur[3][8..16];
 
+    // P0-1: every `s_G` predecessor `(pa, pb, pc, pd)` MUST be `s_G` or `s_B_init`!
+    for r in 0..4usize {
+        push(s_g * (T::c_one() - s_g_prev[r] - s_b_init_prev[r]));
+    }
     let c_lo2 = (lo32_ext(c_in) + lo32_ext(d1) - lo32_ext(c1)) * inv_2_32;
     let c_hi2 = (hi32_ext(c_in) + hi32_ext(d1) + c_lo2 - hi32_ext(c1)) * inv_2_32;
     let c_lo4 = (lo32_ext(c1) + lo32_ext(d2) - lo32_ext(c2)) * inv_2_32;
@@ -410,6 +416,10 @@ pub fn eval_whir_ver_air_constraints_gen<T: CoreExpr>(
     let x4 = z_hi.get(2).copied().unwrap_or(T::c_zero());
     push(s_b_init * x4);
     push(s_b_fin * (T::c_one() - x4));
+    // P0-1: every `s_B_fin` predecessor `(pa, pb, pc, pd)` MUST be `s_G`!
+    for &sgp in s_g_prev {
+        push(s_b_fin * (T::c_one() - sgp));
+    }
     let f0 = w_cur[0][4];
     push(s_b_init * f0 * (f0 - T::c_one()));
     let eq_l = eq_lanes(z_hi);
@@ -1234,7 +1244,8 @@ pub fn eval_whir_ver_16_logup_leaves_gen<T: CoreExpr>(
     }
 
     // ------------------------------------------------------------------------
-    // E. `s_Lut`: `ByteXorLut` + `PhaseProgLut(512)` (leaf 12) + `ConstExt5` + `DomH0` + `Carry4`
+    // E. `s_Lut`: `ByteXorLut(2^16)` + `PhaseProgLut(2048)` (leaf 12) + `DomH0` (14) + `Carry4` (15)
+    //    (P0-2: dead `ConstExt5Lut(8)` removed from leaf 13!)
     // ------------------------------------------------------------------------
     if sel_lut.c_may_be_nonzero() {
         for (j, &mx) in w_cur[0].iter().enumerate().take(12) {
@@ -1253,13 +1264,7 @@ pub fn eval_whir_ver_16_logup_leaves_gen<T: CoreExpr>(
         {
             let (u, v, w) = xor_lut_triple(z_hi, 13);
             let dx = den_fp(TAG_XOR, &[u, v, w]);
-            let (reg_id, c0) = const_ext5_lut_tuple(z_hi);
-            let dc_lut = den_fp(
-                TAG_EXT5_BUS,
-                &[reg_id, c0, T::c_zero(), T::c_zero(), T::c_zero(), T::c_zero()],
-            );
-            let (n, d) = comb_pair(-w_cur[0][13], dx, -w_cur[1][10], dc_lut);
-            acc_leaf!(13, sel_lut, n, d);
+            acc_leaf!(13, sel_lut, -w_cur[0][13], dx);
         }
         {
             let (u, v, w) = xor_lut_triple(z_hi, 14);
@@ -1632,12 +1637,12 @@ pub fn eval_whir_ver_16_logup_leaves_gen<T: CoreExpr>(
         );
         acc_leaf!(13, sel_ch, ch_oh[9], d_sib_m);
 
-        // `j = 14`: `DAG_PUSH` (`-ch_oh[11] * ch_b[0]`, single leaf -> deg `2 + 2 = 4`, outer `5`!)
+        // `j = 14`: `DAG_PUSH` (`-ch_oh[11] * p2`, multiplicity pinned in `PhaseProgLut` -> deg `2 + 2 = 4`, outer `5`!)
         let d_dpush = den_fp(
             TAG_EXT5_BUS,
             &[p0 + j_reg, e_cur[0], e_cur[1], e_cur[2], e_cur[3], e_cur[4]],
         );
-        acc_leaf!(14, sel_ch, -ch_oh[11] * ch_b[0], d_dpush);
+        acc_leaf!(14, sel_ch, -ch_oh[11] * p2, d_dpush);
 
         // `j = 15`: `DAG_POP` (`+ch_oh[12]`) + `MARK_NODE` `s_hi < 16` (`+ch_oh[10] TAG_XOR(b6, 240, b6+240)`)!
         let d_dpop = den_fp(
@@ -2900,6 +2905,71 @@ where
         });
     }
 
+    // P0-2: normalize EVERY declared `DagNode::Input(in_r)` to have exact fanout `== 1` on `s_E`
+    // so `OP_CH_DAG_PUSH` pins multiplicity strictly to `PhaseProgLut.p2 = 1` (never unconstrained
+    // witness `ch_b[0]`, even inside loops over heterogeneous-fanout inputs like `FLAT120`!).
+    let mut all_input_regs: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+    for &nd in &nodes {
+        if let DagNode::Input(in_r) = nd {
+            assert!(
+                in_r < first_alloc_reg,
+                "DAG input reg {in_r} >= first_alloc_reg {first_alloc_reg}"
+            );
+            all_input_regs.insert(in_r);
+        }
+    }
+    let mut raw_in_uses: BTreeMap<u16, usize> = BTreeMap::new();
+    for &g in &gates {
+        if g.td == DAG_INV_SENTINEL as u16 {
+            if g.ta < first_alloc_reg {
+                *raw_in_uses.entry(g.ta).or_insert(0) += 1;
+            }
+        } else {
+            for r in [g.ta, g.tb, g.td] {
+                if r < first_alloc_reg {
+                    *raw_in_uses.entry(r).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let mut rewrite_in: BTreeMap<u16, u16> = BTreeMap::new();
+    let mut buf_gates: Vec<DagGate> = Vec::new();
+    for in_r in all_input_regs {
+        let cnt = raw_in_uses.get(&in_r).copied().unwrap_or(0);
+        if cnt != 1 {
+            let buf_reg = next_reg;
+            next_reg += 1;
+            buf_gates.push(DagGate {
+                ta: r_one,
+                tb: in_r,
+                td: r_zero,
+                to: buf_reg,
+            });
+            if cnt > 1 {
+                rewrite_in.insert(in_r, buf_reg);
+            }
+        }
+    }
+    if !rewrite_in.is_empty() {
+        for g in &mut gates {
+            if let Some(&br) = rewrite_in.get(&g.ta) {
+                g.ta = br;
+            }
+            if g.td != DAG_INV_SENTINEL as u16 {
+                if let Some(&br) = rewrite_in.get(&g.tb) {
+                    g.tb = br;
+                }
+                if let Some(&br) = rewrite_in.get(&g.td) {
+                    g.td = br;
+                }
+            }
+        }
+    }
+    if !buf_gates.is_empty() {
+        buf_gates.extend(gates);
+        gates = buf_gates;
+    }
+
     // Pad `gates` to an even count (and `s_E` FMA gates cleanly packed 3/row, invs 1/row)
     // using harmless unique dummy output regs `0 * 0 + 0 -> dummy`.
     let mut fma_count = gates.iter().filter(|g| g.td != DAG_INV_SENTINEL as u16).count();
@@ -3066,7 +3136,7 @@ pub struct WhirVerFsmTrace {
     pub wit_sibs_consumed: usize,
 }
 
-/// Ergonomic builder for `PhaseProgLut(512)` schedules with named labels.
+/// Ergonomic builder for `PhaseProgLut(2048)` schedules with named labels.
 #[derive(Default)]
 pub struct PhaseProgramBuilder {
     entries: Vec<PhaseEntry>,
@@ -3383,7 +3453,7 @@ impl FsmB2Host {
     }
 }
 
-/// Executes a `PhaseProgLut(512)` program + [`CompiledWhirVerDag`] over `(pub_io, wit_scalars, wit_sibs)`.
+/// Executes a `PhaseProgLut(2048)` program + [`CompiledWhirVerDag`] over `(pub_io, wit_scalars, wit_sibs)`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_whir_ver_fsm(
     table: &[PhaseEntry],
@@ -3897,8 +3967,13 @@ pub fn run_whir_ver_fsm(
             }
             OP_CH_DAG_PUSH => {
                 let reg_id = (entry.p0 + j).as_canonical_u64() as u16;
-                let mult = dag.input_fanouts.get(&reg_id).copied().unwrap_or(0);
-                ch_b[0] = Val::from_u64(mult);
+                let expected_mult = dag.input_fanouts.get(&reg_id).copied().unwrap_or(0);
+                let p2_mult = entry.p2.as_canonical_u64();
+                if p2_mult != expected_mult {
+                    return Err(format!(
+                        "DAG_PUSH reg {reg_id} multiplicity mismatch: p2={p2_mult}, dag_fanout={expected_mult}"
+                    ));
+                }
                 if dag_inputs.insert(reg_id, e_ext).is_some() {
                     return Err(format!("duplicate DAG_PUSH reg {reg_id}"));
                 }
@@ -4592,7 +4667,7 @@ pub fn compile_whir_ver_trace_to_air(
         }
     }
 
-    // 7. Write all macro-rows + `4,096` `s_Lut` rows (`PhaseProgLut(512)` in `row[1][11]`).
+    // 7. Write all macro-rows + `4,096` `s_Lut` rows (`PhaseProgLut(2048)` in `row[1][11]`).
     let m_hi = log_n - 2;
     let num_macro = 1usize << m_hi;
     let lut_start = num_macro - XOR_LUT_MACRO_ROWS;
@@ -4801,11 +4876,11 @@ mod tests {
                 core::array::from_fn(|b| core::array::from_fn(|c| DagSym::input((b * 20 + c) as u16)));
             let w_shift: [DagSym; AIR_SHIFT_EVALS] =
                 core::array::from_fn(|k| DagSym::input((80 + k) as u16));
-            let z_hi: Vec<DagSym> = (0..m_hi).map(|i| DagSym::input((112 + i) as u16)).collect();
-            let r_slot: [DagSym; 4] = core::array::from_fn(|i| DagSym::input((144 + i) as u16));
-            let zeta = DagSym::input(148);
-            let alpha_lu = DagSym::input(149);
-            let beta_bus = DagSym::input(150);
+            let z_hi: Vec<DagSym> = (0..m_hi).map(|i| DagSym::input((128 + i) as u16)).collect();
+            let r_slot: [DagSym; 4] = core::array::from_fn(|i| DagSym::input((160 + i) as u16));
+            let zeta = DagSym::input(164);
+            let alpha_lu = DagSym::input(165);
+            let beta_bus = DagSym::input(166);
             let air = eval_core_air_constraints_gen(&z_hi, &w_cur, &w_shift, zeta);
             let (ln, ld) =
                 eval_core_logup_leaves_folded_gen(&z_hi, &r_slot, &w_cur, &w_shift, alpha_lu, beta_bus);
@@ -4832,14 +4907,14 @@ mod tests {
             ins.insert((80 + k) as u16, v);
         }
         for (i, &v) in z_hi.iter().enumerate() {
-            ins.insert((112 + i) as u16, v);
+            ins.insert((128 + i) as u16, v);
         }
         for (i, &v) in r_slot.iter().enumerate() {
-            ins.insert((144 + i) as u16, v);
+            ins.insert((160 + i) as u16, v);
         }
-        ins.insert(148, zeta);
-        ins.insert(149, alpha_lu);
-        ins.insert(150, beta_bus);
+        ins.insert(164, zeta);
+        ins.insert(165, alpha_lu);
+        ins.insert(166, beta_bus);
 
         let (regs, _) = dag.eval_all(&ins).unwrap();
         let exp_air = eval_core_air_constraints(&z_hi, &w_cur, &w_shift, zeta);
@@ -4876,11 +4951,11 @@ mod tests {
                 core::array::from_fn(|b| core::array::from_fn(|c| DagSym::input((b * 20 + c) as u16)));
             let w_shift: [DagSym; AIR_SHIFT_EVALS] =
                 core::array::from_fn(|k| DagSym::input((80 + k) as u16));
-            let z_hi: Vec<DagSym> = (0..m_hi).map(|i| DagSym::input((112 + i) as u16)).collect();
-            let r_slot: [DagSym; 4] = core::array::from_fn(|i| DagSym::input((144 + i) as u16));
-            let zeta = DagSym::input(148);
-            let alpha_lu = DagSym::input(149);
-            let beta_bus = DagSym::input(150);
+            let z_hi: Vec<DagSym> = (0..m_hi).map(|i| DagSym::input((128 + i) as u16)).collect();
+            let r_slot: [DagSym; 4] = core::array::from_fn(|i| DagSym::input((160 + i) as u16));
+            let zeta = DagSym::input(164);
+            let alpha_lu = DagSym::input(165);
+            let beta_bus = DagSym::input(166);
             let air = eval_whir_ver_air_constraints_gen(&z_hi, &w_cur, &w_shift, zeta);
             let (ln, ld) = eval_whir_ver_logup_leaves_folded_gen(
                 &z_hi, &r_slot, &w_cur, &w_shift, alpha_lu, beta_bus, &big_table,
@@ -4899,32 +4974,32 @@ mod tests {
 
     /// End-to-end smoke test of `WhirVerAir` exercising `s_FsmMathA`, `s_FsmMathB`, `s_FsmMerkle`,
     /// `s_FsmCh`, `s_DagAuth`, `s_E` (FMA + Inv), `s_Mem`, `d_pack`, `d_chain`, `d_pub`, and
-    /// `PhaseProgLut(512)` through `verify_air_trace_locally` AND full seeded ZK WHIR roundtrip!
+    /// `PhaseProgLut(2048)` through `verify_air_trace_locally` AND full seeded ZK WHIR roundtrip!
     #[test]
     fn whir_ver_air_fsm_and_dag_local_and_zk_e2e() {
-        // Tiny DAG computing `out(2) = (in(0) * in(1) + 7)^{-1}`:
-        let dag = compile_whir_ver_dag(16, || {
-            let x = DagSym::input(0);
-            let y = DagSym::input(1);
+        // Tiny DAG computing `out(18) = (in(16) * in(17) + 7)^{-1}` (regs >= 16, P0-2):
+        let dag = compile_whir_ver_dag(32, || {
+            let x = DagSym::input(16);
+            let y = DagSym::input(17);
             let res = (x * y + DagSym::c_u64(7)).inv();
-            vec![(2, res)]
+            vec![(18, res)]
         });
 
         let mut pb = PhaseProgramBuilder::new();
         // 0: Read PUB_IO(0) into E, store to MEM[0] (`a0 = 0`)
         pb.emit(OP_CH_PUB_IO, 0, 0, 0);
         pb.emit(OP_M_STORE_E, 0, 0, 0);
-        // Push MEM[0] as DAG input 0 (`j = 0`):
-        pb.emit(OP_CH_DAG_PUSH, 0, 0, 0);
-        // Set `a0 = 1`, store E to MEM[1], push as DAG input 1 (`j = 1`):
+        // Push MEM[0] as DAG input 16 (`j = 0`, pinned `p2 = 1`):
+        pb.emit(OP_CH_DAG_PUSH, 16, 0, 1);
+        // Set `a0 = 1`, store E to MEM[1], push as DAG input 17 (`j = 1`, pinned `p2 = 1`):
         pb.set_a0(1);
         pb.emit(OP_CH_MOV_J, 0, 0, 0);
         pb.emit(OP_CH_PUB_IO, 0, 0, 0); // PUB_IO(1)
         pb.set_a0(0);
         pb.emit(OP_M_STORE_E, 1, 0, 0);
-        pb.emit(OP_CH_DAG_PUSH, 0, 0, 0); // reg 0 + j(=1) = reg 1
-        // Pop DAG output 2 (`p0 = 1, j = 1 -> reg 2`), multiply by `(x*y + 7)` via `M_HORNER`!
-        pb.emit(OP_CH_DAG_POP, 1, 0, 0);
+        pb.emit(OP_CH_DAG_PUSH, 16, 0, 1); // reg 16 + j(=1) = reg 17
+        // Pop DAG output 18 (`p0 = 17, j = 1 -> reg 18`), multiply by `(x*y + 7)` via `M_HORNER`!
+        pb.emit(OP_CH_DAG_POP, 17, 0, 0);
         pb.emit(OP_M_STORE_E, 2, 0, 0); // MEM[2] = (x*y + 7)^{-1}
         // Verify via `OP_MRK_INV`: `inv(MEM[2]) == x*y + 7`, check `OP_M_BR_EQ` + `OP_MRK_ASSERT_E0`!
         pb.emit(OP_MRK_INV, 2, 0, 0); // E = x*y + 7

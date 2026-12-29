@@ -18,7 +18,7 @@
 //!     all statement digests (`innerVk`, `claim`, `hop3Vk`) are consumed ONLY by `s_CpuIo(READ_PUB_IO)`;
 //!     every non-ROM `d_chain`, `d_merkle`, and `d_pack` row MUST consume `-1` of its RPC call tag!
 //! - **Virtual Constant Tables (`s_Lut`, ZERO preprocessed trees):**
-//!   - Algebraic `ByteXorLut(2^16)`, `Carry4Lut(81)`, `DomH0Lut(32)`, `ConstExt5Lut(8)`.
+//!   - Algebraic `ByteXorLut(2^16)`, `Carry4Lut(81)`, `DomH0Lut(32)`.
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 
@@ -31,7 +31,7 @@ pub const AIR_NUM_COLS: usize = 20;
 /// Bank count (`(b_0, b_1) ∈ {0..3}`), `4` base rows per macro-row.
 pub const AIR_BANKS: usize = 4;
 /// Shifted predecessor evaluations (`a_in[0..8], c_in[0..8], b_in[0..8], d_in[0..8]`).
-pub const AIR_SHIFT_EVALS: usize = 32;
+pub const AIR_SHIFT_EVALS: usize = 40;
 /// Rational LogUp leaves per macro-row (`L_gkr = m + 2`).
 pub const LOGUP_LEAVES_PER_MACRO: usize = 16;
 /// Macro-rows reserved for algebraic `ByteXorLut(2^16)` (`65,536 / 16`).
@@ -221,7 +221,8 @@ pub trait AirSpec: Sync {
 
     /// Evaluates the combined algebraic AIR constraint residual at macro-row point `z_hi`
     /// (`len = m - 2`), banked witness evaluations `w_cur[0..4][0..20]`, and shifted
-    /// predecessor evaluations `w_shift[0..32]` (`a_in[0..8], c_in[0..8], b_in[0..8], d_in[0..8]`).
+    /// predecessor evaluations `w_shift[0..40]` (`a_in[0..8], c_in[0..8], b_in[0..8], d_in[0..8],`
+    /// `s_g_prev[0..4], s_b_init_prev[0..4]`).
     fn eval_air_constraints(
         &self,
         z_hi: &[Ext5],
@@ -543,38 +544,6 @@ pub(crate) fn dom_h0_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> [T; 5] {
     out
 }
 
-/// Evaluates multilinear `ConstExt5Lut(8)` tuple `(reg_id, c0)` from `z_hi[0..3]`.
-pub(crate) fn const_ext5_lut_tuple<T: CoreExpr>(z_hi: &[T]) -> (T, T) {
-    let mut eq3 = [T::c_one(); 8];
-    for bit in 0..3usize {
-        let r = z_hi.get(bit).copied().unwrap_or(T::c_zero());
-        let omr = T::c_one() - r;
-        let stride = 1usize << bit;
-        for i in (0..stride).rev() {
-            let v = eq3[i];
-            eq3[i + stride] = v * r;
-            eq3[i] = v * omr;
-        }
-    }
-    let vals = [
-        T::c_zero(),
-        T::c_one(),
-        T::c_u64(2),
-        T::c_u64(3),
-        -T::c_one(),
-        T::c_zero(),
-        T::c_zero(),
-        T::c_zero(),
-    ];
-    let mut reg = T::c_zero();
-    let mut c0 = T::c_zero();
-    for d in 0..8usize {
-        reg += eq3[d] * T::c_u64(d as u64);
-        c0 += eq3[d] * vals[d];
-    }
-    (reg, c0)
-}
-
 #[inline]
 pub(crate) fn comb_pair<T: CoreExpr>(n0: T, d0: T, n1: T, d1: T) -> (T, T) {
     (n0 * d1 + n1 * d0, d0 * d1)
@@ -620,17 +589,17 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
         zp *= zeta;
     };
 
-    // 1. Global top-level selectors in `W[3][16..19] = (s_G, s_B_init, s_E, s_B_fin)` (deg <= 2).
+    // 1. Global top-level selectors in `W[3][16..19] = (s_G, s_B_init, 0 [reserved], s_B_fin)` (deg <= 2).
+    //    Dead/unauthenticated `s_E` (`W[3][18]`) is removed from `CoreChipAir` v2 and pinned to `0` (P2-1).
     let s_g = w_cur[3][16];
     let s_b_init = w_cur[3][17];
-    let s_e = w_cur[3][18];
     let s_b_fin = w_cur[3][19];
-    let s_top = s_g + s_b_init + s_e + s_b_fin;
+    let s_top = s_g + s_b_init + s_b_fin;
     let s_t = T::c_one() - s_top;
 
     push(s_g * (s_g - T::c_one()));
     push(s_b_init * (s_b_init - T::c_one()));
-    push(s_e * (s_e - T::c_one()));
+    push(w_cur[3][18]);
     push(s_b_fin * (s_b_fin - T::c_one()));
     push(s_top * (s_top - T::c_one()));
 
@@ -668,11 +637,17 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
 
     // 2. `Blake2b512Chip` `G`-call constraints (`s_G = 1`, all deg <= 3!).
     let c_in = &w_shift[8..16];
+    let s_g_prev = &w_shift[32..36];
+    let s_b_init_prev = &w_shift[36..40];
     let d1 = &w_cur[0][8..16];
     let c1 = &w_cur[1][0..8];
     let c2 = &w_cur[2][8..16];
     let d2 = &w_cur[3][8..16];
 
+    // P0-1: every `s_G` predecessor `(pa, pb, pc, pd)` MUST be `s_G` or `s_B_init`!
+    for r in 0..4usize {
+        push(s_g * (T::c_one() - s_g_prev[r] - s_b_init_prev[r]));
+    }
     let c_lo2 = (lo32_ext(c_in) + lo32_ext(d1) - lo32_ext(c1)) * inv_2_32;
     let c_hi2 = (hi32_ext(c_in) + hi32_ext(d1) + c_lo2 - hi32_ext(c1)) * inv_2_32;
     let c_lo4 = (lo32_ext(c1) + lo32_ext(d2) - lo32_ext(c2)) * inv_2_32;
@@ -694,6 +669,10 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
     let x4 = z_hi.get(2).copied().unwrap_or(T::c_zero());
     push(s_b_init * x4);
     push(s_b_fin * (T::c_one() - x4));
+    // P0-1: every `s_B_fin` predecessor `(pa, pb, pc, pd)` MUST be `s_G`!
+    for &sgp in s_g_prev {
+        push(s_b_fin * (T::c_one() - sgp));
+    }
     let f0 = w_cur[0][4];
     push(s_b_init * f0 * (f0 - T::c_one()));
     let eq_l = eq_lanes(z_hi);
@@ -715,21 +694,7 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
         push(s_b_init * eq_l[3] * (d2j - exp6));
     }
 
-    // 4. `Ext5ArithChip` (`s_E = 1`, isolated on `TAG_EXT5_BUS`, deg <= 3).
-    for bank in w_cur.iter().take(3) {
-        let res = ext5_fma_coords(&bank[0..5], &bank[5..10], &bank[10..15]);
-        for r in 0..5usize {
-            push(s_e * (bank[15 + r] - res[r]));
-        }
-    }
-    let chain_mode = w_cur[3][15];
-    push(s_e * chain_mode * (chain_mode - T::c_one()));
-    for r in 0..5usize {
-        push(s_e * chain_mode * (w_cur[1][r] - w_cur[0][15 + r]));
-        push(s_e * chain_mode * (w_cur[2][r] - w_cur[1][15 + r]));
-    }
-
-    // 5. `s_Lut` `Carry4Lut` Boolean bits (`sel_lut = s_T * (1 - sub_sum)`, deg 4 -> outer 5).
+    // 4. `s_Lut` `Carry4Lut` Boolean bits (`sel_lut = s_T * (1 - sub_sum)`, deg 4 -> outer 5).
     let sel_lut = s_t * (T::c_one() - sub_sum);
     for &bk in w_cur[1].iter().take(8) {
         push(sel_lut * bk * (bk - T::c_one()));
@@ -1139,9 +1104,8 @@ pub fn eval_core_16_logup_leaves_gen<T: CoreExpr>(
 ) -> ([T; LOGUP_LEAVES_PER_MACRO], [T; LOGUP_LEAVES_PER_MACRO]) {
     let s_g = w_cur[3][16];
     let s_b_init = w_cur[3][17];
-    let s_e = w_cur[3][18];
     let s_b_fin = w_cur[3][19];
-    let s_t = T::c_one() - s_g - s_b_init - s_e - s_b_fin;
+    let s_t = T::c_one() - s_g - s_b_init - s_b_fin;
 
     let s_cpu_alu = w_cur[3][3];
     let s_cpu_me = w_cur[3][4];
@@ -1329,51 +1293,13 @@ pub fn eval_core_16_logup_leaves_gen<T: CoreExpr>(
     }
 
     // ------------------------------------------------------------------------
-    // D. `s_E = 1` (isolated on `TAG_EXT5_BUS`)
-    // ------------------------------------------------------------------------
-    if s_e.c_may_be_nonzero() {
-        let chain_mode = w_cur[3][15];
-        for k in 0..3usize {
-            let out_mult = w_cur[3][k];
-            let tag_a = w_cur[3][3 + k];
-            let tag_b = w_cur[3][6 + k];
-            let tag_d = w_cur[3][9 + k];
-            let tag_o = w_cur[3][12 + k];
-            let a = &w_cur[k][0..5];
-            let b = &w_cur[k][5..10];
-            let d = &w_cur[k][10..15];
-            let o = &w_cur[k][15..20];
-            let da = den_fp(TAG_EXT5_BUS, &[tag_a, a[0], a[1], a[2], a[3], a[4]]);
-            let db = den_fp(TAG_EXT5_BUS, &[tag_b, b[0], b[1], b[2], b[3], b[4]]);
-            let dd = den_fp(TAG_EXT5_BUS, &[tag_d, d[0], d[1], d[2], d[3], d[4]]);
-            let do_ = den_fp(TAG_EXT5_BUS, &[tag_o, o[0], o[1], o[2], o[3], o[4]]);
-            let mult_a = if k == 0 { T::c_one() } else { T::c_one() - chain_mode };
-            let (n_ab, d_ab) = comb_pair(mult_a, da, T::c_one(), db);
-            let (n_do, d_do) = comb_pair(T::c_one(), dd, -out_mult, do_);
-            acc_leaf(2 * k, s_e, n_ab, d_ab);
-            acc_leaf(2 * k + 1, s_e, n_do, d_do);
-        }
-        for slot in 6..16usize {
-            acc_leaf(slot, s_e, T::c_zero(), T::c_one());
-        }
-    }
-
-    // ------------------------------------------------------------------------
-    // E. `s_Lut` (`ByteXorLut(2^16)` + `ConstExt5Lut(8)` + `DomH0Lut(32)` + `Carry4Lut(81)`)
+    // E. `s_Lut` (`ByteXorLut(2^16)` + `DomH0Lut(32)` + `Carry4Lut(81)`; dead `s_E` & `ConstExt5Lut` removed!)
     // ------------------------------------------------------------------------
     if sel_lut.c_may_be_nonzero() {
-        for (j, &mx) in w_cur[0].iter().enumerate().take(13) {
+        for (j, &mx) in w_cur[0].iter().enumerate().take(14) {
             let (u, v, w) = xor_lut_triple(z_hi, j);
             let d = den_fp(TAG_XOR, &[u, v, w]);
             acc_leaf(j, sel_lut, -mx, d);
-        }
-        {
-            let (u, v, w) = xor_lut_triple(z_hi, 13);
-            let dx = den_fp(TAG_XOR, &[u, v, w]);
-            let (reg_id, c0) = const_ext5_lut_tuple(z_hi);
-            let dc_lut = den_fp(TAG_EXT5_BUS, &[reg_id, c0, T::c_zero(), T::c_zero(), T::c_zero(), T::c_zero()]);
-            let (n, d) = comb_pair(-w_cur[0][13], dx, -w_cur[1][10], dc_lut);
-            acc_leaf(13, sel_lut, n, d);
         }
         {
             let (u, v, w) = xor_lut_triple(z_hi, 14);
@@ -2147,6 +2073,13 @@ pub fn load_macro_row_and_shift(
             w_shift[8 + j] = cols[8 + j][rc];
             w_shift[16 + j] = cols[j][rb];
             w_shift[24 + j] = cols[8 + j][rd];
+        }
+        // P0-1: shifted predecessor selectors `s_G` (col 16, bank 3) & `s_B_init` (col 17, bank 3).
+        let preds = [pa, pb, pc, pd];
+        for (r, &pr) in preds.iter().enumerate() {
+            let row3 = (pr << 2) + 3;
+            w_shift[32 + r] = cols[16][row3];
+            w_shift[36 + r] = cols[17][row3];
         }
     }
     (w_cur, w_shift)

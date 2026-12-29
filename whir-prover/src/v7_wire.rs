@@ -1195,10 +1195,17 @@ pub fn trace_v7_pruned_mmcs(
     opened_rows: &[Vec<Vec<Val>>],
     sibling_hashes: &[Digest64],
 ) -> Result<V7PrunedMmcsTrace, WireError> {
-    if dims.is_empty() || opened_rows.len() != indices.len() {
+    if dims.is_empty() || indices.is_empty() || opened_rows.len() != indices.len() {
         return Err(WireError::MerkleMismatch);
     }
     let top = dims.iter().map(|&(_, lh)| lh).max().unwrap_or(0);
+    if top >= usize::BITS as usize {
+        return Err(WireError::MerkleMismatch);
+    }
+    let max_idx = 1usize << top;
+    if indices.iter().any(|&idx| idx >= max_idx) {
+        return Err(WireError::MerkleMismatch);
+    }
     for rows in opened_rows {
         if rows.len() != dims.len() {
             return Err(WireError::MerkleMismatch);
@@ -1312,7 +1319,11 @@ pub fn trace_v7_pruned_mmcs(
         frontier = next_frontier;
     }
 
-    if sib_pos != sibling_hashes.len() || frontier.len() != 1 || &frontier[0].2 != root {
+    if sib_pos != sibling_hashes.len()
+        || frontier.len() != 1
+        || frontier[0].0 != 0
+        || &frontier[0].2 != root
+    {
         return Err(WireError::MerkleMismatch);
     }
 
@@ -1507,6 +1518,48 @@ pub fn verify_v7_batch_ref(
             || proof.intermediate_accumulators.len() != act.len()
         {
             return Err(err());
+        }
+        // P1-4: validate exact opened-matrix row counts, widths, and `log_degrees` bounds fail-closed!
+        let max_ld = sys.max_log_degree();
+        for (pos, &ci) in act.iter().enumerate() {
+            let circ = &sys.circuits[ci];
+            let ld = proof.log_degrees[pos] as usize;
+            if ld == 0 || ld > max_ld {
+                return Err(WireError::InvalidEnvelope("invalid shard circuit log_degree"));
+            }
+            let s1 = &proof.stage1_opened[pos];
+            if s1.len() != 2 || s1.iter().any(|r| r.len() != circ.main_width) {
+                return Err(WireError::InvalidEnvelope("stage1_opened shape mismatch"));
+            }
+            let s2 = &proof.stage2_opened[pos];
+            if s2.len() != 2 || s2.iter().any(|r| r.len() != circ.stage2_width()) {
+                return Err(WireError::InvalidEnvelope("stage2_opened shape mismatch"));
+            }
+            let q = &proof.quotient_opened[pos];
+            if q.len() != 1 || q[0].len() != circ.quotient_degree() * 5 {
+                return Err(WireError::InvalidEnvelope("quotient_opened shape mismatch"));
+            }
+        }
+        let expected_prep_slots = if sys.preprocessed_commit.is_some() {
+            sys.preprocessed_indices.iter().flatten().count()
+        } else {
+            0
+        };
+        if proof.preprocessed_opened.len() != expected_prep_slots {
+            return Err(WireError::InvalidEnvelope("preprocessed_opened count mismatch"));
+        }
+        if sys.preprocessed_commit.is_some() {
+            for (ci, circ) in sys.circuits.iter().enumerate() {
+                if let Some(slot) = sys.preprocessed_indices[ci] {
+                    let expected_rows = if act.contains(&ci) { 2 } else { 1 };
+                    let pr = &proof.preprocessed_opened[slot];
+                    if pr.len() != expected_rows
+                        || pr.iter().any(|r| r.len() != circ.preprocessed_width)
+                    {
+                        return Err(WireError::InvalidEnvelope("preprocessed_opened shape mismatch"));
+                    }
+                }
+            }
         }
         let mut shard_acc = Ext5::ZERO;
         for cl in &header.claims {
@@ -1721,7 +1774,10 @@ pub fn verify_v7_batch_ref(
                 let a = arities[r];
                 let arity = 1usize << a;
                 let step_op = &fp.commit_phase_openings[r];
-                if step_op.log_arity as usize != a || step_op.sibling_values[t].len() != arity - 1 {
+                if step_op.log_arity as usize != a
+                    || step_op.sibling_values.len() != sys.params.num_queries
+                    || step_op.sibling_values[t].len() != arity - 1
+                {
                     return Err(err());
                 }
                 let group_idx = idx >> (cum[r] + a);

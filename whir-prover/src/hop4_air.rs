@@ -286,28 +286,39 @@ fn build_macro_tables_ext5(
                 .collect()
         })
         .collect();
-    // `cur_shift` (`32` vectors of length `num_macro`).
+    // `cur_shift` (`40` vectors of length `num_macro`: 32 byte-state + 8 P0-1 selector shifts).
     let cur_shift: Vec<Vec<Ext5>> = (0..AIR_SHIFT_EVALS)
         .into_par_iter()
         .map(|idx| {
             let mut v = vec![Ext5::ZERO; num_macro];
-            let group = idx / 8;
-            let j = idx % 8;
-            let col = if group == 0 || group == 2 {
-                &cols[j]
-            } else {
-                &cols[8 + j]
-            };
-            let bank = if group < 2 { 2usize } else { 3usize };
-            for (g, dst) in v.iter_mut().enumerate().take(num_macro).skip(4) {
-                let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
-                let pred = match group {
-                    0 => pa,
-                    1 => pc,
-                    2 => pb,
-                    _ => pd,
+            if idx < 32 {
+                let group = idx / 8;
+                let j = idx % 8;
+                let col = if group == 0 || group == 2 {
+                    &cols[j]
+                } else {
+                    &cols[8 + j]
                 };
-                *dst = ext5_from_base(col[(pred << 2) + bank]);
+                let bank = if group < 2 { 2usize } else { 3usize };
+                for (g, dst) in v.iter_mut().enumerate().take(num_macro).skip(4) {
+                    let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+                    let pred = match group {
+                        0 => pa,
+                        1 => pc,
+                        2 => pb,
+                        _ => pd,
+                    };
+                    *dst = ext5_from_base(col[(pred << 2) + bank]);
+                }
+            } else {
+                let sel_col = 16 + (idx - 32) / 4; // 16 = s_G, 17 = s_B_init (bank 3)
+                let r = (idx - 32) % 4;
+                let col = &cols[sel_col];
+                for (g, dst) in v.iter_mut().enumerate().take(num_macro).skip(4) {
+                    let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+                    let pred = [pa, pb, pc, pd][r];
+                    *dst = ext5_from_base(col[(pred << 2) + 3]);
+                }
             }
             v
         })
@@ -408,11 +419,11 @@ fn eval_banked_air_round<A: AirSpec>(
     }
 }
 
-/// Evaluates one degree-2 round polynomial for the 3-group shift-batching inner product
+/// Evaluates one degree-2 round polynomial for the 4-group shift-batching inner product
 /// `Σ_G Σ_x w_G(x) * f_G(x)` at `t = 0, 1, 2`.
 fn shift_batch_deg2_coeffs(
-    f_groups: &[Vec<Ext5>; 3],
-    w_groups: &[Vec<Ext5>; 3],
+    f_groups: &[Vec<Ext5>; 4],
+    w_groups: &[Vec<Ext5>; 4],
     claim: Ext5,
 ) -> [Ext5; 3] {
     let pairs = f_groups[0].len() / 2;
@@ -420,7 +431,7 @@ fn shift_batch_deg2_coeffs(
         let mut q0 = Ext5::ZERO;
         let mut q1 = Ext5::ZERO;
         let mut q2 = Ext5::ZERO;
-        for g in 0..3usize {
+        for g in 0..4usize {
             let f0 = f_groups[g][2 * p];
             let f1 = f_groups[g][2 * p + 1];
             let w0 = w_groups[g][2 * p];
@@ -811,6 +822,18 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
             cur_c + mu_a * w_shift_final[c] + mu_b * w_shift_final[16 + c]
         } else if c < 16 {
             cur_c + mu_c * w_shift_final[c] + mu_d * w_shift_final[16 + c]
+        } else if c == 16 {
+            cur_c
+                + mu_a * w_shift_final[32]
+                + mu_b * w_shift_final[33]
+                + mu_c * w_shift_final[34]
+                + mu_d * w_shift_final[35]
+        } else if c == 17 {
+            cur_c
+                + mu_a * w_shift_final[36]
+                + mu_b * w_shift_final[37]
+                + mu_c * w_shift_final[38]
+                + mu_d * w_shift_final[39]
         } else {
             cur_c
         };
@@ -818,7 +841,7 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
     }
 
     let n = 1usize << params.log_n;
-    let mut f_groups: [Vec<Ext5>; 3] = [
+    let mut f_groups: [Vec<Ext5>; 4] = [
         (0..n)
             .into_par_iter()
             .map(|i| {
@@ -843,7 +866,17 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
             .into_par_iter()
             .map(|i| {
                 let mut a = Ext5::ZERO;
-                for c in 16..20usize {
+                for c in 16..18usize {
+                    a += gamma_pows[c] * ext5_from_base(cols[c][i]);
+                }
+                a
+            })
+            .collect(),
+        (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let mut a = Ext5::ZERO;
+                for c in 18..20usize {
                     a += gamma_pows[c] * ext5_from_base(cols[c][i]);
                 }
                 a
@@ -858,7 +891,7 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
         let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim_sh, &mut writer, &mut ch);
         claim_sh = next_claim;
         z_whir.push(alpha);
-        for g in 0..3usize {
+        for g in 0..4usize {
             f_groups[g] = fold_lsb_once(&f_groups[g], alpha);
             w_groups[g] = fold_lsb_once(&w_groups[g], alpha);
         }
@@ -974,6 +1007,18 @@ pub fn parse_air_transparent_section<A: AirSpec>(
             cur_c + mu_a * w_shift[c] + mu_b * w_shift[16 + c]
         } else if c < 16 {
             cur_c + mu_c * w_shift[c] + mu_d * w_shift[16 + c]
+        } else if c == 16 {
+            cur_c
+                + mu_a * w_shift[32]
+                + mu_b * w_shift[33]
+                + mu_c * w_shift[34]
+                + mu_d * w_shift[35]
+        } else if c == 17 {
+            cur_c
+                + mu_a * w_shift[36]
+                + mu_b * w_shift[37]
+                + mu_c * w_shift[38]
+                + mu_d * w_shift[39]
         } else {
             cur_c
         };
@@ -993,7 +1038,7 @@ pub fn parse_air_transparent_section<A: AirSpec>(
     let mut targets = [Ext5::ZERO; AIR_NUM_COLS];
     targets.copy_from_slice(&tgt_vec);
 
-    let [w_a, w_b, w_c] =
+    let [w_a, w_b, w_s, w_c] =
         eval_shift_batch_weights(&z_whir, z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
     let sum_a: Ext5 = (0..8)
         .map(|c| gamma_pows[c] * targets[c])
@@ -1001,10 +1046,13 @@ pub fn parse_air_transparent_section<A: AirSpec>(
     let sum_b: Ext5 = (8..16)
         .map(|c| gamma_pows[c] * targets[c])
         .fold(Ext5::ZERO, |a, b| a + b);
-    let sum_c: Ext5 = (16..20)
+    let sum_s: Ext5 = (16..18)
         .map(|c| gamma_pows[c] * targets[c])
         .fold(Ext5::ZERO, |a, b| a + b);
-    if w_a * sum_a + w_b * sum_b + w_c * sum_c != claim_sh {
+    let sum_c: Ext5 = (18..20)
+        .map(|c| gamma_pows[c] * targets[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    if w_a * sum_a + w_b * sum_b + w_s * sum_s + w_c * sum_c != claim_sh {
         return Err(WireError::Hop4ConstraintMismatch);
     }
 
@@ -1830,27 +1878,41 @@ fn run_air_outer_prove_zk<A: AirSpec>(
         })
     });
     let r_w_shift: [Ext5; AIR_SHIFT_EVALS] = core::array::from_fn(|idx| {
-        let group = idx / 8;
-        let j = idx % 8;
-        let r_slice = if group == 0 || group == 2 {
-            &ext_cols[j][n..2 * n]
+        if idx < 32 {
+            let group = idx / 8;
+            let j = idx % 8;
+            let r_slice = if group == 0 || group == 2 {
+                &ext_cols[j][n..2 * n]
+            } else {
+                &ext_cols[8 + j][n..2 * n]
+            };
+            let bank = if group < 2 { 2usize } else { 3usize };
+            (4..num_macro)
+                .into_par_iter()
+                .map(|g| {
+                    let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+                    let pred = match group {
+                        0 => pa,
+                        1 => pc,
+                        2 => pb,
+                        _ => pd,
+                    };
+                    ext5_from_base(r_slice[(pred << 2) + bank]) * eq_zhi[g]
+                })
+                .reduce(|| Ext5::ZERO, |a, b| a + b)
         } else {
-            &ext_cols[8 + j][n..2 * n]
-        };
-        let bank = if group < 2 { 2usize } else { 3usize };
-        (4..num_macro)
-            .into_par_iter()
-            .map(|g| {
-                let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
-                let pred = match group {
-                    0 => pa,
-                    1 => pc,
-                    2 => pb,
-                    _ => pd,
-                };
-                ext5_from_base(r_slice[(pred << 2) + bank]) * eq_zhi[g]
-            })
-            .reduce(|| Ext5::ZERO, |a, b| a + b)
+            let sel_col = 16 + (idx - 32) / 4;
+            let r = (idx - 32) % 4;
+            let r_slice = &ext_cols[sel_col][n..2 * n];
+            (4..num_macro)
+                .into_par_iter()
+                .map(|g| {
+                    let (pa, pb, pc, pd) = blake2b_pred_macro_rows(g).unwrap();
+                    let pred = [pa, pb, pc, pd][r];
+                    ext5_from_base(r_slice[(pred << 2) + 3]) * eq_zhi[g]
+                })
+                .reduce(|| Ext5::ZERO, |a, b| a + b)
+        }
     });
 
     // Extra MSB blinding round `j = m_hi` (`x_m` variable, degree 5!):
@@ -1946,6 +2008,18 @@ fn run_air_outer_prove_zk<A: AirSpec>(
             cur_c + mu_a * w_shift_ext[c] + mu_b * w_shift_ext[16 + c]
         } else if c < 16 {
             cur_c + mu_c * w_shift_ext[c] + mu_d * w_shift_ext[16 + c]
+        } else if c == 16 {
+            cur_c
+                + mu_a * w_shift_ext[32]
+                + mu_b * w_shift_ext[33]
+                + mu_c * w_shift_ext[34]
+                + mu_d * w_shift_ext[35]
+        } else if c == 17 {
+            cur_c
+                + mu_a * w_shift_ext[36]
+                + mu_b * w_shift_ext[37]
+                + mu_c * w_shift_ext[38]
+                + mu_d * w_shift_ext[39]
         } else {
             cur_c
         };
@@ -1971,7 +2045,8 @@ fn run_air_outer_prove_zk<A: AirSpec>(
     let mut f_groups = [
         build_comb_group(0..8),
         build_comb_group(8..16),
-        build_comb_group(16..20),
+        build_comb_group(16..18),
+        build_comb_group(18..20),
     ];
     let mut w_groups = build_shift_batch_weight_tables(z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
 
@@ -1987,7 +2062,7 @@ fn run_air_outer_prove_zk<A: AirSpec>(
         let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim_sh, &mut writer, &mut ch);
         claim_sh = next_claim;
         z_whir.push(alpha);
-        for g in 0..3usize {
+        for g in 0..4usize {
             f_groups[g] = fold_lsb_once(&f_groups[g], alpha);
             w_groups[g] = fold_lsb_once(&w_groups[g], alpha);
         }
@@ -2009,13 +2084,14 @@ fn run_air_outer_prove_zk<A: AirSpec>(
             .map(|(&v, &e)| ext5_from_base(v) * e)
             .reduce(|| Ext5::ZERO, |a, b| a + b)
     });
-    let [w_a, w_b, w_c] =
+    let [w_a, w_b, w_s, w_c] =
         eval_shift_batch_weights(&z_whir, z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
     let combine_t = |arr: &[Ext5; AIR_NUM_COLS]| -> Ext5 {
         let sa: Ext5 = (0..8).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
         let sb: Ext5 = (8..16).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
-        let sc: Ext5 = (16..20).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
-        w_a * sa + w_b * sb + w_c * sc
+        let ss: Ext5 = (16..18).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
+        let sc: Ext5 = (18..20).map(|c| gamma_pows[c] * arr[c]).fold(Ext5::ZERO, |a, b| a + b);
+        w_a * sa + w_b * sb + w_s * ss + w_c * sc
     };
     let val_p = combine_t(&p_tgts);
     let val_r = combine_t(&r_tgts);
@@ -2198,6 +2274,18 @@ fn run_air_outer_verify_zk<A: AirSpec>(
             cur_c + mu_a * w_shift_ext[c] + mu_b * w_shift_ext[16 + c]
         } else if c < 16 {
             cur_c + mu_c * w_shift_ext[c] + mu_d * w_shift_ext[16 + c]
+        } else if c == 16 {
+            cur_c
+                + mu_a * w_shift_ext[32]
+                + mu_b * w_shift_ext[33]
+                + mu_c * w_shift_ext[34]
+                + mu_d * w_shift_ext[35]
+        } else if c == 17 {
+            cur_c
+                + mu_a * w_shift_ext[36]
+                + mu_b * w_shift_ext[37]
+                + mu_c * w_shift_ext[38]
+                + mu_d * w_shift_ext[39]
         } else {
             cur_c
         };
@@ -2220,7 +2308,7 @@ fn run_air_outer_verify_zk<A: AirSpec>(
     let mut targets_ext = [Ext5::ZERO; AIR_NUM_COLS];
     targets_ext.copy_from_slice(&tgt_vec);
 
-    let [w_a, w_b, w_c] =
+    let [w_a, w_b, w_s, w_c] =
         eval_shift_batch_weights(&z_whir, z_0, z_1, &z_hi, mu_a, mu_b, mu_c, mu_d);
     let sum_a: Ext5 = (0..8)
         .map(|c| gamma_pows[c] * targets_ext[c])
@@ -2228,11 +2316,15 @@ fn run_air_outer_verify_zk<A: AirSpec>(
     let sum_b: Ext5 = (8..16)
         .map(|c| gamma_pows[c] * targets_ext[c])
         .fold(Ext5::ZERO, |a, b| a + b);
-    let sum_c: Ext5 = (16..20)
+    let sum_s: Ext5 = (16..18)
+        .map(|c| gamma_pows[c] * targets_ext[c])
+        .fold(Ext5::ZERO, |a, b| a + b);
+    let sum_c: Ext5 = (18..20)
         .map(|c| gamma_pows[c] * targets_ext[c])
         .fold(Ext5::ZERO, |a, b| a + b);
     let eq_zm_sh = (Ext5::ONE - z_m) * (Ext5::ONE - z_m_sh) + z_m * z_m_sh;
-    let mask_eval_sh = claim_sh_end - eq_zm_sh * (w_a * sum_a + w_b * sum_b + w_c * sum_c);
+    let mask_eval_sh =
+        claim_sh_end - eq_zm_sh * (w_a * sum_a + w_b * sum_b + w_s * sum_s + w_c * sum_c);
 
     let mut z_air_ext = Vec::with_capacity(m_hi + 1);
     z_air_ext.extend_from_slice(&z_hi);

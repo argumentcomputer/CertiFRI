@@ -139,39 +139,40 @@ impl CompiledHop4WhirVer {
  * ============================================================================ */
 
 mod dag_reg {
-    pub(super) const PUB_INNER_VK: u16 = 0; // 16 scalar u32 limbs
-    pub(super) const PUB_CLAIM_DIG: u16 = 16; // 16 scalar u32 limbs
-    pub(super) const PUB_HOP3_VK: u16 = 32; // 16 scalar u32 limbs (bridged only)
-    pub(super) const ALPHA_LU: u16 = 48;
-    pub(super) const BETA_BUS: u16 = 49;
-    pub(super) const FLAT112: u16 = 50; // 80 w_cur + 32 w_shift
-    pub(super) const Z_HI: u16 = 162; // m_hi <= 30
-    pub(super) const R_SLOT: u16 = 194; // 4
-    pub(super) const TAU_HI: u16 = 198; // m_hi <= 30
-    pub(super) const R_HI_LU: u16 = 230; // m_hi <= 30
-    pub(super) const ZETA: u16 = 262;
-    pub(super) const LAM_NUM: u16 = 263;
-    pub(super) const LAM_DEN: u16 = 264;
-    pub(super) const Z_0: u16 = 265;
-    pub(super) const Z_1: u16 = 266;
-    pub(super) const MU_A: u16 = 267;
-    pub(super) const MU_B: u16 = 268;
-    pub(super) const MU_C: u16 = 269;
-    pub(super) const MU_D: u16 = 270;
-    pub(super) const GAMMA_SH: u16 = 271;
-    pub(super) const Z_WHIR: u16 = 272; // m_inner <= 30
-    pub(super) const TARGETS: u16 = 304; // 20
-    pub(super) const BATCH_GAMMA: u16 = 324;
+    // P0-2: shifted `>= 8` (starting at `16`) as defense-in-depth; `FLAT120` = `80 + 40` (P0-1).
+    pub(super) const PUB_INNER_VK: u16 = 16; // 16 scalar u32 limbs
+    pub(super) const PUB_CLAIM_DIG: u16 = 32; // 16 scalar u32 limbs
+    pub(super) const PUB_HOP3_VK: u16 = 48; // 16 scalar u32 limbs (bridged only)
+    pub(super) const ALPHA_LU: u16 = 64;
+    pub(super) const BETA_BUS: u16 = 65;
+    pub(super) const FLAT120: u16 = 66; // 80 w_cur + 40 w_shift
+    pub(super) const Z_HI: u16 = 186; // m_hi <= 30
+    pub(super) const R_SLOT: u16 = 218; // 4
+    pub(super) const TAU_HI: u16 = 222; // m_hi <= 30
+    pub(super) const R_HI_LU: u16 = 254; // m_hi <= 30
+    pub(super) const ZETA: u16 = 286;
+    pub(super) const LAM_NUM: u16 = 287;
+    pub(super) const LAM_DEN: u16 = 288;
+    pub(super) const Z_0: u16 = 289;
+    pub(super) const Z_1: u16 = 290;
+    pub(super) const MU_A: u16 = 291;
+    pub(super) const MU_B: u16 = 292;
+    pub(super) const MU_C: u16 = 293;
+    pub(super) const MU_D: u16 = 294;
+    pub(super) const GAMMA_SH: u16 = 295;
+    pub(super) const Z_WHIR: u16 = 296; // m_inner <= 30
+    pub(super) const TARGETS: u16 = 328; // 20
+    pub(super) const BATCH_GAMMA: u16 = 348;
 
     // Phased algebraic outputs:
-    pub(super) const OUT_PUB_RAT: u16 = 328;
-    pub(super) const OUT_AIR_RHS: u16 = 329;
-    pub(super) const OUT_SHIFT_CLAIM: u16 = 330;
-    pub(super) const OUT_SHIFT_RHS: u16 = 331;
-    pub(super) const OUT_WHIR_INIT_CLAIM: u16 = 332;
+    pub(super) const OUT_PUB_RAT: u16 = 352;
+    pub(super) const OUT_AIR_RHS: u16 = 353;
+    pub(super) const OUT_SHIFT_CLAIM: u16 = 354;
+    pub(super) const OUT_SHIFT_RHS: u16 = 355;
+    pub(super) const OUT_WHIR_INIT_CLAIM: u16 = 356;
 
-    // Contiguous static constant block (`336 .. 336 + N_CONST`, popped once at startup!):
-    pub(super) const CONST_BASE: u16 = 336;
+    // Contiguous static constant block (`360 .. 360 + N_CONST`, popped once at startup!):
+    pub(super) const CONST_BASE: u16 = 360;
     pub(super) const FIRST_ALLOC_REG: u16 = 1024;
 }
 
@@ -301,25 +302,25 @@ mod h4m {
     pub(super) const GKR_R_CUR: u64 = 616; // 32
     pub(super) const GKR_U_L: u64 = 648; // 32
     pub(super) const GKR_CH: u64 = 680; // 8
-    pub(super) const FLAT112: u64 = 688; // 112 (`688..800`)
-    pub(super) const Z_WHIR: u64 = 800; // 32
-    pub(super) const TARGETS: u64 = 832; // 20
-    pub(super) const ALL_ALPHAS: u64 = 852; // 32
-    pub(super) const ROUND_ALPHAS: u64 = 884; // 8
-    pub(super) const OOD_PTS: u64 = 892; // 4
-    pub(super) const OOD_VALS: u64 = 896; // 4
-    pub(super) const COSET_BUF: u64 = 900; // 16 (supports k <= 4!)
-    pub(super) const LEAF_VALS: u64 = 916; // 80 (supports k <= 4: 5 * 16 = 80!)
+    pub(super) const FLAT120: u64 = 688; // 120 (`688..808`: 80 w_cur + 40 w_shift)
+    pub(super) const Z_WHIR: u64 = 808; // 32
+    pub(super) const TARGETS: u64 = 840; // 20
+    pub(super) const ALL_ALPHAS: u64 = 860; // 32
+    pub(super) const ROUND_ALPHAS: u64 = 892; // 8
+    pub(super) const OOD_PTS: u64 = 900; // 4
+    pub(super) const OOD_VALS: u64 = 904; // 4
+    pub(super) const COSET_BUF: u64 = 908; // 16 (supports k <= 4!)
+    pub(super) const LEAF_VALS: u64 = 924; // 80 (supports k <= 4: 5 * 16 = 80!)
 
-    // Precomputed byte-bitrev tables for 4-step `coset_base_point` (`800` cells: `996..1796`):
-    pub(super) const BITREV_T0: u64 = 996;
-    pub(super) const BITREV_T1: u64 = 1252;
-    pub(super) const BITREV_T2: u64 = 1508;
-    pub(super) const BITREV_T3: u64 = 1764;
+    // Precomputed byte-bitrev tables for 4-step `coset_base_point` (`800` cells: `1004..1804`):
+    pub(super) const BITREV_T0: u64 = 1004;
+    pub(super) const BITREV_T1: u64 = 1260;
+    pub(super) const BITREV_T2: u64 = 1516;
+    pub(super) const BITREV_T3: u64 = 1772;
 
     // Glued claims (`<= 384`):
     pub(super) const MAX_GLUED: u64 = 384;
-    pub(super) const GLUED_COEFF: u64 = 1796;
+    pub(super) const GLUED_COEFF: u64 = 1804;
     pub(super) const GLUED_Y: u64 = GLUED_COEFF + MAX_GLUED;
     pub(super) const GLUED_START: u64 = GLUED_Y + MAX_GLUED;
 
@@ -545,10 +546,10 @@ fn build_hop4_dag(
 
         // 2. `OUT_AIR_RHS`: exact `eq(tau_hi, z_hi)*air_v + eq(r_hi_lu, z_hi)*(lam_n*lu_n + lam_d*lu_d)`!
         let w_cur: [[DagSym; AIR_NUM_COLS]; AIR_BANKS] = core::array::from_fn(|b| {
-            core::array::from_fn(|c| DagSym::input(dag_reg::FLAT112 + (b * AIR_NUM_COLS + c) as u16))
+            core::array::from_fn(|c| DagSym::input(dag_reg::FLAT120 + (b * AIR_NUM_COLS + c) as u16))
         });
         let w_shift: [DagSym; AIR_SHIFT_EVALS] = core::array::from_fn(|k| {
-            DagSym::input(dag_reg::FLAT112 + (AIR_BANKS * AIR_NUM_COLS + k) as u16)
+            DagSym::input(dag_reg::FLAT120 + (AIR_BANKS * AIR_NUM_COLS + k) as u16)
         });
         let z_hi: Vec<DagSym> = (0..m_hi)
             .map(|i| DagSym::input(dag_reg::Z_HI + i as u16))
@@ -616,6 +617,16 @@ fn build_hop4_dag(
                 cur_c += mu_a * w_shift[c] + mu_b * w_shift[16 + c];
             } else if c < 16 {
                 cur_c += mu_c * w_shift[c] + mu_d * w_shift[16 + c];
+            } else if c == 16 {
+                cur_c += mu_a * w_shift[32]
+                    + mu_b * w_shift[33]
+                    + mu_c * w_shift[34]
+                    + mu_d * w_shift[35];
+            } else if c == 17 {
+                cur_c += mu_a * w_shift[36]
+                    + mu_b * w_shift[37]
+                    + mu_c * w_shift[38]
+                    + mu_d * w_shift[39];
             }
             shift_claim += gp * cur_c;
             gp *= gamma_sh;
@@ -659,10 +670,12 @@ fn build_hop4_dag(
 
         let w_a = base_w + mu_a * bank2 * pa + mu_b * bank3 * pb;
         let w_b = base_w + mu_c * bank2 * pc + mu_d * bank3 * pd;
+        let w_s = base_w + bank3 * (mu_a * pa + mu_b * pb + mu_c * pc + mu_d * pd);
         let w_c = base_w;
 
         let mut sum_a = DagSym::c_zero();
         let mut sum_b = DagSym::c_zero();
+        let mut sum_s = DagSym::c_zero();
         let mut sum_c = DagSym::c_zero();
         for c in 0..8usize {
             sum_a += gamma_pows[c] * targets[c];
@@ -670,10 +683,13 @@ fn build_hop4_dag(
         for c in 8..16usize {
             sum_b += gamma_pows[c] * targets[c];
         }
-        for c in 16..AIR_NUM_COLS {
+        for c in 16..18usize {
+            sum_s += gamma_pows[c] * targets[c];
+        }
+        for c in 18..AIR_NUM_COLS {
             sum_c += gamma_pows[c] * targets[c];
         }
-        let shift_rhs = w_a * sum_a + w_b * sum_b + w_c * sum_c;
+        let shift_rhs = w_a * sum_a + w_b * sum_b + w_s * sum_s + w_c * sum_c;
 
         // 4. `OUT_WHIR_INIT_CLAIM`:
         let batch_gamma = DagSym::input(dag_reg::BATCH_GAMMA);
@@ -931,7 +947,7 @@ pub fn build_hop4_whir_ver(
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     pb.label("push_pub_dag_loop");
     pb.emit(OP_M_LOAD_E, h4m::PUB_INNER_VK, 1, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::PUB_INNER_VK as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::PUB_INNER_VK as u64, 0, 1);
     pb.add_a0(1);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     pb.br_eq_a0_else(push_cnt, "push_pub_dag_done", "push_pub_dag_loop");
@@ -990,18 +1006,18 @@ pub fn build_hop4_whir_ver(
     store_imm_abs(&mut pb, h4m::ARG0, h4m::HOP_ROOT0_W);
     emit_call(&mut pb, h4m::RA_L0, "sub_ch_observe_w8", next_cid());
 
-    // Squeeze `alpha_lu`, `beta_bus` -> push to DAG(48, 49) -> pop `OUT_PUB_RAT` (328)!
+    // Squeeze `alpha_lu`, `beta_bus` -> push to DAG -> pop `OUT_PUB_RAT`!
     emit_call(&mut pb, h4m::RA_L0, "sub_ch_sample_ext5", next_cid());
     load_e_abs(&mut pb, h4m::RET0);
     pb.set_a0(0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::ALPHA_LU as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::ALPHA_LU as u64, 0, 1);
 
     emit_call(&mut pb, h4m::RA_L0, "sub_ch_sample_ext5", next_cid());
     load_e_abs(&mut pb, h4m::RET0);
     pb.set_a0(0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::BETA_BUS as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::BETA_BUS as u64, 0, 1);
 
     pb.emit(OP_CH_DAG_POP, dag_reg::OUT_PUB_RAT as u64, 0, 0);
     store_e_abs(&mut pb, h4m::PUB_RAT);
@@ -1213,7 +1229,7 @@ pub fn build_hop4_whir_ver(
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     pb.label("push_rslot_loop");
     pb.emit(OP_M_LOAD_E, h4m::GKR_R_CUR, 1, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::R_SLOT as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::R_SLOT as u64, 0, 1);
     pb.add_a0(1);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     pb.br_eq_a0_else(4, "push_rslot_done", "push_rslot_loop");
@@ -1223,7 +1239,7 @@ pub fn build_hop4_whir_ver(
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     pb.label("push_rhilu_loop");
     pb.emit(OP_M_LOAD_E, h4m::GKR_R_CUR + 4, 1, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::R_HI_LU as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::R_HI_LU as u64, 0, 1);
     pb.add_a0(1);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     pb.br_eq_a0_else(m_hi as u64, "push_rhilu_done", "push_rhilu_loop");
@@ -1238,7 +1254,7 @@ pub fn build_hop4_whir_ver(
     load_a0_abs(&mut pb, h4m::I0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     load_e_abs(&mut pb, h4m::RET0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::TAU_HI as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::TAU_HI as u64, 0, 1);
     pb.emit(OP_CH_STORE_A0, h4m::I0, 0, 1);
     pb.jmp("air_tau_loop");
     pb.label("air_tau_done");
@@ -1247,13 +1263,13 @@ pub fn build_hop4_whir_ver(
     load_e_abs(&mut pb, h4m::RET0);
     pb.set_a0(0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::ZETA as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::ZETA as u64, 0, 1);
 
     emit_call(&mut pb, h4m::RA_L0, "sub_ch_sample_ext5", next_cid());
     load_e_abs(&mut pb, h4m::RET0);
     pb.set_a0(0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::LAM_NUM as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::LAM_NUM as u64, 0, 1);
     mul_mem_abs(&mut pb, h4m::V_NUM);
     store_e_abs(&mut pb, h4m::CLAIM);
 
@@ -1261,7 +1277,7 @@ pub fn build_hop4_whir_ver(
     load_e_abs(&mut pb, h4m::RET0);
     pb.set_a0(0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::LAM_DEN as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::LAM_DEN as u64, 0, 1);
     mul_mem_abs(&mut pb, h4m::V_DEN);
     add_mem_abs(&mut pb, h4m::CLAIM);
     store_e_abs(&mut pb, h4m::CLAIM);
@@ -1275,29 +1291,29 @@ pub fn build_hop4_whir_ver(
     load_a0_abs(&mut pb, h4m::I0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     load_e_abs(&mut pb, h4m::RET0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::Z_HI as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::Z_HI as u64, 0, 1);
     pb.emit(OP_CH_STORE_A0, h4m::I0, 0, 1);
     pb.jmp("air_sc_loop");
     pb.label("air_sc_done");
 
-    let n112 = (AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS) as u64;
+    let n120 = (AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS) as u64;
     store_imm_abs(&mut pb, h4m::I0, 0);
-    pb.label("air_rd112_loop");
+    pb.label("air_rd120_loop");
     load_a0_abs(&mut pb, h4m::I0);
-    pb.br_eq_a0(n112, "air_rd112_done");
+    pb.br_eq_a0(n120, "air_rd120_done");
     emit_call(&mut pb, h4m::RA_L0, "sub_read_ext5", next_cid());
     load_a0_abs(&mut pb, h4m::I0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     load_e_abs(&mut pb, h4m::RET0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::FLAT112 as u64, 0, 0);
-    pb.emit(OP_M_STORE_E, h4m::FLAT112, 1, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::FLAT120 as u64, 0, 1);
+    pb.emit(OP_M_STORE_E, h4m::FLAT120, 1, 0);
     pb.emit(OP_CH_STORE_A0, h4m::I0, 0, 1);
-    pb.jmp("air_rd112_loop");
-    pb.label("air_rd112_done");
+    pb.jmp("air_rd120_loop");
+    pb.label("air_rd120_done");
 
     store_imm_abs(&mut pb, h4m::ARG0, DOM_WHIR_SUMCHECK as u64);
-    store_imm_abs(&mut pb, h4m::ARG1, h4m::FLAT112);
-    store_imm_abs(&mut pb, h4m::ARG2, n112);
+    store_imm_abs(&mut pb, h4m::ARG1, h4m::FLAT120);
+    store_imm_abs(&mut pb, h4m::ARG2, n120);
     emit_call(&mut pb, h4m::RA_L0, "sub_ch_observe_tagged_ext5_slice", next_cid());
 
     // Exact in-circuit inner AIR + LogUp check via `WhirVerDag` (`OUT_AIR_RHS`)!
@@ -1316,7 +1332,7 @@ pub fn build_hop4_whir_ver(
     load_a0_abs(&mut pb, h4m::I0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     load_e_abs(&mut pb, h4m::RET0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::Z_0 as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::Z_0 as u64, 0, 1);
     pb.emit(OP_CH_STORE_A0, h4m::I0, 0, 1);
     pb.jmp("sh_ch7_loop");
     pb.label("sh_ch7_done");
@@ -1335,7 +1351,7 @@ pub fn build_hop4_whir_ver(
     load_a0_abs(&mut pb, h4m::I0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     load_e_abs(&mut pb, h4m::RET0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::Z_WHIR as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::Z_WHIR as u64, 0, 1);
     pb.emit(OP_M_STORE_E, h4m::Z_WHIR, 1, 0);
     pb.emit(OP_CH_STORE_A0, h4m::I0, 0, 1);
     pb.jmp("sh_sc_loop");
@@ -1349,7 +1365,7 @@ pub fn build_hop4_whir_ver(
     load_a0_abs(&mut pb, h4m::I0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
     load_e_abs(&mut pb, h4m::RET0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::TARGETS as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::TARGETS as u64, 0, 1);
     pb.emit(OP_M_STORE_E, h4m::TARGETS, 1, 0);
     pb.emit(OP_CH_STORE_A0, h4m::I0, 0, 1);
     pb.jmp("sh_tgt_loop");
@@ -1397,7 +1413,7 @@ pub fn build_hop4_whir_ver(
     store_e_abs(&mut pb, h4m::BATCH_GAMMA);
     pb.set_a0(0);
     pb.emit(OP_CH_MOV_J, 0, 0, 0);
-    pb.emit(OP_CH_DAG_PUSH, dag_reg::BATCH_GAMMA as u64, 0, 0);
+    pb.emit(OP_CH_DAG_PUSH, dag_reg::BATCH_GAMMA as u64, 0, 1);
     pb.emit(OP_CH_DAG_POP, dag_reg::OUT_WHIR_INIT_CLAIM as u64, 0, 0);
     store_e_abs(&mut pb, h4m::CLAIM);
 
@@ -3272,11 +3288,11 @@ pub fn encode_hop4_whir_ver_witness_tapes(
         ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &coeffs);
         let _a = ch.sample_ext5();
     }
-    let flat112 = reader.read_ext5_vec(AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS)?;
-    for &v in &flat112 {
+    let flat120 = reader.read_ext5_vec(AIR_BANKS * AIR_NUM_COLS + AIR_SHIFT_EVALS)?;
+    for &v in &flat120 {
         push_ext5_scalars(&mut wit_s, v);
     }
-    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat112);
+    ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &flat120);
 
     for _ in 0..7 {
         let _ = ch.sample_ext5();

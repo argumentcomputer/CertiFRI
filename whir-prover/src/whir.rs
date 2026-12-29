@@ -257,6 +257,23 @@ impl WhirParams {
         }
     }
 
+    /// Option D2 `Hop 3` `v7-J` transparent `S <= 5` `b0 = 4` preset (`F9 04`, `d0 = 30`, `160 GiB` LDE):
+    /// `m = 26, C = 20, b0 = 4, k = 3, s = 1, fln = 8, ood = 2`, `numRounds = 6`.
+    /// Kernel-certified queries `[126, 81, 60, 48, 40, 35]` (`Cryptix.CertiWHIR.hop3V7J5ShB4Params`).
+    pub fn hop3_v7_j_5sh_b4(query_pow_bits: usize) -> Self {
+        Self {
+            log_n: 26,
+            num_cols: 20,
+            initial_log_inv_rate: 4,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: 8,
+            ood_samples: 2,
+            query_pow_bits,
+            queries: vec![126, 81, 60, 48, 40, 35],
+        }
+    }
+
     /// Option D2 `Hop 3` `v7-J` transparent `S <= 8` `b0 = 4` preset (`F9 04`, `d0 = 31`, `320 GiB` LDE):
     /// `m = 27, C = 20, b0 = 4, k = 3, s = 1, fln = 9, ood = 2`, `numRounds = 6`.
     /// Kernel-certified queries `[128, 81, 61, 49, 41, 35]`.

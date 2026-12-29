@@ -32,6 +32,9 @@ p3-util = { git = "https://github.com/Plonky3/Plonky3", rev = "3152b14a89067c837
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
+[dev-dependencies]
+multi-stark = { path = "../multi-stark" }
+
 [lints.rust]
 nonstandard_style = "warn"
 trivial_numeric_casts = "warn"

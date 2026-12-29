@@ -2550,7 +2550,15 @@ pub fn verify_air_zk<A: AirSpec>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gadgets::{ChipTraceBuilder, CoreChipAir, DOM_WHIR_TX_INIT, digest64_to_pub_io_tuples};
+    use p3_field::Field;
+    use crate::gadgets::{
+        CoreChipAir, DOM_WHIR_TX_INIT, SignedBusTuple, digest64_to_pub_io_tuples,
+        micro_vm_boundary_tuples,
+    };
+    use crate::micro_vm::{
+        ProgramBuilder, compile_micro_vm_trace_to_air, compute_prog_rom_digest64, ram, run_micro_vm,
+    };
+    use crate::vm_stdlib::{emit_stdlib_init, emit_stdlib_subroutines, std_ram};
 
     /// Synthetic toy `AirSpec` kept strictly under `#[cfg(test)]` for fast unit-testing
     /// of the `4`-ary GKR + degree-5 outer AIR + degree-2 shift-batching + `ExtraMaskOpening` engine.
@@ -2586,7 +2594,7 @@ mod tests {
             b"toy-banked-test".to_vec()
         }
 
-        fn pub_io_bus_tuples(&self) -> Vec<[Val; 6]> {
+        fn pub_io_bus_tuples(&self) -> Vec<SignedBusTuple> {
             Vec::new()
         }
 
@@ -2712,32 +2720,68 @@ mod tests {
 
     #[test]
     fn core_chip_air_blake2b_and_ext5_end_to_end_zk_unit() {
-        let mut tb = ChipTraceBuilder::new(15);
         let msg = b"ix/0.6.0/option-d2-core-chip-kat";
-        let (h_dig, dig) = tb.push_blake2b_hash_canonical(DOM_WHIR_TX_INIT, msg);
-        assert_eq!(dig, WhirDomain::TxInit.hash_digest64(msg));
-        tb.push_pub_io_digest(0, &dig, Some(h_dig), None);
+        let dig = WhirDomain::TxInit.hash_digest64(msg);
+        let mut pb = ProgramBuilder::new();
+        emit_stdlib_init(&mut pb);
+        pb.emit_read_pub_digest64(0, std_ram::APP_BASE);
+        pb.movi(DOM_WHIR_TX_INIT as u64);
+        pb.store_r0_abs(ram::ARG0);
+        pb.jal("sub_b2_init");
+        for &b in msg {
+            pb.movi(b as u64);
+            pb.store_r0_abs(ram::ARG0);
+            pb.jal("sub_b2_push_byte");
+        }
+        pb.jal("sub_b2_finalize");
+        pb.load_abs(ram::RET0);
+        pb.store_r0_abs(std_ram::APP_BASE + 16);
+        pb.emit_assert_b2_eq_limbs(std_ram::APP_BASE + 16, std_ram::APP_BASE, "fail");
+        pb.read_wit_ext5();
+        pb.store_abs(std_ram::APP_BASE + 20);
+        pb.read_wit_ext5();
+        pb.ext5_mul_abs(std_ram::APP_BASE + 20);
+        pb.jal("sub_ext5_inv");
+        pb.movi(1);
+        pb.halt_accept();
+        emit_stdlib_subroutines(&mut pb, "fail");
+        pb.emit_fail_trap("fail");
+        let prog = pb.finish();
+        let rom_dig = compute_prog_rom_digest64(&prog);
+        let mem_size = 512usize;
+
         let a = ext5_from_coeffs([Val::new(3), Val::new(5), Val::new(7), Val::new(11), Val::new(13)]);
         let b = ext5_from_coeffs([Val::new(17), Val::new(19), Val::new(23), Val::new(29), Val::new(31)]);
-        let ra = tb.push_ext5_from_witness(a);
-        let rb = tb.push_ext5_from_witness(b);
-        let prod = tb.push_ext5_mul((ra, a), (rb, b));
-        assert_eq!(prod.1, a * b);
-        let _inv = tb.push_ext5_inv(prod);
-        let cols = tb.finalize();
+        let inv = (a * b).inverse();
+        let mut pub_io_map = std::collections::BTreeMap::new();
+        for k in 0..4usize {
+            pub_io_map.insert(
+                k as u64,
+                [
+                    dig[2 * k] as u32,
+                    (dig[2 * k] >> 32) as u32,
+                    dig[2 * k + 1] as u32,
+                    (dig[2 * k + 1] >> 32) as u32,
+                ],
+            );
+        }
+        let trace = run_micro_vm(&prog, &pub_io_map, &[], &[a, b, inv], mem_size, 1 << 18)
+            .expect("core chip unit MicroVM failed");
+        let cols = compile_micro_vm_trace_to_air(&prog, &trace, 19);
 
-        let tuples = digest64_to_pub_io_tuples(0, &dig).to_vec();
+        let mut tuples: Vec<SignedBusTuple> = digest64_to_pub_io_tuples(0, &dig);
+        tuples.extend(micro_vm_boundary_tuples(&rom_dig, prog.len(), mem_size));
         let air = CoreChipAir::new(msg.to_vec(), tuples);
         let params = WhirParams {
-            log_n: 15,
+            log_n: 19,
             num_cols: 20,
             initial_log_inv_rate: 3,
             folding_factor: 3,
             domain_shrink: 1,
-            final_log_len: 3,
+            final_log_len: 4,
             ood_samples: 2,
             query_pow_bits: 0,
-            queries: vec![8, 6, 4, 4],
+            queries: vec![4, 4, 3, 3, 3],
         };
         let (tp, tr, _) = prove_air_transparent(&air, &params, &cols, WhirBackend::Cpu, Some(4));
         assert_eq!(verify_air_transparent(&air, &params, &tp).unwrap().0, tr);
@@ -2750,7 +2794,9 @@ mod tests {
         // Wrong public digest MUST fail verification!
         let mut wrong_dig = dig;
         wrong_dig[0] ^= 1;
-        let wrong_air = CoreChipAir::new(msg.to_vec(), digest64_to_pub_io_tuples(0, &wrong_dig).to_vec());
+        let mut wrong_tuples: Vec<SignedBusTuple> = digest64_to_pub_io_tuples(0, &wrong_dig);
+        wrong_tuples.extend(micro_vm_boundary_tuples(&rom_dig, prog.len(), mem_size));
+        let wrong_air = CoreChipAir::new(msg.to_vec(), wrong_tuples);
         assert!(verify_air_zk(&wrong_air, &params, &zp).is_err());
     }
 }

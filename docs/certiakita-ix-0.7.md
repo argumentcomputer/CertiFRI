@@ -66,7 +66,8 @@ Inspected on 2026-12-30. Paths beginning with `Ix/`, `IxCC/`, `Scripts/` or
 
 The isolated pair is `~/projects/certiakita-0.7/{ix,Cryptix}`. The Ix
 reservation branch `jcb/ix-0.7-certiakita` starts from the above Ix
-revision with local reservation commit `6d94994af5`.
+revision with local reservation commit `6d94994af5`. The first reference
+smoke test pairs Ix `a569911eb7` with Cryptix `977e22c`.
 Keep the sibling named `Cryptix` at the matching local commit
 and record both revisions before each benchmark. Check resolution of
 `cryptix`, `cryptix-proofs`, `multi-stark` and `whir-prover` via
@@ -496,6 +497,24 @@ The new Ix profile needs a distinct transcript specification on both sides.
 
 Develop the compiled path alongside the proof system. Its first milestone
 is independent of proving a production-sized WHIR trace.
+
+On `jcb/ix-0.7-certiakita`, run
+`bash Scripts/Akita/build-smoke.sh --lean-only` from the Ix root to
+replay the two reference modules and generate five stdin fixtures.
+`Ix.Cert.Akita.verifyIxAkitaSmoke_accepts` consumes the actual verifier's
+Boolean result. It proves byte framing, canonical commitment and opening,
+and typed acceptance at a fixed point. The example uses the 175-byte
+modulo-13 reference input, with no Ix claim or production profile.
+
+The `--build` experiment uses `ix-compile` and the checked natural number
+library. The executable closure currently contains 17,215 constants and
+occupies 137,666,524 bytes, above the Mode `0x03` 64 MiB limit. The
+anonymous theorem exporter separately reports an environment mismatch
+after serialization. The independent checker also requires the branch's
+`IxCCCorrect.Ep1Bridge.CellsShipped` build to pass. Keep the original
+admission checks and limits in place. There is no certified Akita ELF.
+The [artifact contract](certiakita-qrom.md#what-an-ix-verifier-artifact-must-establish)
+specifies the additional theorem for the production target.
 
 1. In the **Ix application**, define a monomorphic
    `verifyIxAkitaPinned (stdin : ByteArray) : Bool`. First compile the

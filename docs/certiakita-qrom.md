@@ -46,6 +46,109 @@ the endpoint. Publish a strictly useful subrange and the actual advantage
 there. If computational terms are left additive, display them and their
 resources separately. Never abbreviate them away in a 128-bit label.
 
+## What an Ix verifier artifact must establish
+
+The release unit is a **verifier and its checked theorem**. A user can
+validate that unit once and reuse it for many proofs. For each invocation
+the user also checks that the public claim is the intended one. Count any
+proof-specific evidence toward the 99,999-byte maximum. Report the
+reusable ELF, executable closure and theorem closure sizes separately.
+
+There are two precedents in the 0.7 sources.
+
+- [`exec_qrom_soundness_hop4_v7J_zk_128`](../Proofs/CryptixProofs/CertiWHIR/P3/WhirExt5Sound.lean)
+  relates a checked WHIR parameter record, a concrete verifier trace in
+  the oracle experiment, and a probability bound. Its event, transcript
+  and schedule are WHIR-specific. Changing the inner profile to M22 with
+  lower blowup requires a new instantiation.
+- In Ix, `Ix/Cert/MultiStark/OuterClaimPinnedSound.lean` exports
+  `verifyEp1ClaimCompactPinned_sound_bits_124_ep1`. Its outer binders fit
+  the Route D bridge. It reconstructs the statement from stdin and
+  exposes any hypotheses inside its conclusion. This is the packaging
+  precedent. It makes a different numerical claim.
+
+### Two connected Lean theorems
+
+First prove a security theorem for the fixed deployed profile, independent
+of whether anyone presents a proof. Then export a theorem with exactly the
+following outer binders. These names describe the proposed interface.
+
+```lean
+theorem verifyIxAkitaPinned_sound_qrom_128_ep1
+    (bs : ByteArray) (h : verifyIxAkitaPinned bs = true) :
+    ∃ claim proof, decodePinnedFrame bs = some (claim, proof) ∧
+      encodePinnedFrame claim proof = bs ∧ proof.size < 100000 ∧
+      pinnedCert.checkOK = true ∧
+      acceptedTrace pinnedProfile (rebuildClaim pinnedPolicy claim) proof ∧
+      Qrom128For pinnedProfile pinnedPolicy verifyIxAkitaPinned
+```
+
+`proof` includes the complete Ix proof envelope. The caller obtains
+`claim` independently and checks equality with the decoded public claim.
+`Qrom128For` must unfold to a quantified experiment and a proved inequality.
+Never accept it as a hypothesis from the caller. Audit the expanded
+conclusion, including computational assumptions, and prove a concrete
+honest acceptance witness so that a verifier returning false everywhere
+cannot satisfy the release tests. The quantified result applies to the
+verifier over fresh experiments. It gives no posterior probability that
+a particular accepted proof is true.
+
+1. **Bind the actual execution.** Resolve the route and pinned schedule
+   independently of prover input. Prove exact consumption, canonical
+   encoding, VK and program checks, and equality of the rebuilt statement
+   with the one verified by the reduction. Show that the verifier
+   parameterized by the oracle specializes to the executable BLAKE2b-512
+   code and that its oracle experiment uses identical framing and control
+   flow. Make the random-oracle idealization explicit.
+2. **Check the parameter certificate.** Prove that the pinned record
+   passes, that each field matches the parameters actually read, and
+   that success implies the finite inequalities used by the proof.
+   Include setup, rings, distributions, rejection, work, query accounting
+   and every reduction loss. Name the exact computational assumptions and
+   their resource bounds. The checker can validate the arithmetic and
+   parameter identities. The Module-SIS assumption stays explicit even
+   when every Lean declaration passes the standard axiom audit.
+3. **Prove the right event.** Quantify over allowed quantum strategies,
+   initial states, auxiliary registers and adaptive statement choices.
+   Prove that acceptance of a false Ix claim is covered by the bounded
+   event. For knowledge soundness give the extractor, runtime, joint
+   distribution and failure event. Compose the PCS, Spartan, and inner
+   proof results on the same public statement. Route B also needs a
+   separate joint-view privacy theorem for its exact WHIR hop.
+4. **Close the total bound.** Include verifier queries in `Nv` and all
+   adversary queries in `Q`. Prove a useful range and the total curve
+   above, accounting for shared-oracle composition and every computational
+   term at the resources of the reduction. At `Q + Nv = 2^64` the
+   curve gives `2^-128`. At `2^128` it gives one. If the result carries
+   an extra advantage term, print it with the result. A separate
+   arithmetic check or a conditional bound with unspecified slack leaves
+   the certification gate open.
+
+### Independent validation
+
+Publish the Mode `0x03` stdin ELF with embedded certificate, `bin.ixe`
+and `thm.ixe`. Independently authenticate the expected target, environment
+root, BLAKE3 digest of the anonymous theorem envelope and theorem address.
+Review the statement at that address and its complete binder inventory.
+Reject unreviewed pins supplied alongside the artifact. Check the Lean
+kernel replay, standard axioms, and reachable primitives. Exercise both
+success and rejection using the same stdin bytes in Lean and the ELF.
+
+From the matching IxCC checkout, the final independent check is
+
+```sh
+lake env lean --run tools/VerifyRouteD.lean "$elf" "$bin" "$thm" \
+  "$target" "$envRoot" "$thmDigest" "$theorem"
+```
+
+Require exit zero. Route D connects a modeled successful execution
+printing `#1` to the pinned theorem's conclusion on those exact stdin
+bytes. A closure-only run exits 5 on success. It omits the executable
+and ABI checks. Include negative controls for each pin, altered executable
+or closure bytes, wrong VK and claim, cross-profile replay and trailing
+proof bytes. A theorem about canonical parsing alone cannot authorize a
+security label.
+
 ## Best literature match
 
 The closest starting point is Cini, Malavolta, Nguyen and Wee,

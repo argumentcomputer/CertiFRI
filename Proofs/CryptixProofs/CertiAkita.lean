@@ -1,8 +1,9 @@
 import CryptixProofs.CertiAkita.OneFold
 import CryptixProofs.CertiAkita.HonestBound
+import CryptixProofs.CertiAkita.AuditQrom
 
 /-!
-# One-fold interactive CertiAkita extraction
+# CertiAkita extraction and quantum oracle bounds
 
 `Quantum.Transcript.wire_extraction` bounds success for a finite
 quantum strategy queried on the specified interactive tapes. Readout
@@ -10,9 +11,17 @@ disturbance and incompatible histories remain explicit. The companion
 `wire_count` uses the full packet alphabet. `opens_one` and
 `Reference.nonvacuous` prove probability one for the honest example.
 
-The verifier in this game is `Wire.verifyBytes` at supplied coins.
-The result does not establish Fiat–Shamir knowledge soundness, a
-128-bit QROM guarantee, production fp128 support or zero knowledge.
+The interactive game uses `Wire.verifyBytes` at supplied coins.
+`Qrom.wire_recording` separately bounds acceptance of
+`Wire.verifyOpeningBytes` by a recorded database event and an explicit
+error. `OracleReplay.Tagged.disputed_bound` covers sum-check comparisons
+fixed by the query key in a finite one-fold experiment.
+
+`ColumnBatch.column_qrom_128` is a numerical bound on a separate fp128
+column check with exact evaluation replies. `checkThree_reduction`
+displays the remaining false-opening probability for a PCS verifier.
+These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
+theorem for the full PCS, and the Ix application theorem open.
 -/
 
 open Cryptix.CertiAkita.Quantum
@@ -54,3 +63,57 @@ info: @Transcript.wire_extraction : ∀ {q : ℕ} [inst : NeZero q] (p : Cryptix
 /-- info: 'Cryptix.CertiAkita.Quantum.Terminal.Prefix.unit_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Terminal.Prefix.unit_bound
+
+open Cryptix.CertiAkita
+
+/-- info: 'Cryptix.CertiAkita.Fp128.q_prime' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Fp128.q_prime
+
+/-- info: 'Cryptix.CertiAkita.OracleReplay.run_verify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms OracleReplay.run_verify
+
+/-- info: 'Cryptix.CertiAkita.OracleReplay.queryBound_verify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms OracleReplay.queryBound_verify
+
+/-- info: 'Cryptix.CertiAkita.OracleReplay.Tagged.nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms OracleReplay.Tagged.nonvacuous
+
+/-- info: 'Cryptix.CertiAkita.OracleReplay.Tagged.keys_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms OracleReplay.Tagged.keys_nodup
+
+/-- info: 'Cryptix.CertiAkita.Qrom.wire_recording' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Qrom.wire_recording
+
+/-- info: 'Cryptix.CertiAkita.OracleReplay.Tagged.recording' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms OracleReplay.Tagged.recording
+
+/-- info: 'Cryptix.CertiAkita.OracleReplay.Tagged.disputed_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms OracleReplay.Tagged.disputed_bound
+
+/-- info: 'Cryptix.CertiAkita.ColumnBatch.uniform_qrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ColumnBatch.uniform_qrom
+
+/-- info: 'Cryptix.CertiAkita.ColumnBatch.Prefix.honest_card' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ColumnBatch.Prefix.honest_card
+
+/-- info: 'Cryptix.CertiAkita.ColumnBatch.column_qrom_128' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ColumnBatch.column_qrom_128
+
+/-- info: 'Cryptix.CertiAkita.ColumnBatch.column_qrom_64_queries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ColumnBatch.column_qrom_64_queries
+
+/-- info: 'Cryptix.CertiAkita.ColumnBatch.checkThree_reduction' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ColumnBatch.checkThree_reduction

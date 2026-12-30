@@ -69,6 +69,16 @@ uses four executable-library modules and a separate Mathlib proof package.
 | [FoldExtract](../Cryptix/CertiAkita/FoldExtract.lean) | A chain of neighboring responses with matching paths yields a weak opening. The two recomputed payloads and the MLE of the decoded grid match the original statement. |
 | [CryptixProofs.CertiAkita](../Proofs/CryptixProofs/CertiAkita.lean) | The recorded quantum experiment composes the above results on ordinary interactive proof bytes. The proof keeps the costs of measurement and incompatibility explicit. |
 
+### Noninteractive QROM components
+
+The [recording theorem](certiakita-qrom.md#the-noninteractive-reference-verifier)
+relates reference byte acceptance to the compressed database game.
+The tagged experiment checks scalar sampling and bounds agreement of
+incorrect sum-check claims when the comparison is fixed by the key.
+The [column experiment](certiakita-qrom.md#the-fp128-column-check)
+proves a numerical bound for three scalar requests. The production
+schedule, table binding and extractor still need a common theorem.
+
 ### Recursion, general algebra and Rust replay
 
 The [public-coin recursion](../Cryptix/CertiAkita/Recursion.lean) commits

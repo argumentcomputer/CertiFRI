@@ -1,8 +1,12 @@
 # CertiAkita and the 128-bit QROM proof target
 
-**Status.** Lean now proves a [one-fold interactive extraction bound](#the-one-fold-interactive-result)
-for the small reference verifier. A concrete noninteractive 128-bit
-result remains open. Keep CertiWHIR available under its own hypotheses.
+**Full PCS certification remains open.** Lean proves a
+[standard-QRO recording bound for the reference byte verifier](#the-noninteractive-reference-verifier)
+and a [128-bit curve for a separate column check](#the-fp128-column-check).
+The column theorem leaves the probability of accepting a false PCS opening
+explicit. The [interactive extraction bound](#the-one-fold-interactive-result)
+still requires reversible access to the response operation.
+Keep CertiWHIR available under its own hypotheses.
 Start Tier B engineering after Tier A has a reference-compatible prover
 and verifier. Target 0.8 for evaluating Tier B and keep the remaining
 Tier C1 work on the 0.8–1.0 roadmap.
@@ -21,6 +25,133 @@ No new conjectures is a useful goal. Even if attained, the result
 still depends on explicitly named computational and oracle assumptions.
 A category label, a challenge width and the output of `#print axioms`
 cannot establish a numerical security level.
+
+## The noninteractive reference verifier
+
+The new proofs use the existing
+[standard quantum random oracle model](../Proofs/CryptixProofs/CertiFRI/Qrom/StdEquiv.lean).
+The [adversary](../Proofs/CryptixProofs/CertiAkita/MarkedQuery.lean)
+starts in any normalized state over finite registers, makes Q superposition
+queries, applies an arbitrary final unitary and measures its work register.
+The event is averaged over all functions from keys to answers. The proof
+adds one query that leaves the measured register unchanged so the final
+unitary fits the existing recording theorem.
+
+For each fixed query key x, let at most a fraction ε of the possible
+answers be marked. The measured output can choose a classical verifier
+input adaptively. If a verifier with budget V encounters a mark, then
+`Qrom.trace_bound` bounds that event by
+
+```text
+16 (Q + 1 + V)² ε + 2 V / |Y|.
+```
+
+The proof bounds the first marked entry in a compressed oracle database,
+then uses the actual execution trace of the classical verifier. It makes
+no independence assumption between the verifier and the adversary.
+
+### What is bound to bytes
+
+[`OracleReplay.run_verify`](../Proofs/CryptixProofs/CertiAkita/OracleReplay.lean)
+identifies the oracle program with `Wire.verifyOpeningBytes` on every
+input, for every oracle and every plan of prefix encoders and decoders.
+Malformed framing, bad nonce ranges and wrong message counts require no
+queries. The eager program uses V = 2 × tail + 8 logical queries on an
+admitted frame. They cover the root, images, both sum-check loops,
+combined weights and the supplied terminal nonce. A logical query can
+return a tuple of coins. Counting calls to a concrete hash expansion
+requires a separate refinement.
+
+[`Qrom.wire_recording`](../Proofs/CryptixProofs/CertiAkita/WireRecording.lean)
+allows any fixed predicate on the measured output, including the claim
+and proof bytes it selects. Its standard-QRO probability of acceptance
+with that predicate is at most the compressed experiment's probability
+of `allCompletions` plus `2 V / |Y|`. The latter event requires the same
+predicate and acceptance of the same frame for **every** completion
+of the recorded database. The proof uses canonical encoding and
+[`verdict_of_recording`](../Proofs/CryptixProofs/CertiAkita/OracleReplayRecorded.lean).
+Bounding the remaining compressed probability of a false opening is a
+separate obligation.
+
+### A finite instantiation and the sum-check reduction
+
+The [tagged plan](../Proofs/CryptixProofs/CertiAkita/OracleReplayTagged.lean)
+uses an ordinal, a 256-bit chaining value and a typed message as its key.
+The answer consists of a new link and a separate 256-bit draw. An
+incomplete final interval in a base-q draw rejects the frame. The
+modulo-13 example has a checked honest acceptance witness with 18 distinct
+queries. The plan models the reference schedule only. A large field can
+make a multi-coordinate draw exceed the coin space entirely.
+
+[`Tagged.disputed_bound`](../Proofs/CryptixProofs/CertiAkita/TaggedComparison.lean)
+compares each accepted sum-check with a candidate table for which the
+carried evaluation is true. If the initial sums differ, Lean
+[locates the first agreeing update](../Proofs/CryptixProofs/CertiAkita/RoundTrace.lean).
+Each comparison records both incoming claims and messages, and the
+equality weight for a range round. The bound covers the event that
+these data agree with a single comparison function of the key chosen
+before sampling the oracle. The table itself may vary by outcome.
+The quadratic and cubic updates have at most two and three agreeing
+scalars respectively. Counting only [admissible draws](../Proofs/CryptixProofs/CertiAkita/TaggedRate.lean)
+gives a joint bound of `16 (Q + 1 + V)² (3 / q) + 2 V / 2^512`.
+
+This bound can exceed one. It does not cover a false carried evaluation,
+or comparisons that depend on the new answer. The next proof must
+derive the comparison function or charge the probability of failure to
+bind it. Distinct ordinals within a trace do not establish binding across
+different proofs.
+
+## The fp128 column check
+
+The [baseline theorem](../Proofs/CryptixProofs/CertiAkita/ColumnUniform.lean)
+uses six independent field coordinates. `ColumnBatch.uniform_qrom` lifts
+the existing `6 / q` count to a uniform vector oracle. This leaves the
+deployed single-point budget unresolved.
+
+The experimental [executable check](../Cryptix/CertiAkita/ColumnCheck.lean)
+uses one ideal 512-bit digest and three scalar opening requests. Read
+four little-endian 128-bit words. Reject if any of the first three is
+at least the pinned fp128 modulus. Each valid word r determines the
+column coordinates `[r, r², r⁴, r⁸, r¹⁶, r³²]` in binding order.
+The fourth word is unrestricted. Each query key must fix the table,
+row point and all 20 targets with 44 zeros appended.
+
+* Lean [certifies primality](../Proofs/CryptixProofs/CertiAkita/Fp128Prime.lean)
+  and [proves the curve determines all 64 columns](../Proofs/CryptixProofs/CertiAkita/ColumnRoots.lean).
+  A wrong vector agrees at most 63 times.
+* The [digest bijection and reversible XOR](../Proofs/CryptixProofs/CertiAkita/Digest.lean)
+  use the actual `CertiBlake2b.Digest64` type. The fresh error fraction
+  is at most `63³ / 2^384`. For truthful replies and correct targets
+  [exactly q³ × 2^128 digests pass](../Proofs/CryptixProofs/CertiAkita/ColumnCompleteness.lean).
+* [`ColumnBatch.column_qrom_128`](../Proofs/CryptixProofs/CertiAkita/ColumnSecurity.lean)
+  proves that the missed-error probability with exact scalar replies
+  is at most `((Q+1) / 2^128)² / 2`. In particular it is at most
+  `2^-129` for `Q+1 ≤ 2^64`. The +1 counts the verifier digest.
+* `checkThree_reduction` allows a callback that depends on the measured
+  proof and the same oracle. Its bound adds the probability that the
+  callback accepts a false scalar at any of the three requested points.
+  It assumes no independence between those checks.
+
+The digest type specifies the answer format. The theorem is in the ideal
+oracle model. It does not certify a concrete hash function or derive a
+fixed table from an Akita commitment. The experimental check has no wire
+tag. The [GPU sizes](../akita-gpu/README.md) measure a different,
+single-point proof. A batched opening and its serialized size remain
+to be evaluated before adopting this variant.
+
+### Reproduce the component proofs
+
+Run `scripts/check-akita-qrom.sh` from a checkout with the pinned Lean
+toolchain and Mathlib cache. It builds the executable and tests, checks
+each Akita proof with warnings as errors and independently replays the
+three Akita module trees. The
+[entry point](../Proofs/CryptixProofs/CertiAkita.lean) guards the axiom
+dependencies of the main declarations. The
+[statement locks](../Proofs/CryptixProofs/CertiAkita/AuditQrom.lean)
+also pin the events and theorem types, including the residual terms.
+The shared FRI digest dependency
+still emits warnings under Lean 4.37.1. The full-library axiom audit is
+`scripts/ci.sh axioms` after building `Cryptix` and `CryptixProofs`.
 
 ## The one-fold interactive result
 
@@ -103,18 +234,9 @@ the incompatibility terms for adversarial strategies. The paper's
 [coordinate-wise extraction](https://opencryptology.org/2026/1983/text)
 motivates the algebraic part. The reference sign schedule and its
 quantitative bound do not instantiate the paper's full profile.
-The Fiat–Shamir lift, QROM oracle interface, production parameters and
-Ix composition are still open. The existing IxCC artifact proves only
+The full Fiat–Shamir lift, production oracle refinement, production
+parameters and Ix composition are still open. The existing IxCC artifact proves only
 its original byte-acceptance statement.
-
-Run the focused build and independent replay from the repository root.
-
-```sh
-lake build --wfail Cryptix.CertiAkita CryptixTest.CertiAkita
-cd Proofs
-lake build --wfail CryptixProofs.CertiAkita
-lake env leanchecker --verbose Cryptix.CertiAkita CryptixTest.CertiAkita CryptixProofs.CertiAkita
-```
 
 ## The statement to prove
 

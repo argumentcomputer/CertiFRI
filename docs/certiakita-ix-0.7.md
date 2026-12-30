@@ -458,6 +458,13 @@ Keep the reference project's cost estimates separate from the theorem.
 If the chosen release target is missed, measure and prove a degree-two
 or repeated profile with an independent identity and byte budget.
 
+The [experimental three-point column theorem](certiakita-qrom.md#the-fp128-column-check)
+reserves half the target curve for batching. Applying it here would
+require three evaluations of one authenticated table. Specify a joint
+opening, bind the same claim and column order at all three points, and
+measure the full wire cost before proposing a schedule change. The
+current route tags and single-point GPU fixtures are unchanged.
+
 Akita §10.3 gives a classical random-oracle result. Neither a 256-bit
 challenge nor WHIR's QROM-Q1 results supply a QROM composition theorem.
 Keep this route out of the hash-only security class. Review the

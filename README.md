@@ -63,6 +63,14 @@ verifier tapes. It recovers a weak opening from measured bytes and accounts
 for the probability of inconsistent histories and the effect of reading
 the responses. See the [bound and its limitations](docs/certiakita-qrom.md#the-one-fold-interactive-result).
 
+The [QROM results](docs/certiakita-qrom.md#the-noninteractive-reference-verifier)
+cover recording the noninteractive reference verifier and comparing its
+sum-checks with tables fixed at the relevant keys. A separate
+[three-point fp128 check](docs/certiakita-qrom.md#the-fp128-column-check)
+meets a 128-bit error curve for column batching with exact replies.
+The theorem explicitly retains the PCS false-opening probability.
+Run `scripts/check-akita-qrom.sh` to replay the component proofs.
+
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)
 reconstructs the commitment and first opening, replays the first fold draw,
 and parses the full 68,826-byte Rust proof, including its terminal response.

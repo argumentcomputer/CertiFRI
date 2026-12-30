@@ -7,6 +7,7 @@ import Cryptix.CertiAkita.Fp128Codec
 import Cryptix.CertiAkita.Fp128Fold
 import Cryptix.CertiAkita.Fp128Transcript
 import Cryptix.CertiAkita.ColumnBatch
+import Cryptix.CertiAkita.ColumnCheck
 import Cryptix.CertiAkita.TerminalExtract
 import Cryptix.CertiAkita.FusedTree
 
@@ -33,6 +34,8 @@ The SHAKE256 transcript and proof layout are local to this profile.
 `Recursion` extends the public-coin version to a sequence of packing folds.
 `ColumnBatch` proves the row-first opening identity and a counting
 bound for a fixed incorrect target vector and uniform column point.
+`ColumnCheck` separately checks an experimental three-point reduction.
+It requires an opening verifier for the same commitment at all points.
 `TerminalExtract`, `FusedTree`, `FoldRows` and `FoldExtract` recover
 weak openings from consistent families of interactive transcripts.
 The finite quantum experiments are in `CryptixProofs.CertiAkita`.

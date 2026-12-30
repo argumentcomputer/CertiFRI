@@ -1,4 +1,5 @@
 import Cryptix.CertiAkita
+import CryptixTest.CertiAkita.ColumnCheck
 import CryptixTest.CertiAkita.Interactive
 import CryptixTest.CertiAkita.Recursion
 import CryptixTest.CertiAkita.RustQuickstart

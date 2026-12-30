@@ -1,3 +1,4 @@
+import CryptixTest.CertiAkita
 import CryptixTest.CertiFRI
 import CryptixTest.CertiFRI.ProverTests
 import CryptixTest.CertiWHIR

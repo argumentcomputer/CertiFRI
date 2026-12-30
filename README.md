@@ -1,14 +1,14 @@
 # Cryptix
 
 Unified Mathlib-free verified cryptography and proof-system library (`v0.6.0`).
-Only the verifiers and core primitives are certified in Lean; the Rust provers
-(`multi-stark/` and `whir-prover/`) are ordinary Rust crates until `Ix 0.7` adds
+Lean proofs cover verifiers, core primitives and a single-fold Akita prover.
+The Rust provers (`multi-stark/` and `whir-prover/`) are ordinary Rust crates until `Ix 0.7` adds
 `IxCC` GPU/PTX backends.
 
 ## Naming Policy
 
 - **`Cryptix.Certi<Algorithm>`** for formally verified implementations of
-  existing published algorithms/protocols: `Cryptix.CertiFRI` (incl.
+  existing algorithms and protocols, including `Cryptix.CertiAkita`, `Cryptix.CertiFRI` (incl.
   `Cryptix.CertiFRI.P3`), `Cryptix.CertiWHIR`, `Cryptix.CertiBlake2b`,
   `Cryptix.CertiXChaCha20`.
 - **Novel names** strictly for genuine algorithmic/protocol novelty:
@@ -19,7 +19,8 @@ Only the verifiers and core primitives are certified in Lean; the Rust provers
 
 | Path | Contents |
 | --- | --- |
-| `Cryptix.lean` | Top-level Mathlib-free umbrella (`Cryptix.CertiFRI`, `Cryptix.CertiFRI.P3`, `Cryptix.CertiWHIR`, `Cryptix.CertiBlake2b`, `Cryptix.B2M16`, `Cryptix.Hcbpt512`, `Cryptix.BlackQuartz`, `Cryptix.CertiXChaCha20`). |
+| `Cryptix.lean` | Top-level Mathlib-free umbrella (`Cryptix.CertiAkita`, `Cryptix.CertiFRI`, `Cryptix.CertiFRI.P3`, `Cryptix.CertiWHIR`, `Cryptix.CertiBlake2b`, `Cryptix.B2M16`, `Cryptix.Hcbpt512`, `Cryptix.BlackQuartz`, `Cryptix.CertiXChaCha20`). |
+| `Cryptix/CertiAkita/` | [Akita PCS reference profile](#certiakita) with an executable prover, verifier, transcript and verified byte codec. |
 | `Cryptix/CertiFRI/` | Certified FRI verifier and multi-stark verifier (`Stark/`), plus Plonky3 instantiation (`P3/`). |
 | `Cryptix/CertiWHIR/` | Executable WHIR / WHIR-ZK (ZOOK) verifier and certified dyadic Johnson bounds. |
 | `Cryptix/CertiBlake2b.lean` | Full RFC 7693 `BLAKE2b-512` (`outLen`, `key`, `salt[0..16]`, `personal[0..16]`) + frozen `/v1` `DomainTag` registry with kernel-checked disjointness against all 15 `CertiFRI` v7 and 10 `CertiWHIR` `ix/whir/*` tags. |
@@ -41,6 +42,48 @@ lake build --wfail Cryptix CryptixTest
 ```
 
 ---
+
+## CertiAkita
+
+[CertiAkita](Cryptix/CertiAkita.lean) implements the single-polynomial,
+single-point case of [Akita](https://eprint.iacr.org/2026/1983) with one
+packing fold and a full-disclosure trace terminal. Both commitment paths
+use two binary compression steps. The fold carries quotient digits and
+uses the range and fused sum-checks. All matrices have one row, the rings
+have dimension two, and the evaluation field is the base field.
+
+**Use this profile for verification experiments only.** The local SHAKE256
+transcript and byte format are specific to this profile. Production Rust
+schedules, general recursion, binding and knowledge soundness remain open.
+See the [implementation plan and proof map](docs/certiakita-plan.md)
+and the [Ix 0.7 routes and size budget](docs/certiakita-ix-0.7.md).
+
+The table binds its least significant bit first. In this small example
+the eight entries are 1 through 8, and the claimed value at (2, 3, 4)
+is 12 modulo 13.
+
+```lean
+import Cryptix.CertiAkita
+open Cryptix.CertiAkita
+
+def exampleOpening : Bool := Id.run do
+  let seed := ByteArray.mk (Array.replicate 32 0)
+  let some (p, oracle) := Shake.setup? 13 seed 1 4 10 | return false
+  let f := fun i => Fin.ofNat 13 (i + 1)
+  let cm := p.commit f
+  let r : Point 13 := ⟨2, 3, [4]⟩
+  let some proof := Wire.openBytes? p oracle f r | return false
+  return Wire.verifyOpeningBytes p oracle cm r 12 proof
+
+#guard exampleOpening
+```
+
+`Cryptix.CertiAkita.complete` gives the exact conditions under which honest
+generation succeeds and its serialized proof verifies. The verifier
+derives its own challenges. `Wire.verifyOpeningBytes_iff` proves that
+accepted inputs are canonical encodings of accepted typed openings.
+Build the library and run the known-answer and rejection tests with
+`lake build --wfail Cryptix.CertiAkita CryptixTest.CertiAkita`.
 
 ## CertiFRI Details (migrated from `certifri`)
 

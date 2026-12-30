@@ -71,25 +71,25 @@ pub const HOP4A_VK_DIGEST_DOMAIN: &[u8; 19] = b"ix/whir/hop4avk/v2\0";
 pub const HOP4_DIRECT_SHARD1_PHASE_LUT_LEN: usize = 2_000;
 pub const HOP4_DIRECT_SHARD1_DAG_LEN: usize = 3_488;
 pub const HOP4_DIRECT_SHARD1_MEM_SIZE: usize = 7_564;
-pub const HOP4_DIRECT_SHARD1_DAG_DIGEST64_HEX: &str = "c7bf0ec4ab3c69c2dace04eb745c1421ccb3ee80334cefd3c0f115e22c54d302c2ee159e69ee90e8fa8c53c5713ed66a049bab01de4fa670ff001b6fbe369456";
+pub const HOP4_DIRECT_SHARD1_DAG_DIGEST64_HEX: &str = "5184c3692ea8b54ddf3008d0cfe166917ee03f45cc73c3768a7913a330fa419f7a4c1a11de3205344cca38892245347e86d566b4d3aa0f9d86653a4b36dffb8a";
 
 /// Pinned production `Hop 4` direct `Shards5` (`m_3=26, b0=5`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
 pub const HOP4_DIRECT_SHARDS5_PHASE_LUT_LEN: usize = 2_000;
 pub const HOP4_DIRECT_SHARDS5_DAG_LEN: usize = 3_520;
 pub const HOP4_DIRECT_SHARDS5_MEM_SIZE: usize = 9_100;
-pub const HOP4_DIRECT_SHARDS5_DAG_DIGEST64_HEX: &str = "1c23d4f1ddd4d24d9a81dd13f5d31f09170348f880720cdc482252953ace9dddb177a96c03454e10d7a2ae750b3bf42fece63f77a0aa53fb648f88fb7ff01ea6";
+pub const HOP4_DIRECT_SHARDS5_DAG_DIGEST64_HEX: &str = "4ca5f47e649e0748ae727e4592af2da85b0ee7ca9f0d36670957aadf2045e3bc2ac1f08eed45b7b971965243d4e07e82287d7044de282f474e8f60fe307ea1b0";
 
 /// Pinned production `Hop 4` direct `Shards8` (`m_3=27, b0=5`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
 pub const HOP4_DIRECT_SHARDS8_PHASE_LUT_LEN: usize = 2_000;
 pub const HOP4_DIRECT_SHARDS8_DAG_LEN: usize = 3_536;
 pub const HOP4_DIRECT_SHARDS8_MEM_SIZE: usize = 9_100;
-pub const HOP4_DIRECT_SHARDS8_DAG_DIGEST64_HEX: &str = "19d30106482f53304dfeead60953676300dd042a5d6ab0eb0638ac8447e109fa3d2c9cc5b6c84826225571f858e34bc4fb89b61b1731b5c379e86933a8b74161";
+pub const HOP4_DIRECT_SHARDS8_DAG_DIGEST64_HEX: &str = "990baa8530b8b9479f028539cb6c598d2c771d628f31b959faa0b57886b2675e69acf8af4f110cf8b336cb2ebd2ce455d8dfa55ebc2a746d8db297068582bf98";
 
 /// Pinned production `Hop 4b` bridged (`Shards8` -> `Hop 4a m=24 v7-J`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
 pub const HOP4B_BRIDGED_SHARDS8_V7J_PHASE_LUT_LEN: usize = 2_006;
 pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_LEN: usize = 8_696;
 pub const HOP4B_BRIDGED_SHARDS8_V7J_MEM_SIZE: usize = 7_564;
-pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_DIGEST64_HEX: &str = "e69fe7c6aeb46a43d2934ada36b5668a238002794881f9b3de2375339d8b54891fa099cc2de7f82ad73f744da01ec2b5aba3f91813b9deb35d1812eaaf7f37b2";
+pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_DIGEST64_HEX: &str = "9ff1c33d845a459c9d9874bfefd57352d1df6e1a45814bab458b3f1c621b757f5a4158253d36ffccaed982994f4a87854877c74679e6a85ec5a6de59a3f168d3";
 
 /// Computes canonical `hop4aVkDigest64 = WHIR_TX_INIT(b"ix/whir/hop4avk/v2\0" ||
 /// hop4a_params.encode_seed_header(F9 04, 0) || innerVkDigest64 || hop3VkDigest64)`.

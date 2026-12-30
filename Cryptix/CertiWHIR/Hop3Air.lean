@@ -386,15 +386,16 @@ def v7VkAuthDigest64 (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta
 /-! ### Pinned §8.7 Production `Hop 3` `PROG_VERIFY_BATCH_V7` (`cdhz25 = true`) Configuration -/
 
 /-- Exact §8.7 pinned `progRomDigest64` for the production Rust `CoreChipAir` v2
-`PROG_VERIFY_BATCH_V7` (`cdhz25 = true`, `rom_len = 24600`, `mem = 36662`, verified by
+`PROG_VERIFY_BATCH_V7` (`cdhz25 = true`, `rom_len = 24776`, `mem = 36662`, verified by
 `whir-prover::option_d2_production_rom_digests_deterministic`, closing Helium QC P0-2 & P1-3,
-Option 1A `DOM_V7_VK_AUTH` + `fixedActiveOk`, and Full-`Mathlib` `Hop 2.5` `< 2^24 - 1` steps):
-`a8545fa5b928458914695ec65b405af91c1fc3984729b7a50c3711bb6639e99a4d871bbf328c33fc4ebc6b9bb20ac2c74c7efb325553d183f817839c3e4ce5a3`. -/
+Option 1A `DOM_V7_VK_AUTH` + `fixedActiveOk`, P0/P1 `lfp <= k` / quotient-height / prep bounds,
+and Full-`Mathlib` `Hop 2.5` `< 2^24 - 1` steps):
+`33a7a3308e85bc4ce2d99e9f7b45f6291f4ef60ece6f4cf1c6e3b42546841a0e948426f2208afd629f90d3d20beced37c6a8837499fc5c929f3506c564687df9`. -/
 def pinnedHop3Cdhz25RomDigest64 : Digest64 :=
   Cryptix.CertiWHIR.WhirVerTables.hop3Cdhz25ProgRomDigest64
 
 /-- Pinned §8.7 production `CoreProgramConfig` for `Hop 3` (`PROG_VERIFY_BATCH_V7`, `cdhz25 = true`,
-`romLen = 24600`, `memSize = 36662`). No toy/skeleton ROM is ever admitted in production APIs. -/
+`romLen = 24776`, `memSize = 36662`). No toy/skeleton ROM is ever admitted in production APIs. -/
 def hop3Cdhz25ProdConfig : CoreProgramConfig :=
   { progRomDigest64 := pinnedHop3Cdhz25RomDigest64
     romLen := Cryptix.CertiWHIR.WhirVerTables.hop3Cdhz25RomLen
@@ -427,7 +428,7 @@ def verifyBoundHop3TransparentForProgWith (H : WhirHashOracle) (cfg : CoreProgra
   run.isSome
 
 /-- Production transparent `Hop 3` verifier pinned to §8.7 `hop3Cdhz25ProdConfig`
-(`PROG_VERIFY_BATCH_V7`, `romLen = 24600`, `memSize = 36662`, `romDigest64 = a8545fa5…`). -/
+(`PROG_VERIFY_BATCH_V7`, `romLen = 24776`, `memSize = 36662`, `romDigest64 = 33a7a330…`). -/
 def verifyBoundHop3TransparentWith (H : WhirHashOracle) (p : WhirParams)
     (innerVkDigest64 claimDigest64 : Digest64)
     (innerEnvelope : ByteArray) : Bool :=

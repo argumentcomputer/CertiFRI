@@ -573,20 +573,20 @@ equals `WhirVerTables.hop3Cdhz25ProgRomDigest64`! -/
 theorem pinned_section_8_7_digests_match_hex :
     Hop3Air.pinnedHop3Cdhz25RomDigest64 = WhirVerTables.hop3Cdhz25ProgRomDigest64 ∧
     WhirVerTables.hop3Cdhz25ProgRomDigest64 =
-      ⟨0x894528b9a55f54a8, 0xf95a405bc65e6914, 0xa5b7294798c31f1c, 0x9ae93966bb11370c,
-       0xfc338c32bf1b874d, 0xc7c20ab29b6bbc4e, 0x83d1535532fb7e4c, 0xa3e54c3e9c8317f8⟩ ∧
+      ⟨0x4cbc858e30a3a733, 0x29f6457b9f9ed9e2, 0xf14c6fce0ef64e1f, 0x0e1a844625b4e3c6,
+       0x62fd8a20f2268494, 0x37edec0bd2d3909f, 0x925cfc997483a8c6, 0xf97d6864c506359f⟩ ∧
     WhirVerTables.hop4DirectConfig_s1.innerDagDigest64 =
-      ⟨0xc2693cabc40ebfc7, 0x21145c74eb04ceda, 0xd3ef4c3380eeb3cc, 0x02d3542ce215f1c0,
-       0xe890ee699e15eec2, 0x6ad63e71c5538cfa, 0x70a64fde01ab9b04, 0x569436be6f1b00ff⟩ ∧
+      ⟨0x4db5a82e69c38451, 0x9166e1cfd00830df, 0x76c373cc453fe07e, 0x9f41fa30a313798a,
+       0x340532de111a4c7a, 0x7e3445228938ca4c, 0x9d0faad3b466d586, 0x8afbdf364b3a6586⟩ ∧
     WhirVerTables.hop4DirectConfig_s5.innerDagDigest64 =
-      ⟨0x4dd2d4ddf1d4231c, 0x091fd3f513dd819a, 0xdc0c7280f8480317, 0xdd9dce3a95522248,
-       0x104e45036ca977b1, 0x2ff43b0b75aea2d7, 0xfb53aaa0773fe6ec, 0xa61ef07ffb888f64⟩ ∧
+      ⟨0x48079e647ef4a54c, 0xa82daf92457e72ae, 0x67360d9fcae70e5b, 0xbce34520dfaa5709,
+       0xb9b745ed8ef0c12a, 0x827ee0d443529671, 0x472f28de44707d28, 0xb0a17e30fe608f4e⟩ ∧
     WhirVerTables.hop4DirectConfig_s8.innerDagDigest64 =
-      ⟨0x30532f480601d319, 0x63675309d6eafe4d, 0xebb06a5d2a04dd00, 0xfa09e14784ac3806,
-       0x2648c8b6c59c2c3d, 0xc44be358f8715522, 0xc3b531171bb689fb, 0x6141b7a83369e879⟩ ∧
+      ⟨0x47b9b83085aa0b99, 0x8d596ccb3985029f, 0x59b9318f621d772c, 0x5e67b28678b5a0fa,
+       0xf80c114faff8ac69, 0x55e42cbd2ecb36b3, 0x6d742abc5ea5dfd8, 0x98bf82850697b28d⟩ ∧
     WhirVerTables.hop4BridgedConfig_s8_v7J.innerDagDigest64 =
-      ⟨0x436ab4aec6e79fe6, 0x8a66b536da4a93d2, 0xb3f9814879028023, 0x89548b9d337523de,
-       0x2af8e72dcc99a01f, 0xb5c21ea04d743fd7, 0xb3deb91318f9a3ab, 0xb2377fafea12185d⟩ :=
+      ⟨0x9c455a843dc3f19f, 0x5273d5efbf74989d, 0xab4b81451a6edfd1, 0x7f751b621c3f8b45,
+       0xccff363d2558415a, 0x85874a4f9982d9ae, 0x5ea8e67946c77748, 0xd368f1a359dea6c5⟩ :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Exact Option A (`m_4 = 23`, `#1295` / `#1298`) `WhirVerAir` full-envelope soundness theorem:

@@ -3212,3 +3212,305 @@ fn p1_1_hop3_degree_wraparound_p_plus_2_rejected() {
         "P1-1 must fail at p1_nd_mul (< 1024) guard, not witness exhaustion: {err}"
     );
 }
+
+/// Helper: constructs Phase 1 + Phase 2 Micro-VM witness prefix & `pub_io` for a custom `DecodedV7System`
+/// and raw `log_degrees` (allowing adversarial degree injection past Rust type invariants).
+fn build_hop3_p1_p2_prefix(
+    sys: &DecodedV7System,
+    active: &[bool],
+    raw_log_degrees: &[Val],
+) -> (BTreeMap<u64, [u32; 4]>, Vec<Val>) {
+    let mut wit_s: Vec<Val> = Vec::new();
+    let p = &sys.params;
+    wit_s.push(Val::from_u64(p.log_blowup as u64));
+    wit_s.push(Val::from_u64(p.log_final_poly_len as u64));
+    wit_s.push(Val::from_u64(p.max_log_arity as u64));
+    wit_s.push(Val::from_u64(p.num_queries as u64));
+    wit_s.push(Val::from_u64(p.commit_pow_bits as u64));
+    wit_s.push(Val::from_u64(p.query_pow_bits as u64));
+    wit_s.push(Val::from_u64(sys.circuits.len() as u64));
+    for c in &sys.circuits {
+        wit_s.push(Val::from_u64(c.main_width as u64));
+        wit_s.push(Val::from_u64(c.preprocessed_width as u64));
+        wit_s.push(Val::from_u64(c.preprocessed_height as u64));
+        wit_s.push(Val::from_u64(c.max_constraint_degree as u64));
+        wit_s.push(Val::from_u64(c.lookup_group_size as u64));
+        wit_s.push(Val::from_u64(c.nodes.len() as u64));
+        wit_s.push(Val::from_u64(c.lookup_prefix_len as u64));
+        for &nd in &c.nodes {
+            match nd {
+                V7Node::Const(v) => {
+                    wit_s.push(Val::ZERO);
+                    wit_s.push(v);
+                }
+                V7Node::Var { source, next, col } => {
+                    wit_s.push(Val::ONE);
+                    wit_s.push(Val::from_u64(source as u64));
+                    wit_s.push(Val::from_u64(u64::from(next)));
+                    wit_s.push(Val::from_u64(col as u64));
+                }
+                V7Node::Mul(a, b) => {
+                    wit_s.push(Val::from_u64(8));
+                    wit_s.push(Val::from_u64(a as u64));
+                    wit_s.push(Val::from_u64(b as u64));
+                }
+                _ => panic!("helper only needs Const/Var/Mul"),
+            }
+        }
+        wit_s.push(Val::from_u64(c.zeros.len() as u64));
+        for &z in &c.zeros {
+            wit_s.push(Val::from_u64(z as u64));
+        }
+        wit_s.push(Val::from_u64(c.lookups.len() as u64));
+    }
+    match &sys.preprocessed_commit {
+        None => wit_s.push(Val::ZERO),
+        Some(d) => {
+            wit_s.push(Val::ONE);
+            for &w in d {
+                wit_s.push(Val::from_u64(w as u32 as u64));
+                wit_s.push(Val::from_u64((w >> 32) as u32 as u64));
+            }
+        }
+    }
+    // Phase 2: 1 shard, zero stage1_commit, injected `raw_log_degrees`, 0 claims, 0 messages:
+    wit_s.push(Val::ONE); // n_shards = 1
+    for &a in active {
+        wit_s.push(if a { Val::ONE } else { Val::ZERO });
+    }
+    for _ in 0..16 {
+        wit_s.push(Val::ZERO); // stage1_commit
+    }
+    wit_s.extend_from_slice(raw_log_degrees);
+    wit_s.push(Val::ZERO); // n_claims = 0
+    wit_s.push(Val::ZERO); // n_msgs = 0
+
+    let inner_vk = sys.vk_auth_digest_64();
+    let claim_dig = whir_prover::v7_wire::v7_claim_digest_64_from_claims(&[]);
+    let mut pub_io = BTreeMap::new();
+    for (base, dig) in [(0u64, &inner_vk), (4u64, &claim_dig)] {
+        for k in 0..4u64 {
+            let w0 = dig[2 * k as usize];
+            let w1 = dig[2 * k as usize + 1];
+            pub_io.insert(base + k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+        }
+    }
+    (pub_io, wit_s)
+}
+
+/// P0 Soundness Regression Test (`whir06-hop3-rom` audit):
+/// Multi-circuit shard where circuit 0 has `k_0 = 3 >= lfp = 2` (so `log_max_h = 6 >= log_fin_h = 5`),
+/// while circuit 1 has `k_1 = 1 < lfp = 2` (`lh_1 = 4 < log_fin_h = 5`).
+/// Before the P0 fix, `p2_ld_loop` accepted `k_1 < lfp`, leaving `H_TO_R[lh_1]`/`MAT_OIDX_START`
+/// unwritten/stale and bypassing `MultiArity.shapeOkMultiArity`!
+/// Verifies `PROG_VERIFY_BATCH_V7` rejects `k_1 = 1` at `p2_ld_loop` while `k_1 = 2` passes Phase 2!
+#[test]
+fn p0_hop3_active_k_below_lfp_rejected() {
+    use whir_prover::v7_wire::{compute_v7_vk_digest_64, validate_v7_circuit};
+
+    let compiled = build_prog_verify_batch_v7(false);
+    let c = V7KeyCircuit {
+        main_width: 1,
+        preprocessed_width: 0,
+        preprocessed_height: 0,
+        max_constraint_degree: 1,
+        lookup_group_size: 1,
+        lookup_prefix_len: 1,
+        nodes: vec![V7Node::Const(Val::ZERO)],
+        zeros: vec![0],
+        lookups: vec![],
+    };
+    assert_eq!(validate_v7_circuit(3, &c).unwrap(), 0);
+    let circuits = vec![c.clone(), c];
+    let user_max = vec![0usize, 0usize];
+    let vk_digest_64 = compute_v7_vk_digest_64(&circuits, &user_max);
+    let sys = DecodedV7System {
+        params: V7FriParams {
+            log_blowup: 3,
+            cap_height: 0,
+            log_final_poly_len: 2,
+            max_log_arity: 2,
+            num_queries: 2,
+            commit_pow_bits: 0,
+            query_pow_bits: 0,
+            stage_1_pinning: true,
+        },
+        vk_digest_64,
+        circuits,
+        user_max_degrees: user_max,
+        preprocessed_commit: None,
+        preprocessed_indices: vec![None, None],
+    };
+
+    // Negative control: `k_0 = 3 >= lfp = 2`, `k_1 = 1 < lfp = 2` MUST halt-fail in `p2_ld_loop`!
+    let (pub_io, wit_bad) =
+        build_hop3_p1_p2_prefix(&sys, &[true, true], &[Val::from_u64(3), Val::from_u64(1)]);
+    let err_bad = run_micro_vm(&compiled.prog, &pub_io, &wit_bad, &[], compiled.mem_size, 1 << 19)
+        .expect_err("P0: active circuit with k_1 < lfp MUST be rejected by PROG_VERIFY_BATCH_V7!");
+    assert!(
+        !err_bad.contains("witness scalar tape exhausted")
+            && !err_bad.contains("witness Ext5 tape exhausted"),
+        "P0 must fail explicitly at p2_ld_loop guard, not witness exhaustion: {err_bad}"
+    );
+    // Verify Phase 1 passed completely (`ws > 35` — Phase 1 consumes 7 + 2*12 + 1 = 32 scalars,
+    // Phase 2 consumes +1 + 2 + 16 + 2 = 21 scalars -> reaches `ws = 53` at `k_1 = 1`!).
+    assert!(
+        err_bad.contains("ws=53,"),
+        "P0 must pass Phase 1 and reject specifically on reading k_1 (ws=53): {err_bad}"
+    );
+
+    // Positive control: `k_0 = 3, k_1 = 2 == lfp` MUST pass Phase 1 & Phase 2 completely
+    // (failing only later when Phase 3/4 witness tape runs out!).
+    let (pub_io_ok, wit_ok) =
+        build_hop3_p1_p2_prefix(&sys, &[true, true], &[Val::from_u64(3), Val::from_u64(2)]);
+    let err_ok = run_micro_vm(&compiled.prog, &pub_io_ok, &wit_ok, &[], compiled.mem_size, 1 << 19)
+        .expect_err("truncated Phase 3/4 witness tape should exhaust later");
+    assert!(
+        err_ok.contains("witness scalar tape exhausted")
+            || err_ok.contains("witness Ext5 tape exhausted"),
+        "Positive control (k_1 = 2 >= lfp) must clear Phase 1 & Phase 2 cleanly: {err_ok}"
+    );
+}
+
+/// P1 Soundness Regression Test (`whir06-hop3-rom` audit):
+/// 1. `k = p - lb` mod-`p` wraparound (`(k + lb) mod p == 0 <= 32`) rejected in `p2_ld_loop`.
+/// 2. `k + lb + log2(qd) > 32` (`qd = 4, lb = 3, k = 28 -> 33 > 32`) rejected in `p2_ld_loop`,
+///    while `k = 27 -> 32 <= 32` clears Phase 2!
+/// 3. Preprocessed circuit with `prep_log_h < lfp` (`prep_h = 2, lfp = 2`) or `prep_log_h + lb > 32`
+///    (`prep_h = 2^30, lb = 3`) rejected in Phase 1 `p1_has_prep_c`, while `prep_h = 4` clears Phase 1!
+#[test]
+fn p1_hop3_degree_wraparound_quotient_and_prep_bounds_rejected() {
+    use whir_prover::v7_wire::{compute_v7_vk_digest_64, validate_v7_circuit};
+
+    let compiled = build_prog_verify_batch_v7(false);
+
+    // Build a circuit with `max_constraint_degree = 5` (`qd = 4`, `log2(qd) = 2`):
+    // Var(main,0) -> x^2 -> x^4 -> x^5
+    let nodes_deg5 = vec![
+        V7Node::Var { source: 1, next: false, col: 0 },
+        V7Node::Mul(0, 0),
+        V7Node::Mul(1, 1),
+        V7Node::Mul(2, 0),
+    ];
+    let c_deg5 = V7KeyCircuit {
+        main_width: 1,
+        preprocessed_width: 0,
+        preprocessed_height: 0,
+        max_constraint_degree: 5,
+        lookup_group_size: 1,
+        lookup_prefix_len: 1,
+        nodes: nodes_deg5,
+        zeros: vec![3],
+        lookups: vec![],
+    };
+    assert_eq!(validate_v7_circuit(3, &c_deg5).unwrap(), 5);
+    let vk_deg5 = compute_v7_vk_digest_64(&[c_deg5.clone()], &[5]);
+    let sys_deg5 = DecodedV7System {
+        params: V7FriParams {
+            log_blowup: 3,
+            cap_height: 0,
+            log_final_poly_len: 2,
+            max_log_arity: 2,
+            num_queries: 2,
+            commit_pow_bits: 0,
+            query_pow_bits: 0,
+            stage_1_pinning: true,
+        },
+        vk_digest_64: vk_deg5,
+        circuits: vec![c_deg5],
+        user_max_degrees: vec![5],
+        preprocessed_commit: None,
+        preprocessed_indices: vec![None],
+    };
+
+    // (A) `k = p - 3` (`(k + lb) mod p == 0`) MUST be rejected explicitly in `p2_ld_loop`!
+    let (pub_a, wit_a) =
+        build_hop3_p1_p2_prefix(&sys_deg5, &[true], &[Val::from_u64(GOLDILOCKS_ORDER - 3)]);
+    let err_a = run_micro_vm(&compiled.prog, &pub_a, &wit_a, &[], compiled.mem_size, 1 << 19)
+        .expect_err("P1(A): k = p - lb wraparound MUST fail");
+    assert!(
+        !err_a.contains("witness scalar tape exhausted") && !err_a.contains("witness Ext5 tape exhausted"),
+        "P1(A) must fail at p2_ld_loop k <= 32 guard: {err_a}"
+    );
+
+    // (B) `k = 28` (`k + lb = 31 <= 32`, but `k + lb + log2(qd) = 33 > 32`) MUST fail!
+    let (pub_b, wit_b) = build_hop3_p1_p2_prefix(&sys_deg5, &[true], &[Val::from_u64(28)]);
+    let err_b = run_micro_vm(&compiled.prog, &pub_b, &wit_b, &[], compiled.mem_size, 1 << 19)
+        .expect_err("P1(B): k + lb + log2(qd) = 33 > 32 MUST fail");
+    assert!(
+        !err_b.contains("witness scalar tape exhausted") && !err_b.contains("witness Ext5 tape exhausted"),
+        "P1(B) must fail at p2_ld_loop quotient-height guard: {err_b}"
+    );
+
+    // Positive control for (B): `k = 27` (`k + lb + log2(qd) = 32`) clears Phase 1 & Phase 2!
+    let (pub_b_ok, wit_b_ok) = build_hop3_p1_p2_prefix(&sys_deg5, &[true], &[Val::from_u64(27)]);
+    let err_b_ok = run_micro_vm(&compiled.prog, &pub_b_ok, &wit_b_ok, &[], compiled.mem_size, 1 << 19)
+        .expect_err("truncated witness tape exhausts in Phase 3/4");
+    assert!(
+        err_b_ok.contains("witness scalar tape exhausted")
+            || err_b_ok.contains("witness Ext5 tape exhausted"),
+        "Positive control k = 27 must clear Phase 1 & Phase 2 cleanly: {err_b_ok}"
+    );
+
+    // (C) Preprocessed circuit bounds (`prep_log_h < lfp` and `prep_log_h + lb > 32`):
+    let make_prep_sys = |prep_h: usize| -> DecodedV7System {
+        let c = V7KeyCircuit {
+            main_width: 1,
+            preprocessed_width: 1,
+            preprocessed_height: prep_h,
+            max_constraint_degree: 1,
+            lookup_group_size: 1,
+            lookup_prefix_len: 1,
+            nodes: vec![V7Node::Const(Val::ZERO)],
+            zeros: vec![0],
+            lookups: vec![],
+        };
+        assert_eq!(validate_v7_circuit(3, &c).unwrap(), 0);
+        let vk = compute_v7_vk_digest_64(&[c.clone()], &[0]);
+        DecodedV7System {
+            params: V7FriParams {
+                log_blowup: 3,
+                cap_height: 0,
+                log_final_poly_len: 2,
+                max_log_arity: 2,
+                num_queries: 2,
+                commit_pow_bits: 0,
+                query_pow_bits: 0,
+                stage_1_pinning: true,
+            },
+            vk_digest_64: vk,
+            circuits: vec![c],
+            user_max_degrees: vec![0],
+            preprocessed_commit: Some([0u64; 8]),
+            preprocessed_indices: vec![Some(0)],
+        }
+    };
+    // C1: `prep_h = 2` (`prep_log_h = 1 < lfp = 2`) rejected in Phase 1 (`ws=10`)!
+    let sys_c1 = make_prep_sys(2);
+    let (pub_c1, wit_c1) = build_hop3_p1_p2_prefix(&sys_c1, &[true], &[Val::from_u64(1)]);
+    let err_c1 = run_micro_vm(&compiled.prog, &pub_c1, &wit_c1, &[], compiled.mem_size, 1 << 19)
+        .expect_err("P1(C1): prep_log_h < lfp MUST fail in Phase 1");
+    assert!(
+        err_c1.contains("ws=10,"),
+        "P1(C1) must fail specifically at p1_has_prep_c (ws=10): {err_c1}"
+    );
+    // C2: `prep_h = 1 << 30` (`prep_log_h + lb = 33 > 32`) rejected in Phase 1 (`ws=10`)!
+    let sys_c2 = make_prep_sys(1usize << 30);
+    let (pub_c2, wit_c2) = build_hop3_p1_p2_prefix(&sys_c2, &[true], &[Val::from_u64(30)]);
+    let err_c2 = run_micro_vm(&compiled.prog, &pub_c2, &wit_c2, &[], compiled.mem_size, 1 << 19)
+        .expect_err("P1(C2): prep_log_h + lb = 33 > 32 MUST fail in Phase 1");
+    assert!(
+        err_c2.contains("ws=10,"),
+        "P1(C2) must fail specifically at p1_has_prep_c (ws=10): {err_c2}"
+    );
+    // Positive control C3: `prep_h = 4` (`prep_log_h = 2 == lfp`, `k = 2`) clears Phase 1 & Phase 2!
+    let sys_c3 = make_prep_sys(4);
+    let (pub_c3, wit_c3) = build_hop3_p1_p2_prefix(&sys_c3, &[true], &[Val::from_u64(2)]);
+    let err_c3 = run_micro_vm(&compiled.prog, &pub_c3, &wit_c3, &[], compiled.mem_size, 1 << 19)
+        .expect_err("truncated witness tape exhausts in Phase 3/4");
+    assert!(
+        err_c3.contains("witness scalar tape exhausted")
+            || err_c3.contains("witness Ext5 tape exhausted"),
+        "Positive control prep_h = 4 must clear Phase 1 & Phase 2 cleanly: {err_c3}"
+    );
+}

@@ -18,6 +18,22 @@ namespace CryptixTest.CertiAkita
 
 open Cryptix.CertiAkita
 
+-- Three columns of two rows, followed by a zero column. The row
+-- evaluation at 2 gives [3,5,7,0]. A change to column 1 disappears
+-- exactly on s₀ = 0 or s₁ = 1, hence 13 + 13 - 1 of the 169 points.
+private def checkColumns : Bool :=
+  let table := fun i => if i < 6 then Fin.ofNat 13 (i+1) else 0
+  let values : Vector (Fin 13) 3 := #v[3,5,7]
+  let altered := values.set 1 6
+  let samples := ColumnBatch.draws 13 2
+  let agrees := fun v s =>
+    mle (2 :: s) table == ColumnBatch.expected s (ColumnBatch.padded v)
+  samples.length == 169 && samples.all (agrees values) &&
+    samples.countP (agrees altered) == 25 &&
+    ColumnBatch.expected [4,5] (ColumnBatch.padded values) == 7
+
+#guard checkColumns
+
 -- Compare the real zkML headers before any version byte is read.
 open Cryptix.CertiWHIR.Zkml in
 #guard

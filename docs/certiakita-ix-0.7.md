@@ -9,8 +9,8 @@ the existing hash-only CertiWHIR routes available.
 
 | Route | Inputs and proof | Priority |
 | --- | --- | --- |
-| A · `F9 0D 00 07` | One-shard public aggregation-v7 → transparent constraint argument with Akita. Zero WHIR hops. | First IxVM implementation |
-| B · `F9 0E 00 07` | Private computation → one fast ZOOK proof of the v7 relation → transparent proof of its verification with Akita. | Co-primary IxVM route |
+| A · `F9 0D 00 07` | One-shard public aggregation-v7 → v7 verifier AIR → GKR and sum-check → Akita. Zero WHIR hops. | First IxVM implementation |
+| B · `F9 0E 00 07` | Private computation → one blinded WHIR proof → blinded-proof verifier AIR → GKR and sum-check → Akita. | Co-primary IxVM route |
 | C · zkML experiment | Open-weight native fp128 sum-check and Akita opening. Private weights require a hiding route. | Small parallel prototype alongside Gate 3 after Gate 1 |
 
 Start with **`fp128_dense`, k = 1** from the reference catalog. Keep k = 2
@@ -23,7 +23,7 @@ engineering from the Tier C1 knowledge-soundness target.
 
 The M23 D2 ladder is a control for performance comparisons. Neither A nor B
 pays for that ladder before wrapping. For B, start the sweep at **m = 22,
-b0 = 4** and measure both prover cost and the hashes the outer circuit must
+b0 = 4** and measure both prover cost and the hashes the outer AIR must
 verify. A smaller low-degree extension (LDE) can require more queries.
 
 Three results have separate release gates.
@@ -77,13 +77,14 @@ inputs. Leave the shared 0.6 checkout unchanged.
 ## Proof architecture
 
 ```text
-A   public v7 proof ───────────────────────────┐
-                                               ├─ prove verification with
-B   private inputs → blinded proof bytes b ─────┘  sum-check + Akita PCS
-                                                             │
-    expected public claim + pins + bounded outer envelope ────┘
-                             ↓
-             pure Lean verification → IxCC grounded ELF
+A   public v7 proof        → v7 verifier trace    ┐
+B   one blinded WHIR proof → ZOOK verifier trace  ┘
+                       ↓
+     commit trace with Akita → GKR/LogUp → AIR sum-check
+                       ↓
+     shift batching → column batching → Akita opening
+                       ↓
+     expected claim + pins + bounded envelope → Lean → IxCC
 
 C   native fp128 zkML sum-check → batched Akita MLE opening
 ```
@@ -92,8 +93,8 @@ C   native fp128 zkML sum-check → batched Akita MLE opening
 
 Let `x` fix the public claim, program, verification key, route, parameter
 and setup identities and application context. Specify `InnerOK(x,b)` by
-the **executed** byte verifier for the selected route. The outer constraint
-argument must enforce its acceptance. Committing to the bytes after
+the **executed** byte verifier for the selected route. The outer AIR
+must enforce its acceptance. Committing to the bytes after
 checking them on the host would leave the recipient without that evidence.
 
 1. Begin with a real `aggregation-v7-c` `CheckEnv` proof with one shard.
@@ -101,13 +102,13 @@ checking them on the host would leave the recipient without that evidence.
    rules. Derive the exact expected row via `PureStarkVerifier.aggrClaimsBytes`
    and digest via `V7PureVerifier.v7ClaimDigest64OfBytes`. Fix the allowed
    table, entry index, expected VK and program independently of proof bytes.
-   Share that pure derivation between the CLI, circuit and compiled verifier.
+   Share that pure derivation between the CLI, AIR public inputs and compiled verifier.
 2. **A** uses `Ix/Cert/MultiStark/V7PureVerifier.lean` and its
    `verifyV7EnvelopeBytes false` on the authenticated v7 root. Check the
    one-shard restriction explicitly. A separate raw adapter must prove
-   equivalence to `verifyProtocolV7Bytes`. Compare direct verification
-   with arithmetizing the accepting `PROG_VERIFY_BATCH_V7` trace. A trace
-   is private assignment material, with no intermediate WHIR opening.
+   equivalence to `verifyProtocolV7Bytes`. Build the accepting
+   `PROG_VERIFY_BATCH_V7` trace, check it against the byte verifier and
+   commit directly to its columns with Akita.
 3. **B** starts from the same verified relation. Evaluate the
    [v7 aggregation verifier AIR](../whir-prover/src/hop3_v7_aggr_air.rs)
    directly under a **new** ZOOK profile. Use
@@ -116,14 +117,18 @@ checking them on the host would leave the recipient without that evidence.
    [`prove_air_zk_seeded`](../whir-prover/src/hop4_air.rs) as the initial
    prover interface. Prove that the verifier enforces the complete pinned
    program, public bus, ROM, AIR/GKR, shifted openings, extra mask and
-   WHIR root equality. No additional transparent Hop 3 proof is produced.
+   WHIR root equality. The outer AIR must verify these blinded bytes.
+   The [existing WHIR verifier AIR](../whir-prover/src/hop4_whir_ver_air.rs)
+   takes a transparent proof as input. Extend its input program and
+   prove correspondence to the new ZOOK byte verifier. No additional
+   transparent Hop 3 proof is produced.
    A single `F9 02` v7-zk proof is a separate candidate, checked with
    `verifyV7EnvelopeBytes true`, its own VK, hiding proof and profile.
    Select the route publicly in advance. Never fall back on a private failure.
 4. Constrain the live length, canonical bytes and zero suffix of a fixed
-   public-size buffer. Prove every satisfying assignment gives accepted
-   bytes for the exact expected statement. Conversely, construct a satisfying
-   assignment from an honest accepted proof. Constrain all parser branches,
+   public-size buffer. Prove every valid AIR trace gives accepted
+   bytes for the exact expected statement. Conversely, construct a valid
+   trace from an honest accepted proof. Constrain all parser branches,
    reduction checks, transcript replay, grinding, lookups and padding.
 5. For B the wrapping process receives only `(x,b,u)`, where `b` is the
    final blinded proof and `u` independent fresh randomness. Reconstruct
@@ -188,7 +193,7 @@ joint privacy theorem remain separate gates.
 M22 at b0 = 4 reduces the first domain by 16× against b0 = 8. At qpow 32
 the unshared path count grows by about 36%. Select the fastest end-to-end
 profile at the required security level. Record inner proving milliseconds,
-actual BLAKE2b blocks by role, corresponding outer constraints, outer proving
+actual BLAKE2b blocks by role, corresponding AIR rows and lookups, outer proving
 milliseconds, peak memory and verifier time. Minimize measured total time
 and report the time/hash tradeoff. Avoid adding milliseconds to raw counts.
 A larger private proof is acceptable if the buffer is bounded and the final
@@ -255,124 +260,122 @@ and [Rust wire code](../whir-prover/src/wire.rs) reject retired M22 shapes
 under v2. Preserve those checks. Give the new internal blinder a separate
 identity and profile-specific byte limits, proof, pins and tests.
 
-## Outer argument and field choice
+## Native AIR, GKR and Akita
 
-Use a [Spartan-style R1CS reduction](https://www.microsoft.com/en-us/research/publication/spartan-efficient-and-general-purpose-zksnarks-without-trusted-setup/)
-as the first **size experiment**. The Akita PCS authenticates an evaluation
-of a committed table. The reduction supplies the proof that the table
-encodes an accepting verification. This is new work beyond the executable
-[one-fold profile](../Cryptix/CertiAkita.lean).
+Both IxVM routes use the same transparent outer argument. The program
+being proved differs. A checks a v7 proof. B checks a blinded WHIR proof.
+The prover commits to the verifier trace before any challenge, and the
+verifier checks the trace constraints and authenticates the resulting
+evaluations with Akita. Keep the PCS library independent of the AIR.
 
-- Lower the fixed verifier into rank-one constraints over Akita's native
-  `fp128_dense` field, starting with the canonical parser, one BLAKE2b
-  compression, one Goldilocks multiplication and one extension product.
-  Count constraints and witness cells on the actual WHIR path before
-  selecting a schedule. Produce the full trace from the same instrumented
-  semantics used for the correctness proof.
-- Keep Goldilocks and its quintic extension inside the checked computation.
-  Prove canonical 64-bit representations, limb ranges, carries, quotient
-  bounds and modular reduction. Represent extension elements in the
-  WHIR basis with `X^5 = 3`. Check byte order and word operations for
-  BLAKE2b, rejection sampling, query positions and Merkle paths. A raw
-  64-by-64 product may exceed the outer prime. A field equality without
-  integer bounds cannot establish the required word equation.
-- The paper's §4.1 uses extension degrees 1, 2 and 4. Its §3.1 embedding
-  requires the extension degree to divide a power-of-two ring factor.
-  Rust `fp64` uses `Prime64Offset59`, a different prime from Goldilocks.
-  A direct Goldilocks quintic PCS substitution has no matching profile here.
-  Rust `fp128` uses `Prime128Offset6A23801F` with degree one.
-- Commit once to the padded private assignment before drawing row
-  challenges. Check the randomized R1CS residual by cubic sum-check.
-  Bind the three matrix-vector evaluations, batch them with fresh
-  coefficients and use a quadratic sum-check over columns. Split the
-  public and private assignment halves. Derive every public coordinate
-  from `x`, then check one Akita MLE opening at the resulting private
-  point. Prove the reduction, including padding and degree bounds.
-- Initially evaluate the fixed public matrices directly. Measure time and
-  memory separately. For a succinct verifier, derive structured matrix
-  evaluations or use a proved preprocessing argument and count its bytes,
-  keys and assumptions. No unchecked matrix evaluations may come from
-  the prover. Reassess feasibility if this dominates IxCC verification.
+### From a committed trace to one opening
 
-### Constraint sizing decision
+Use [`verifyAirSectionTransparentWithSpec`](../Cryptix/CertiWHIR/Hop4Air.lean)
+and [the matching Rust prover](../whir-prover/src/hop4_air.rs) as the
+reference for the order of messages. Use a new fp128 implementation and
+transcript for the outer proof. Keep the existing WHIR wire format intact.
 
-Instrument both routes independently. Count arithmetic operations in the
-actual byte verifier, then lower representative complete subcircuits and
-count generated constraints, private cells and sparse matrix nonzeros.
-For BLAKE2b-512 include message loading, all rounds, rotations, XOR, carry
-checks, padding, Merkle paths, transcript calls and query derivation.
-Check the circuit trace against the reference after every phase. Repeat
-with real accepted and rejected inputs. Count the full circuit after
-lowering before choosing the backend.
+1. Bind the route, program, VK, public claim, layout, schedule and Akita
+   commitment to the transcript. The public bus entries must be derived
+   from the expected statement. Bind every auxiliary commitment before
+   sampling challenges that depend on it.
+2. Use GKR to check the rational LogUp identity for the public bus and
+   lookups. Check the denominator and derive the leaf evaluation point.
+   The AIR sum-check ties those leaf claims and the randomized trace
+   residual to evaluations of current and shifted columns. Prove the
+   degree bound for each gate in the new field.
+3. Batch the shifts to one row point `z` and check the weighted claim
+   against the supplied column targets. The existing four-bank layout
+   reads 80 current and 40 shifted values and ends with 20 targets at
+   one point. Derive these counts from the chosen AIR for each route.
+4. For one dense table, place the row bits first and the column bits
+   last. If `T` contains `2^t` rows, column `j` starts at `j * 2^t`.
+   Bind the ordered targets `v[j]` before drawing a fresh column point
+   `s`. Check the Akita opening of **the original commitment** at
+   `(z,s)` against the multilinear evaluation at `s` of the target vector
+   padded with zeros. Compute this expected value in the verifier.
+   Use [`Packing.mle_append` and `Packing.collapse_at`](../Cryptix/CertiAkita/Packing.lean)
+   for the row-first packing identity. Prove the error bound for the
+   random column check and the padding semantics. If the application depends on globally
+   zero unused cells, enforce that property in the trace relation.
+5. Prove that extracting a satisfying committed trace yields bytes
+   accepted by `InnerOK(x,b)` for the same `x`. Test changes to the
+   program, public bus, shift mapping, target order, point, padding,
+   commitment and claim independently. The one-opening design depends
+   on a single table and a common row point. Account explicitly for any
+   additional tables, setup openings or points.
 
-| Observed scale | Decision |
-| --- | --- |
-| Up to 2²⁷ constraints and 2²⁷ witness cells | Prototype plain R1CS. At 16 bytes per field element the witness alone fits in 2 GiB. |
-| Between 2²⁷ and 2²⁹ on either axis | Compare direct and lookup-assisted encodings on the same traces. Measure memory, verifier work, number of openings and proof bytes. |
-| At least 2²⁹ on either axis | Prototype byte XOR, range and carry tables using LogUp or Lasso-style checks. Count table commitments, extra sum-checks, openings and proof obligations. Reassess before building the full prover. |
+### Field and trace costs
 
-Count padded variables separately from constraints. A smaller inner LDE
-does not reduce the size of a fixed verifier trace. Only reductions in
-checked work, or a more efficient layout, can make that trace fit.
+Use native fp128 for the outer AIR, GKR, batching and Akita. The inner
+verifier still computes Goldilocks and quintic extension arithmetic.
+Akita's current embedding requires the extension degree to divide a
+power-of-two ring factor. The Rust fp64 prime also differs from Goldilocks.
+A change of the PCS call alone would leave incompatible evaluations.
+
+Constrain canonical limbs, ranges, carries, quotients and reduction,
+including the WHIR basis `X^5 = 3`. A 64-by-64 product can exceed the
+outer modulus. Check BLAKE2b word loading, XOR, rotations, carries, padding,
+Merkle paths, transcript calls and challenge derivation. Test the native
+verifier and AIR on the same accepted and rejected inputs, phase by phase.
+
+For each route record live and padded rows, trace width, lookup table
+occupancy, bus and memory events, maximum gate degrees, number of openings
+and peak memory. Include the cost of the hash and field gadgets. Measure
+the outer trace height `t` separately from the inner WHIR parameter `m`.
+The M22 blinder sets no upper bound on `t`.
 
 ## Size and performance experiment
 
-The [Rust schedule catalog](https://github.com/LayerZero-Labs/akita/blob/3bb2915cf2d9064ce027b0d491f6df9517d7f5a6/artifacts/schedule-catalog.tsv)
-provides estimates. Its generator calls `expanded_schedule_proof_estimate_bytes`.
-Paper Table 5 excludes the commitment. Neither source measures this Ix
-composition. Use the catalog to decide what to prototype, then replace
-estimates with exact serialized lengths.
+Start with the actual message counts of the transparent 20-column
+[Lean AIR verifier](../Cryptix/CertiWHIR/Hop4Air.lean). The following
+worksheet assumes those counts survive the field port, with 16 bytes
+per fp128 scalar. It gives a budget for the first prototype. Measure
+each route again once the new AIR shape and encoding exist.
 
-For an initial worksheet reserve 512 B for envelope fields, identifiers,
-transcript metadata, lengths and nonces, plus 256 B for one public
-commitment, following the Rust book's [compression profile](https://github.com/LayerZero-Labs/akita/blob/3bb2915cf2d9064ce027b0d491f6df9517d7f5a6/book/src/how/commitment.md).
-Model a single R1CS system padded to `2^r` constraints and a witness of
-`2^n` field elements. Assume one compressed degree-3 message per row bit,
-one degree-2 message per column bit including the half selector, three
-matrix-vector evaluations and one witness evaluation. At 16 B per scalar
-this is `16 × (3r + 2(n + 1) + 4)` bytes. Count anything else separately.
+For even `t` the GKR tree has `k = (t + 2) / 2` four-way layers. It
+sends one initial denominator, five coefficients per round at depths
+`0, 2, …, 2k-2` and eight child values per layer. The AIR sends
+`5(t-2)` coefficients and 120 evaluations. Shift batching sends
+`2t` coefficients and 20 targets. The column point and expected value
+are derived locally. Thus the scalar messages occupy
+`16 × (1 + 5k(k-1) + 8k + 5(t-2) + 120 + 2t + 20)` bytes.
+For odd `t` use the binary first layer from `gkrLayerSchedule`.
 
-| Single dense table | Catalog PCS estimate | Reduction at r = 32 | Modeled envelope | Remaining through 99,999 B |
-| --- | ---: | ---: | ---: | ---: |
-| 2²⁴ | 76,204 | 2,400 | 79,372 | 20,627 |
-| 2²⁶ | 77,707 | 2,464 | 80,939 | 19,060 |
-| 2²⁸ | 78,203 | 2,528 | 81,499 | 18,500 |
-| 2³⁰ | 79,324 | 2,592 | 82,684 | 17,315 |
-| 2³² | 79,556 | 2,656 | 82,980 | 17,019 |
+A single column-packed table needs at least `t + 5` variables for 20
+columns. Use the next available dense row in the [pinned Rust catalog](https://github.com/LayerZero-Labs/akita/blob/3bb2915cf2d9064ce027b0d491f6df9517d7f5a6/artifacts/schedule-catalog.tsv)
+and pad the column axis. These examples use 64 column slots. The PCS
+column is the catalog's opening estimate. The remaining allowance must
+cover the commitment, envelope, additional disclosures, work and any
+difference between the estimated and serialized opening.
 
-Reproduce the table against the pinned checkout with this command.
+| Outer log rows `t` | Catalog variables | AIR/GKR scalar bytes | PCS estimate | Remaining through 99,999 B |
+| ---: | ---: | ---: | ---: | ---: |
+| 20 | 26 | 14,544 | 77,707 | 7,748 |
+| 22 | 28 | 16,656 | 78,203 | 5,140 |
+| 24 | 30 | 18,928 | 79,324 | 1,747 |
+| 26 | 32 | 21,360 | 79,556 | −917 |
 
-```sh
-awk -F '\t' '
-  $1 == "fp128_dense" && $2 ~ /^final=(24|26|28|30|32):1;precommitted=$/ {
-    n = substr($2, 7, 2)
-    reduction = 16 * (3 * 32 + 2 * (n + 1) + 4)
-    total = 512 + 256 + $6 + reduction
-    print n, $6, reduction, total, 99999 - total
-  }' ~/projects/akita/artifacts/schedule-catalog.tsv
-```
+At `t = 22` the padded table alone occupies 4 GiB if fully materialized.
+At `t = 26` the model already misses the cap before adding the commitment.
+Recompute the budget when widths, degrees, repetitions, challenge fields
+or the schedule change. Inspect whether unused columns can be implicit
+in the prover while preserving the committed table.
 
-The illustrative `2^28` row requires 4 GiB for the uncompressed witness
-alone. At `2^32` that becomes
-64 GiB, before matrices, proving scratch space or WHIR. The row count is
-also hypothetical. Profile the exact number of BLAKE2b blocks, extension
-operations, field reductions and parser steps. Record bypass-free positive
-verification and the following costs for the same fixture.
+Record the following for each real fixture.
 
-- Count header, commitments, both sum-checks, evaluations, canonical
-  Akita payload, setup openings, nonces, padding and any detached data
-  needed for verification. Account for every byte once. Report shared
-  static setup and verifier key sizes, cold generation and load times.
-- Report wall time, peak RAM and VRAM, CPU or GPU model, number of
-  nonce attempts, sample count, p50, p95 and maximum sizes, and reject
-  and abort counts. Compare against producing and verifying the original
-  bound D2 proof on the same machine. Measure native Lean and IxCC
-  separately. Disclose the verifier work of any linear scan.
-- Keep the same security objective across comparisons. If the profile
-  needs larger challenges, repetitions, matrix openings or extra PCS
-  tables, charge them before deciding whether the route fits. Require
-  the actual maximum or an enforced cap plus quantified honest aborts.
-  A successful parser size check alone cannot show that honest proofs fit.
+- Serialize the full envelope. Count header, commitments, GKR, AIR and
+  shift messages, column evaluations, Akita proof, setup openings, nonces,
+  padding and detached proof data once. Report reusable setup and VK sizes
+  and cold generation and load times separately.
+- Compare end-to-end time and bytes with the existing bound D2 route on
+  the same inputs and hardware. Separate blinding, trace construction,
+  commitment, sum-checks, opening and verification. Report Lean and IxCC
+  separately. Record peak RAM and VRAM, nonce attempts, sample count,
+  p50, p95, maximum sizes and reject and abort counts.
+- Keep the security objective fixed. Require an enforced size limit and
+  quantify honest aborts if the worst-case size can exceed it. Show that
+  actual honest production proofs fit and verify.
 
 ## Gate 6 — privacy and soundness obligations
 
@@ -429,6 +432,11 @@ and fixed-message uniqueness theorem are starting points. The production
 PCS additionally needs schedule-correct decoding, opening knowledge
 soundness and its Fiat–Shamir theorem for the concrete transcript.
 
+For A and B prove the GKR public bus invariant, the LogUp leaf equations,
+AIR residual and shift identities, and the reduction from column claims
+to the packed opening. Bind all stages to the same trace and account for
+their joint errors in the actual Fiat–Shamir transcript.
+
 Use a named outer extractor that recovers an accepting inner proof, or
 an equally strong proved reduction to the inner security game. Mere
 existence of some accepting string does not transfer computational
@@ -463,19 +471,19 @@ re-exported by `Ix/Crypto/Blake2b512.lean`. Keep the reference
 The new Ix profile needs a distinct transcript specification on both sides.
 
 - Assign fresh 16-byte personalization strings for setup, profile,
-  statement, wrapper sum-checks, Akita commitment and opening, folding,
+  statement, GKR, AIR, shifts, column batching, Akita commitment and opening, folding,
   and sampling. Prove lengths and disjointness against the current 56
   blocks and each other. Preserve the current tags and alias exports.
 - Specify length-delimited fields, little-endian canonical scalars, role,
   phase, level, request, coordinate, retry and block counters. Bind version,
-  security model, setup seed and registry, expected circuit and VK, claim,
+  security model, setup seed and registry, expected AIR program and VK, claim,
   public context, inner-profile digest and Akita row digest before the first
   relevant challenge. Use separate setup and Fiat–Shamir namespaces.
 - [BLAKE2b-512 emits 64 bytes](https://www.rfc-editor.org/rfc/rfc7693.html#section-1).
   Specify indexed output expansion and unbiased rejection with a bounded
   failure path. Pin counter widths, overflow rejection and byte consumption.
   Prove that setup prefixes agree, retries keep all preceding messages fixed,
-  and native and circuit transcript replay agree. Cross-check Lean, Rust
+  and native and AIR transcript replay agree. Cross-check Lean, Rust
   and independent hash vectors. Revisit the oracle model for the new framing.
 - Keep `F9 06..0C` for the [existing zkML payloads](../zkml-whir/src/lib.rs).
   [CertiAkita](../Cryptix/CertiAkita/Tags.lean), `Ix/TagRegistry.lean`
@@ -557,7 +565,7 @@ specifies the additional theorem for the production target.
 | 0 · Foundation | Pin the siblings, reserve the tags, keep existing decoders closed, and test the small reference through serialized verification. Commit the two repositories separately. |
 | 1 · General PCS | Follow the [PCS proof plan](certiakita-plan.md) for general dimensions, ranks, folds, projection and schedule handling. Replay the original Rust transcript and wire format on pinned positive and negative vectors before adding the BLAKE2b-512 profile. |
 | 2 · IxCC smoke | In parallel with Gate 1, compile the existing reference verifier. Replace the fixture with full fp128 inputs when available and check the final ELF again after integration. |
-| 3 · Sizing | Once the PCS is available, measure A and B independently. Prioritize a real one-shard input, the M20/M22 grid, low-blowup ZOOK versus v7-zk, and exact direct versus lookup-assisted constraint counts. |
+| 3 · Sizing | Measure the two verifier AIRs independently on a real one-shard input. Record trace geometry, lookups, GKR and sum-check traffic, packed table size and serialized bytes. Compare low-blowup ZOOK at M20/M22 with v7-zk and keep D2 as the end-to-end control. |
 | 4 · Prover and integration | Keep a CPU reference. Compare the pinned Rust implementation and pure verifier. Add Blackwell sm_120 acceleration for CRT/NTT, Ajtai products and sum-checks only with differential tests. Bind the chosen profiles to the CLI and final Route D entry. |
 | 5 · zkML experiment | In parallel with Gate 3, implement one open-weight fp128 matmul and its native MLE opening. Expand only after the first measured comparison. A/B retain release priority. |
 | 6 · Proof closure | Develop proofs with each component. Require the exact acceptance theorem, explicit security budget, B simulator and non-vacuity checks before allowing any production or privacy claim. |
@@ -580,9 +588,9 @@ and tests. Carry the existing integer relation, quantization, signed
 ranges, scales and overflow bounds into the new field. Recompute all
 challenges, points, commitments and opening claims in that field. The
 current Goldilocks quintic transcript cannot be reused as fp128 scalars.
-This experiment avoids putting WHIR Merkle verification into an outer
-R1CS. It still needs transcript hashing and a proof binding the model
-commitment to the intended weights. Measure against the same shape,
+The matmul sum-check feeds Akita directly. It needs transcript hashing
+and a proof binding the model commitment to the intended weights.
+Measure against the same shape,
 hardware and security target, including offline and per-query costs.
 Defer batching, jagged layouts and private weights until this works.
 

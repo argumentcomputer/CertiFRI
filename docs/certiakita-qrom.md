@@ -112,9 +112,12 @@ a particular accepted proof is true.
    initial states, auxiliary registers and adaptive statement choices.
    Prove that acceptance of a false Ix claim is covered by the bounded
    event. For knowledge soundness give the extractor, runtime, joint
-   distribution and failure event. Compose the PCS, Spartan, and inner
-   proof results on the same public statement. Route B also needs a
-   separate joint-view privacy theorem for its exact WHIR hop.
+   distribution and failure event. Compose the PCS with the
+   [AIR and GKR reduction](certiakita-ix-0.7.md#native-air-gkr-and-akita)
+   and inner verifier on the same public statement. Include the LogUp
+   checks, shift and column batching, and the link between the extracted
+   trace and accepted inner bytes. Route B also needs a separate joint-view
+   privacy theorem for its exact WHIR hop.
 4. **Close the total bound.** Include verifier queries in `Nv` and all
    adversary queries in `Q`. Prove a useful range and the total curve
    above, accounting for shared-oracle composition and every computational

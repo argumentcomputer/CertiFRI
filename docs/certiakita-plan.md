@@ -2,7 +2,8 @@
 
 The [Ix 0.7 integration plan](certiakita-ix-0.7.md) covers direct
 transparent proving, the M20/M22 one-hop WHIR blinding experiment,
-the BLAKE2b-512 wrapper, the proof budget and the IxCC verifier.
+the native AIR and GKR reduction to Akita, the BLAKE2b-512 transcript,
+the proof budget and the IxCC verifier.
 
 Implement [Akita, ePrint 2026/1983](https://eprint.iacr.org/2026/1983)
 as a library in Cryptix. The 179-page download `2026-1983.pdf` and

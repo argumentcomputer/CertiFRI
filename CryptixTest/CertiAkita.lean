@@ -2,6 +2,10 @@ import Cryptix.CertiAkita
 import CryptixTest.CertiAkita.Interactive
 import CryptixTest.CertiAkita.Recursion
 import CryptixTest.CertiAkita.RustQuickstart
+import CryptixTest.CertiAkita.FoldExtract
+import CryptixTest.CertiAkita.FoldRows
+import CryptixTest.CertiAkita.FusedTree
+import CryptixTest.CertiAkita.TerminalExtract
 import CryptixTest.CertiAkita.WhirCandidates
 import Cryptix.CertiWHIR.Zkml.JaggedPcs
 import Cryptix.CertiWHIR.Zkml.ThalerSumcheck

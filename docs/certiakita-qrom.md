@@ -131,7 +131,9 @@ a particular accepted proof is true.
 
 Publish the Mode `0x03` stdin ELF with embedded certificate, `bin.ixe`
 and `thm.ixe`. Independently authenticate the expected target, environment
-root, BLAKE3 digest of the anonymous theorem envelope and theorem address.
+root, B2M16 digest of the anonymous theorem envelope and theorem address.
+In Ix 0.7 each is 64 bytes. The `Address.blake3Pure` compatibility name
+in the Route D theorem resolves to `Address.b2m16Pure` on this branch.
 Review the statement at that address and its complete binder inventory.
 Reject unreviewed pins supplied alongside the artifact. Check the Lean
 kernel replay, standard axioms, and reachable primitives. Exercise both
@@ -140,12 +142,14 @@ success and rejection using the same stdin bytes in Lean and the ELF.
 From the matching IxCC checkout, the final independent check is
 
 ```sh
-lake env lean --run tools/VerifyRouteD.lean "$elf" "$bin" "$thm" \
+lake env lean --run tools/VerifyRouteD.lean --max-total-bytes 167772160 \
+  "$elf" "$bin" "$thm" \
   "$target" "$envRoot" "$thmDigest" "$theorem"
 ```
 
-Require exit zero. Route D connects a modeled successful execution
-printing `#1` to the pinned theorem's conclusion on those exact stdin
+The explicit limit is for the checked binary environment, independent of
+the 100,000-byte proof cap. Require exit zero. Route D connects a modeled
+successful execution printing `#1` to the theorem's conclusion on those exact stdin
 bytes. A closure-only run exits 5 on success. It omits the executable
 and ABI checks. Include negative controls for each pin, altered executable
 or closure bytes, wrong VK and claim, cross-profile replay and trailing
@@ -226,6 +230,17 @@ make arbitrary algebraic commitments extractable.
    and Route D theorem to those same accepted bytes.
 
 ## What Lean has checked in this review
+
+[`ColumnBatch.false_target_bound`](../Cryptix/CertiAkita/ColumnBatch.lean)
+counts the uniform column challenges on which a fixed false target
+vector could agree with the true opening. The bound is `n/q` for
+`n` coordinates over a field of order `q`. The 20-column example pads
+to 64 slots and gives `6/q`. This bound alone is too large for the
+sufficient flip budget below at the initial fp128 profile. Account for
+this term in the full transcript proof, including any strengthening
+of the sampling profile. The lemma assumes a fixed table and fixed
+targets. The commitment and quantum oracle arguments must justify
+that use in the deployed protocol.
 
 [`scripts/CheckAkitaQrom.lean`](../scripts/CheckAkitaQrom.lean) is a
 standalone research check. After building the test and proof dependencies,

@@ -294,10 +294,12 @@ transcript for the outer proof. Keep the existing WHIR wire format intact.
    `s`. Check the Akita opening of **the original commitment** at
    `(z,s)` against the multilinear evaluation at `s` of the target vector
    padded with zeros. Compute this expected value in the verifier.
-   Use [`Packing.mle_append` and `Packing.collapse_at`](../Cryptix/CertiAkita/Packing.lean)
-   for the row-first packing identity. Prove the error bound for the
-   random column check and the padding semantics. If the application depends on globally
-   zero unused cells, enforce that property in the trace relation.
+   [`ColumnBatch.packed` and `ColumnBatch.twenty_columns`](../Cryptix/CertiAkita/ColumnBatch.lean)
+   prove the row-first identity and a `6/q` bound for six fresh uniform
+   column coordinates when a fixed target is wrong. Prove that the
+   transcript meets the necessary independence or reduction conditions.
+   If the application depends on globally zero unused cells, enforce
+   that property in the trace relation.
 5. Prove that extracting a satisfying committed trace yields bytes
    accepted by `InnerOK(x,b)` for the same `x`. Test changes to the
    program, public bus, shift mapping, target order, point, padding,
@@ -515,12 +517,46 @@ and typed acceptance at a fixed point. The example uses the 175-byte
 modulo-13 reference input, with no Ix claim or production profile.
 
 The `--build` experiment uses `ix-compile` and the checked natural number
-library. The executable closure currently contains 17,215 constants and
-occupies 137,666,524 bytes, above the Mode `0x03` 64 MiB limit. The
-anonymous theorem exporter separately reports an environment mismatch
-after serialization. The independent checker also requires the branch's
-`IxCCCorrect.Ep1Bridge.CellsShipped` build to pass. Keep the original
-admission checks and limits in place. There is no certified Akita ELF.
+library. The Akita harness sets a 160 MiB binary environment budget for
+the compiler, certificate replay, executable verification and Route D.
+The default Route D binary limit remains 64 MiB. The independent theorem
+limit stays at 128 MiB. Both are separate from proof size on the wire.
+
+| CPU export | Constants | Bytes |
+| --- | ---: | ---: |
+| Reference verifier without explicit library seeds | 5,555 | 11,744,236 |
+| EP1 compact claim verifier without explicit library seeds | 7,982 | 17,480,741 |
+| Checked `IxCC.NatEntry.mul_eqn` alone | 12,520 | 114,339,037 |
+| Checked natural number seeds used by the smoke test | 15,990 | 134,844,657 |
+| Binary environment with the byte-specific slice equation | 17,233 | 137,709,780 |
+| Anonymous theorem environment with the same equation | 18,335 | 80,097,324 |
+
+The first four rows isolate dependencies at the original smoke revision.
+They overlap and cannot be summed. Omitting the checked equations would
+leave missing library entries. Two small tests reproduce the independent
+export issues without any Akita imports. `Tests/Ix/RoleCompile.lean`
+exports `def keep (b : Bool) := b` with `--anon` and verifies the single
+anonymous name at index zero. `Tests/Ix/Compile/Equations.lean` isolates
+a recursive `Fin` sampler with a proof applied under a local let and
+checks the generated equation against Lean's by definitional equality.
+The parallel boxing regression in `IxCC/IxCCTests/PackedCellsTests.lean`
+checks that distinct trie positions keep their own function bodies.
+
+At Ix revision `3b440a8193`, `Tests/Ix/Compile/StringEquations.lean`
+exercises a closure that uses both byte and 64-bit limb slices. A single
+polymorphic extraction loop had lost the packed limb layout after type
+erasure. The exporter produces a kernel-checked equation for the byte
+operation. Both types now retain their own loops. The stock layout
+validator accepted the 321-function smoke program.
+
+The native `VerifyRouteD.lean --closures-only` check admitted this
+theorem and established that the binary environment agrees with its
+reading inside the theorem environment. It returned 5, the expected
+partial success code. Each of four independently substituted pins gave
+exit 3. The closure test covers neither the ELF nor the stdin ABI.
+Run the full check with the reviewed target, environment, theorem
+envelope digest and theorem address, in that order.
+
 The [artifact contract](certiakita-qrom.md#what-an-ix-verifier-artifact-must-establish)
 specifies the additional theorem for the production target.
 

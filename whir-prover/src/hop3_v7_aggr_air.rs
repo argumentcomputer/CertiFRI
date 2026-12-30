@@ -75,7 +75,7 @@ pub const HOP25_TILING2_V7_A_VK64_HEX: &str = "73178818f77af25faa353ff21620bff6c
 /// Pinned Option 1A (`DOM_V7_VK_AUTH`) `aggregation-v7-c` authenticated VK digest from `ix-0.6/tools/formal-aiur.keys`.
 pub const AGGREGATION_V7_C_VK64_HEX_OPT: Option<&str> = Some("e3b8063c8e78497fd16109232192df21ba66b9aa5c36f04e207e2c3aa92dfbf521a56047d3c328ffe2d2968d290a3df0e4ba5f110d05c3f5f635011579bf4c31");
 /// Pinned Option 1A (`DOM_V7_VK_AUTH`) `hop25-tiling2-v7-c` (`FixedHopV7Full` narrow-tiling shrinker for `aggregation-v7-c`) authenticated VK digest from `ix-0.6/tools/formal-aiur.keys`.
-pub const HOP25_TILING2_V7_C_VK64_HEX_OPT: Option<&str> = Some("aa498ac37b9ad9e36ab8cb83306b1c587dd520c0f663f24ad40116e86eda9626f53be16264fff9253ca71d1be0658e8120e0c5d0d97f88255851ea136958c32d");
+pub const HOP25_TILING2_V7_C_VK64_HEX_OPT: Option<&str> = Some("d71fa72361d01287305ac691f01614bd13d5b893440cde3cb5f680e07ba46f0608b1437ecf388c94ef99bda75d6ed409a13755cf906218ba59303b180c0a9698");
 
 /// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) ROM length (`§8.7`).
 pub const HOP3_CDHZ25_PROG_ROM_LEN: usize = 24_776;

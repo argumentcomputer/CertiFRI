@@ -99,7 +99,7 @@ narrow-tiling shrinker for `aggregation-v7-c`) authenticated VK digest
 (from `ix-0.6/tools/formal-aiur.keys` `hop25-tiling2-v7-c-vk64`). -/
 def pinnedHop25Tiling2V7CVk64 : Digest64 :=
   digest64OfHex
-    "aa498ac37b9ad9e36ab8cb83306b1c587dd520c0f663f24ad40116e86eda9626f53be16264fff9253ca71d1be0658e8120e0c5d0d97f88255851ea136958c32d"
+    "d71fa72361d01287305ac691f01614bd13d5b893440cde3cb5f680e07ba46f0608b1437ecf388c94ef99bda75d6ed409a13755cf906218ba59303b180c0a9698"
 
 /-- Optional Option 1A (`Blake2bDomain.v7VkAuth`) `aggregation-v7-c` authenticated VK slot. -/
 def pinnedAggregationV7CVk64? : Option Digest64 := some pinnedAggregationV7CVk64

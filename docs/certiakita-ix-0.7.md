@@ -528,8 +528,8 @@ limit stays at 128 MiB. Both are separate from proof size on the wire.
 | EP1 compact claim verifier without explicit library seeds | 7,982 | 17,480,741 |
 | Checked `IxCC.NatEntry.mul_eqn` alone | 12,520 | 114,339,037 |
 | Checked natural number seeds used by the smoke test | 15,990 | 134,844,657 |
-| Binary environment with the byte-specific slice equation | 17,233 | 137,709,780 |
-| Anonymous theorem environment with the same equation | 18,335 | 80,097,324 |
+| Binary environment with the byte-specific slice and read equations | 17,236 | 137,718,283 |
+| Anonymous theorem environment with the same equations | 18,338 | 80,104,345 |
 
 The first four rows isolate dependencies at the original smoke revision.
 They overlap and cannot be summed. Omitting the checked equations would
@@ -549,16 +549,62 @@ erasure. The exporter produces a kernel-checked equation for the byte
 operation. Both types now retain their own loops. The stock layout
 validator accepted the 321-function smoke program.
 
+Ix revision `10574de650` addresses the subsequent `checkArrL: notOpaque`
+refusal. Lean's default `GetElem?` dictionary contains the partial
+indexing method as well as the optional read. Only the former reaches
+`String.Internal.append` through the panic formatter. For plain optional
+byte reads, the exporter produces reflexivity proofs of the equations
+using the optional method directly. The unchanged grounding check then
+passes all 31 array conditions. Custom dictionaries and pre-existing
+equations retain their behavior.
+
 The native `VerifyRouteD.lean --closures-only` check admitted this
 theorem and established that the binary environment agrees with its
 reading inside the theorem environment. It returned 5, the expected
 partial success code. Each of four independently substituted pins gave
-exit 3. The closure test covers neither the ELF nor the stdin ABI.
-Run the full check with the reviewed target, environment, theorem
-envelope digest and theorem address, in that order.
+exit 3. A one-byte alteration of either environment or of the ELF was
+also rejected. The closure test omits the executable and ABI checks.
+
+### Reference artifact result
+
+**Full Route D passed with exit 0** for the modulo-13 smoke verifier.
+The CPU run used Ix `10574de650`, Cryptix `4008683` and Lean 4.37.1.
+The Mode `0x03` x86-64 ELF is 184,448,472 bytes with its certificate
+embedded. The separate replay certificate is 45,240,876 bytes.
+`ixcc check-cert` passed replay. Both `ixcc verify-exe` and the
+independently linked `IxCC/tools/VerifyRouteD.lean` passed grounding.
+The ELF and Lean agreed on all five fixtures. Only the honest 175-byte
+input printed `#1`. The other inputs changed the commitment, claim,
+response or length. Each returned `#0`.
+
+The theorem is `Ix.Cert.Akita.verifyIxAkitaSmoke_accepts` in
+`Ix/Cert/Akita/VerifyPinnedSound.lean`. A modeled exit 0 printing `#1`
+establishes its conclusion for the actual stdin bytes. This milestone
+covers the reference byte interface. The fp128 verifier, Ix claim,
+production proof size, knowledge soundness and privacy remain open.
+
+From the Ix root, the build command deliberately returns 5 for a
+successful build without the independent Route D check. The second
+command takes four independently authenticated 64-byte addresses as
+hexadecimal strings. Only its exit 0 completes the artifact check.
+
+```sh
+bash Scripts/Akita/build-smoke.sh --build
+bash Scripts/Akita/build-smoke.sh --route-d "$target" "$envRoot" "$thmDigest" "$theorem"
+```
+
+The review copy lives under `.lake/akita-smoke/` in the isolated Ix
+worktree. Its `review-pins.txt` lists candidate addresses in that order.
+The artifact and those values were produced in the same experiment.
+An independent consumer must authenticate them before relying on them.
+The broader branch trust-ledger audit remains open. The 11 affected
+IxCC file pins match, with 72 other inherited file mismatches reported
+separately in `ixcc-inherited.tsv`.
 
 The [artifact contract](certiakita-qrom.md#what-an-ix-verifier-artifact-must-establish)
 specifies the additional theorem for the production target.
+
+### Production verifier requirements
 
 1. In the **Ix application**, define a monomorphic
    `verifyIxAkitaPinned (stdin : ByteArray) : Bool`. First compile the
@@ -600,7 +646,7 @@ specifies the additional theorem for the production target.
 | --- | --- |
 | 0 · Foundation | Pin the siblings, reserve the tags, keep existing decoders closed, and test the small reference through serialized verification. Commit the two repositories separately. |
 | 1 · General PCS | Follow the [PCS proof plan](certiakita-plan.md) for general dimensions, ranks, folds, projection and schedule handling. Replay the original Rust transcript and wire format on pinned positive and negative vectors before adding the BLAKE2b-512 profile. |
-| 2 · IxCC smoke | In parallel with Gate 1, compile the existing reference verifier. Replace the fixture with full fp128 inputs when available and check the final ELF again after integration. |
+| 2 · IxCC smoke | The small reference ELF passed Route D. Replace the fixture with full fp128 inputs when available, bind the public Ix claim and check the final ELF again after integration. |
 | 3 · Sizing | Measure the two verifier AIRs independently on a real one-shard input. Record trace geometry, lookups, GKR and sum-check traffic, packed table size and serialized bytes. Compare low-blowup ZOOK at M20/M22 with v7-zk and keep D2 as the end-to-end control. |
 | 4 · Prover and integration | Keep a CPU reference. Compare the pinned Rust implementation and pure verifier. Add Blackwell sm_120 acceleration for CRT/NTT, Ajtai products and sum-checks only with differential tests. Bind the chosen profiles to the CLI and final Route D entry. |
 | 5 · zkML experiment | In parallel with Gate 3, implement one open-weight fp128 matmul and its native MLE opening. Expand only after the first measured comparison. A/B retain release priority. |

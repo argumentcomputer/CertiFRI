@@ -3,8 +3,8 @@
 #
 #   scripts/ci.sh lean-build    that no Lean source sets maxHeartbeats or synthInstance.max* or
 #                               uses native_decide, sorry or implemented_by; Cryptix and
-#                               CryptixTest, then CryptixProofs (CertiFRI + CertiWHIR),
-#                               with warnings as errors (a `sorry` fails the build),
+#                               CryptixTest, then CertiAkita, CertiWHIR and CertiFRI
+#                               proofs with warnings as errors (a `sorry` fails the build),
 #                               the fixture checks of the proofs (`CryptixProofsFixtures`), and
 #                               that every axiom pin under Audit128/ has a statement lock
 #   scripts/ci.sh leanchecker   replay every module of Cryptix and CryptixProofs
@@ -28,6 +28,7 @@ step() {
       lake build --wfail Cryptix CryptixTest
       cd "$root/Proofs"
       lake exe cache get
+      lake build --wfail CryptixProofs.CertiAkita
       lake build --wfail CryptixProofs.CertiWHIR
       lake build --wfail CryptixProofs.CertiFRI
       lake build --wfail CryptixProofsFixtures

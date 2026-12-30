@@ -56,6 +56,19 @@ witness claim, then all terminal partials and the two response elements.
 The parser checks the size before decoding and rejects noncanonical
 scalar representatives. No serialized challenge or schedule is accepted.
 
+### Interactive extraction
+
+The [one-fold result](certiakita-qrom.md#the-one-fold-interactive-result)
+uses four executable-library modules and a separate Mathlib proof package.
+
+| Component | Kernel-checked result |
+| --- | --- |
+| [TerminalExtract](../Cryptix/CertiAkita/TerminalExtract.lean) | Accepted neighboring sign challenges with common images and partials reconstruct the terminal table and its evaluation. An invertible determinant implies response uniqueness. |
+| [FusedTree](../Cryptix/CertiAkita/FusedTree.lean) | A complete Boolean tree with shared message prefixes forces a selected row through the actual fused checks. |
+| [FoldRows](../Cryptix/CertiAkita/FoldRows.lean) | On a fixed table with checked canonical paths and bounds, testing the nine scalar rows at four points recovers the ring equations. |
+| [FoldExtract](../Cryptix/CertiAkita/FoldExtract.lean) | A chain of neighboring responses with matching paths yields a weak opening. The two recomputed payloads and the MLE of the decoded grid match the original statement. |
+| [CryptixProofs.CertiAkita](../Proofs/CryptixProofs/CertiAkita.lean) | The recorded quantum experiment composes the above results on ordinary interactive proof bytes. The proof keeps the costs of measurement and incompatibility explicit. |
+
 ### Recursion, general algebra and Rust replay
 
 The [public-coin recursion](../Cryptix/CertiAkita/Recursion.lean) commits
@@ -215,9 +228,8 @@ their corresponding stages become executable.
   possible. For arbitrary accepted proofs derive the checked equations.
   Neither conclusion alone establishes binding or knowledge soundness.
 - Keep additional model and refinement theorems in
-  `Proofs/CryptixProofs/CertiAkita/`. When added, import their umbrella from
-  `Proofs/CryptixProofs.lean` and explicitly build `CryptixProofs.CertiAkita`
-  in `scripts/ci.sh lean-build` so the axiom audit sees the entire closure.
+  `Proofs/CryptixProofs/CertiAkita/`. The umbrella is imported by
+  `Proofs/CryptixProofs.lean` and built explicitly in `scripts/ci.sh lean-build`.
 
 ### Acceptance gates
 

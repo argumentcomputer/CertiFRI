@@ -29,13 +29,14 @@ The Rust provers (`multi-stark/` and `whir-prover/`) are ordinary Rust crates un
 | `Cryptix/BlackQuartz/` | Cat-5 stateless hash-based signatures (`SLH-DSA-BLAKE2b-256s` `F9 20` and `SLH-DSA-SHAKE-256s` `F9 21`). |
 | `Cryptix/CertiXChaCha20.lean` | Key-committing `CMT-4` `XChaCha20-BLAKE2b-512` AEAD (`EA 09`). |
 | `CryptixTest/` | Executable KATs, Plonky3/multi-stark/WHIR reference-vector checks, negative controls, and primitive checks (`Primitives.lean`). |
-| `Proofs/` | Separate Lake package (`cryptix-proofs`) confining `mathlib @ v4.37.1`; exports `CryptixProofs.CertiFRI`, `CryptixProofs.CertiWHIR`, and `CryptixProofsFixtures`. |
+| `Proofs/` | Separate Lake package (`cryptix-proofs`) with Mathlib 4.37.1. Includes `CryptixProofs.CertiAkita`, `CryptixProofs.CertiFRI`, `CryptixProofs.CertiWHIR` and `CryptixProofsFixtures`. |
 | `multi-stark/` | Rust GPU/CPU STARK prover crate (kept intact under crate name `multi-stark` until `Ix 0.7` adds `IxCC` GPU/PTX backends). |
 | `whir-prover/` | Rust WHIR / WHIR-ZK reference prover crate (kept intact under crate name `whir-prover` until `Ix 0.7` adds `IxCC` GPU/PTX backends). |
 | `plonky3/` | Submodule: Plonky3 at `3152b14a`. |
 
 ```sh
 lake build --wfail Cryptix CryptixTest
+(cd Proofs && lake build --wfail CryptixProofs.CertiAkita)
 (cd Proofs && lake build --wfail CryptixProofs.CertiWHIR && lake build --wfail CryptixProofs.CertiFRI)
 ./scripts/check-locks.sh && ./scripts/check-options.sh
 (cd Proofs && lake env lean ../scripts/CheckAxioms.lean)
@@ -55,6 +56,12 @@ have dimension two, and the evaluation field is the base field.
 **Use this profile for verification experiments only.** Its SHAKE256
 transcript and byte format are local. A public-coin version also supports
 repeated packing folds with the same small rings.
+
+The [one-fold quantum extraction proof](Proofs/CryptixProofs/CertiAkita.lean)
+uses reversible access to a responder on a prescribed family of interactive
+verifier tapes. It recovers a weak opening from measured bytes and accounts
+for the probability of inconsistent histories and the effect of reading
+the responses. See the [bound and its limitations](docs/certiakita-qrom.md#the-one-fold-interactive-result).
 
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)
 reconstructs the commitment and first opening, replays the first fold draw,

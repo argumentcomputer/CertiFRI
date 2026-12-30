@@ -1,11 +1,11 @@
 # CertiAkita and the 128-bit QROM proof target
 
-**Recommendation.** Start Tier B engineering immediately after Tier A has
-a reference-compatible prover and verifier. Target 0.8 for evaluating
-Tier B. Put Tier C1 on the 0.8–1.0 research roadmap with a **one-fold
-interactive** result as its first milestone. A concrete noninteractive
-128-bit result remains open. Keep the proved CertiWHIR results available
-under their own hypotheses.
+**Status.** Lean now proves a [one-fold interactive extraction bound](#the-one-fold-interactive-result)
+for the small reference verifier. A concrete noninteractive 128-bit
+result remains open. Keep CertiWHIR available under its own hypotheses.
+Start Tier B engineering after Tier A has a reference-compatible prover
+and verifier. Target 0.8 for evaluating Tier B and keep the remaining
+Tier C1 work on the 0.8–1.0 roadmap.
 
 The route letters in the [Ix plan](certiakita-ix-0.7.md) describe what
 is being proved. The tiers here describe the assurance for the PCS used
@@ -21,6 +21,100 @@ No new conjectures is a useful goal. Even if attained, the result
 still depends on explicitly named computational and oracle assumptions.
 A category label, a challenge width and the output of `#print axioms`
 cannot establish a numerical security level.
+
+## The one-fold interactive result
+
+[`Transcript.wire_extraction`](../Proofs/CryptixProofs/CertiAkita/InteractiveBytes.lean)
+concerns one packing fold and a full-disclosure terminal in dimension two.
+It fixes the setup, commitment, opening payload, point, scalar and cap.
+It requires `q > 2` and explicit halves and thirds in `Fin q`. Each
+response is a `Wire.byteSize p`-byte packet. The test checks the fixed
+opening payload and calls the existing [`Wire.verifyBytes`](../Cryptix/CertiAkita/Wire.lean).
+Invalid decodings have no accepting mass.
+
+The [strategy](../Proofs/CryptixProofs/CertiAkita/Measurement.lean) has
+one normalized finite complex state, a unitary per public tape and a
+classical readout of its output basis. A probe applies the unitary,
+measures the label and acceptance, and applies the inverse to that branch.
+The next probe uses the resulting unnormalized state. The proof allows
+noncommuting tests and never copies the starting state. It assumes
+reversible access to the response operation. A captured proof file cannot
+provide that access.
+
+### What the inequality says
+
+For `L` probes let `pᵢ` be the probability of accepting the i-th tape
+when run on the original state. Let `Dₖ` be the absolute difference in
+all-accept probability between recording the first k and the first k+1
+answers. Both [hybrids](../Proofs/CryptixProofs/CertiAkita/ReadoutLoss.lean)
+measure every acceptance bit. Reading the last answer has zero cost.
+Let `I` be the joint probability that all probes pass and the
+[incompatibility event](../Proofs/CryptixProofs/CertiAkita/Assemble.lean)
+occurs. The result is
+
+```text
+Pr[all accept and extractor returns a valid weak opening]
+  ≥ 1 − 4 Σᵢ (1 − pᵢ) − Σₖ₌₀…L₋₂ Dₖ − I.
+```
+
+Incompatibility includes repeated terminal prefixes that disagree,
+fused messages with no common prefix tree, unequal reconstructed tables
+for one root response, noncanonical digit paths, exceeded fold bounds,
+or different paths authenticating to the same statement. The definition
+does not assume the extraction conclusion. A weak opening contains
+the recovered source blocks with scaled coefficient bounds, authenticated
+inner images and partials. Its decoded grid evaluates to the claimed value.
+The source digits can differ from a fresh canonical decomposition.
+
+`wire_count` also gives a bound using the complete packet alphabet.
+With `K = 256^(Wire.byteSize p)`, it replaces the first two terms and
+the recording loss by `(1 − 4 Σᵢ (1 − pᵢ)) / K^(L−1)`. The denominator
+can make this bound impractical. At a terminal prefix with unit
+determinant, [`Terminal.Prefix.unit_bound`](../Proofs/CryptixProofs/CertiAkita/Verifier.lean)
+removes the recording penalty using proved uniqueness of the two response
+elements. This local result gives no such uniqueness for the packing fold.
+
+### Work and non-vacuity
+
+The [explicit schedule](../Proofs/CryptixProofs/CertiAkita/Schedule.lean)
+flips one root sign at a time. For each choice it uses nine row selectors,
+the distinct points among `0,1,−1,2`, every Boolean fused leaf and a
+terminal sign-flip chain. The range coins and both fused range weights
+are zero on these probes. For `q ≥ 4`, `B = p.count` and `T = 2^p.tail`,
+the count is `L = (B+1) × 9 × 4 × 4T × (T+1)`. The experiment uses up
+to L forward calls, L inverse calls and L recorded packets.
+
+The [modulo-13 witness](../Proofs/CryptixProofs/CertiAkita/NonVacuity.lean)
+has two source blocks, 32 terminal blocks and 456,192 probes. The proof
+uses a terminal cap of six and a fold cap of four. Lean proves that the
+honest strategy recovers the source digits and succeeds with probability
+one. [`honest_bound`](../Proofs/CryptixProofs/CertiAkita/HonestBound.lean)
+also proves that every recording gap and the incompatibility probability
+vanish for the honest strategy. This is a symbolic proof, independent of
+running a quantum device or enumerating the response space.
+
+### Remaining reduction
+
+These are deliberately selected tapes. A prover's ordinary acceptance
+rate alone gives no useful lower bound here. The next step is to relate
+freshly sampled continuations to extractable families, with concrete
+failure and resource bounds. In particular, bound the readout games and
+the incompatibility terms for adversarial strategies. The paper's
+[coordinate-wise extraction](https://opencryptology.org/2026/1983/text)
+motivates the algebraic part. The reference sign schedule and its
+quantitative bound do not instantiate the paper's full profile.
+The Fiat–Shamir lift, QROM oracle interface, production parameters and
+Ix composition are still open. The existing IxCC artifact proves only
+its original byte-acceptance statement.
+
+Run the focused build and independent replay from the repository root.
+
+```sh
+lake build --wfail Cryptix.CertiAkita CryptixTest.CertiAkita
+cd Proofs
+lake build --wfail CryptixProofs.CertiAkita
+lake env leanchecker --verbose Cryptix.CertiAkita CryptixTest.CertiAkita CryptixProofs.CertiAkita
+```
 
 ## The statement to prove
 

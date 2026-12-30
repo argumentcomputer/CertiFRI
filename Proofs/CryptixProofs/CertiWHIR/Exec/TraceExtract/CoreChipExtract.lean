@@ -585,7 +585,7 @@ theorem chron_microVm_air_sound {prog : Array VmInstr} {pubIo : PubIoMap} {cfg :
   rw [hst0] at h0
   exact h0
 
-/-- **Chronological `Hop 3` → `BatchVerifierV7` Compositional Soundness:**
+/-- **Chronological `Hop 3` → `BatchVerifierV7` Compositional Soundness (Option 1A `DOM_V7_VK_AUTH`):**
 Direct counterpart of `Hop3AirSound.hop3_air_implies_batch_v7_accept` taking `ChronCoreChipAirV2Trace`. -/
 theorem chron_hop3_air_implies_batch_v7_accept
     {prog : Array VmInstr} {cfg : CoreProgramConfig} {innerVk claim : Digest64}
@@ -596,29 +596,30 @@ theorem chron_hop3_air_implies_batch_v7_accept
       ∃ (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta)
         (pb : PinnedBatchProof Goldilocks GoldilocksExt5 Digest64
           v7InputMmcs.MultiProof v7FriMmcs.MultiProof),
-        v7VkDigest64 sys vkMeta = innerVk ∧
-        verifyBatchV7Core sys innerVk claim pb = true) :
+        v7VkAuthDigest64 sys vkMeta = innerVk ∧
+        verifyBatchV7Core sys (v7VkDigest64 sys vkMeta) claim pb = true) :
     isPinnedAggregationVk innerVk = true ∧
     ∃ (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta)
       (pb : PinnedBatchProof Goldilocks GoldilocksExt5 Digest64
         v7InputMmcs.MultiProof v7FriMmcs.MultiProof),
-      v7VkDigest64 sys vkMeta = innerVk ∧
+      v7VkAuthDigest64 sys vkMeta = innerVk ∧
       meetsCdhz25FloorHop3 0 sys.fri = true ∧
       1 ≤ pb.batch.preamble.headers.size ∧
       pb.batch.preamble.headers.size ≤ hop3MaxShards ∧
+      Admissible.fixedActiveOk sys pb.batch.preamble = true ∧
       v7ClaimDigest64 (v7BatchClaims pb) = claim ∧
       v7PowWitnessesCanonical sys.fri pb = true ∧
       verifyBatchPinned (decide (1 < sys.fri.maxLogArity))
         v7InputMmcs v7FriMmcs v7BatchChallenger
-        (v7BatchInit (v7BatchSeedBytes 0 sys.fri) innerVk) sys pb = true ∧
-      verifyBatchV7Core sys innerVk claim pb = true := by
+        (v7BatchInit (v7BatchSeedBytes 0 sys.fri) (v7VkDigest64 sys vkMeta)) sys pb = true ∧
+      verifyBatchV7Core sys (v7VkDigest64 sys vkMeta) claim pb = true := by
   obtain ⟨tape, steps, hrun⟩ := chron_microVm_air_sound T
   obtain ⟨hPin, sys, vkMeta, pb, hVk, hCore⟩ := hProgSound tape (steps + 1) hrun
   have hUnp := hCore
   unfold verifyBatchV7Core at hUnp
   simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hUnp
-  obtain ⟨⟨⟨⟨hFri, hSh0, hSh8⟩, hClm⟩, hPow⟩, hPinned⟩ := hUnp
-  exact ⟨hPin, sys, vkMeta, pb, hVk, hFri, hSh0, hSh8, hClm, hPow, hPinned, hCore⟩
+  obtain ⟨⟨⟨⟨⟨hFri, hSh0, hSh8⟩, hFixed⟩, hClm⟩, hPow⟩, hPinned⟩ := hUnp
+  exact ⟨hPin, sys, vkMeta, pb, hVk, hFri, hSh0, hSh8, hFixed, hClm, hPow, hPinned, hCore⟩
 
 /-! ## 2. `CoreAirBusCtx` → Concrete `ChronCoreChipAirV2Trace` Extraction -/
 

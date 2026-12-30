@@ -15,7 +15,7 @@
      - `hop4_zk_qrom_end_to_end_soundness` & `hop4_bridge_zk_qrom_implies_verifyTransparentMulti`
        (`verifyBoundHop4ZkForWhirVerWith` → `¬ ExistsValidWhirZkWithWeightOpening` ∨ `BadWhirVerAirZkTranscript`
        ∨ `DagSatisfied ∧ runWhirVerFsm = some true` → 2-hop `Hop 4b → Hop 4a → Hop 3` acceptance).
-  3. Strict `#guard_msgs in #print axioms` fences (`⊆ [propext, Classical.choice, Quot.sound]`).
+  3. Strict axiom audit fences (`⊆ [propext, Classical.choice, Quot.sound]`).
 -/
 
 import CryptixProofs.CertiWHIR.Exec.TraceExtract.CoreChipExtract
@@ -128,8 +128,10 @@ noncomputable def gkrChainError (m : ℕ) : ℝ :=
 noncomputable def logUpBusError (m maxTupleLen : ℕ) : ℝ :=
   ((2 * (35 * 2 ^ (m - 2) + 32) * (maxTupleLen + 1) : ℕ) : ℝ) / (Goldilocks.order : ℝ) ^ 5
 
-/-- ZOOK `ExtraMaskOpening` random linear combination error (`betaMask` `21/p^5` + `zookRho` `1/p^5`
-from `Hop4AirSound.extraMask_{betaMask,zookRho}_schwartz_zippel`). -/
+/-- ZOOK `ExtraMaskOpening` random linear combination error bound (`22 / p^5`):
+conservative union covering degree-20 `betaMask` RLC (`20` columns + `1` mask; note
+`Hop4AirSound.extraMask_betaMask_schwartz_zippel` proves `1/p^5` for single linear separation)
+plus `zookRho` (`1/p^5`, `Hop4AirSound.extraMask_zookRho_schwartz_zippel`). -/
 noncomputable def extraMaskEvalError : ℝ :=
   (22 : ℝ) / (Goldilocks.order : ℝ) ^ 5
 
@@ -288,9 +290,13 @@ guest Micro-VM program `prog` matching `(cfg.romLen, cfg.progRomDigest64)`, and 
 unconditionally implies ONE of:
 1. **WHIR PQ QROM Forgery (`WhirForgeTransparentGen`):** bounded `≤ ((Q + Nv) / 2^128)^2` against
    ALL `Q`-query quantum adversaries by `WhirQrom.qrom_soundness_whir_gen_transparent_128`,
-2. **Non-WHIR AIR/GKR/LogUp/Shift/ROM Bad Event (`BadCoreAirTransTranscript`):** algebraic soundness
-   error `≤ hop3NonWhirError ctx.p.logNumRows < 2^-250 ≪ 2^-200` (plus explicit `BadCoreRomHash`), OR
-3. **Unconditional `BatchVerifierV7` Acceptance (`verifyBatchV7Core = true` & `verifyBatchPinned = true`)!** -/
+2. **Non-WHIR AIR/GKR/LogUp/Shift/ROM Bad Event (`BadCoreAirTransTranscript`):**
+   - the algebraic `Fp^5` disjuncts (`BadShiftBatchTrans`, `BadOuterAirTrans`, `BadGkrTransChain`,
+     `BadLogUpAlpha`, `BadLogUpBeta`) sum to `≤ hop3NonWhirError ctx.p.logNumRows < 2^-256 ≪ 2^-200`,
+   - while `BadCoreRomHash` is the separate computational BLAKE2b-512 compression collision event
+     (explicitly quantified, excluded from the algebraic `hop3NonWhirError` sum), OR
+3. **Unconditional `BatchVerifierV7` Acceptance (Option 1A `DOM_V7_VK_AUTH`: `v7VkAuthDigest64`,
+   `Admissible.fixedActiveOk`, `verifyBatchV7Core = true`, & `verifyBatchPinned = true`)!** -/
 theorem hop3_qrom_end_to_end_soundness
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)
     {D : WhirQromX → Option WhirQromY}
@@ -306,8 +312,8 @@ theorem hop3_qrom_end_to_end_soundness
       ∃ (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta)
         (pb : PinnedBatchProof Goldilocks GoldilocksExt5 Digest64
           v7InputMmcs.MultiProof v7FriMmcs.MultiProof),
-        v7VkDigest64 sys vkMeta = innerVk ∧
-        verifyBatchV7Core sys innerVk claim pb = true) :
+        v7VkAuthDigest64 sys vkMeta = innerVk ∧
+        verifyBatchV7Core sys (v7VkDigest64 sys vkMeta) claim pb = true) :
     (∃ (whirBody : ByteArray) (outer : OuterAirTransparentResult),
       WhirForgeTransparentGen { ctx with evalPointArr := outer.zWhir, targetsArr := outer.targets }
         (fun _ : Unit => whirBody) ((), D)) ∨
@@ -324,16 +330,17 @@ theorem hop3_qrom_end_to_end_soundness
       ∃ (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta)
         (pb : PinnedBatchProof Goldilocks GoldilocksExt5 Digest64
           v7InputMmcs.MultiProof v7FriMmcs.MultiProof),
-        v7VkDigest64 sys vkMeta = innerVk ∧
+        v7VkAuthDigest64 sys vkMeta = innerVk ∧
         meetsCdhz25FloorHop3 0 sys.fri = true ∧
         1 ≤ pb.batch.preamble.headers.size ∧
         pb.batch.preamble.headers.size ≤ hop3MaxShards ∧
+        Admissible.fixedActiveOk sys pb.batch.preamble = true ∧
         v7ClaimDigest64 (v7BatchClaims pb) = claim ∧
         v7PowWitnessesCanonical sys.fri pb = true ∧
         verifyBatchPinned (decide (1 < sys.fri.maxLogArity))
           v7InputMmcs v7FriMmcs v7BatchChallenger
-          (v7BatchInit (v7BatchSeedBytes 0 sys.fri) innerVk) sys pb = true ∧
-        verifyBatchV7Core sys innerVk claim pb = true) := by
+          (v7BatchInit (v7BatchSeedBytes 0 sys.fri) (v7VkDigest64 sys vkMeta)) sys pb = true ∧
+        verifyBatchV7Core sys (v7VkDigest64 sys vkMeta) claim pb = true) := by
   obtain ⟨_, _, _, _, _, whirBody, outer, hUnp, hAir, hRoot, hWhir⟩ :=
     verifyBoundHop3TransparentForProgWith_binds_root0_and_whir
       (whirOracleOfDbFor ctx.numRounds D) cfg ctx.p innerVk claim env hAccept
@@ -467,10 +474,11 @@ theorem hop4_transparent_qrom_implies_verifyBoundHop3Transparent
 Explicitly and honestly decomposes hiding ZK `verifyBoundHop4ZkForWhirVerWith` acceptance into:
 1. **ZK WHIR `ExtraMaskOpening` Forgery (`¬ ExistsValidWhirZkWithWeightOpening`):** paired with
    `WhirQrom.qrom_soundness_whir_gen_zk_128` (`≤ ((Q + Nv) / 2^128)^2`) for the base ZK opening
-   plus `Hop4AirSound.extraMask_{betaMask,zookRho}_schwartz_zippel` (`≤ 22 / p^5`),
+   plus conservative `extraMaskEvalError = 22 / p^5` (degree-20 `betaMask` RLC + `zookRho`),
 2. **Non-WHIR ZK AIR/GKR/LogUp/Shift/Mask/DAG Bad Event (`BadWhirVerAirZkTranscript`):**
-   algebraic soundness error `≤ hop4ZkNonWhirError ctx.p.logNumRows < 2^-250 ≪ 2^-200` (plus
-   explicit `BadWhirVerDagHash`), OR
+   - algebraic `Fp^5` disjuncts sum to `≤ hop4ZkNonWhirError ctx.p.logNumRows < 2^-256 ≪ 2^-200`,
+   - while `BadWhirVerDagHash` is the separate computational BLAKE2b-512 compression collision event
+     (explicitly quantified, excluded from `hop4ZkNonWhirError`), OR
 3. **Concrete `ChronWhirVerAirTrace` (`DagSatisfied dag dagRegs` + accepting `runWhirVerFsm`)!** -/
 theorem hop4_zk_qrom_end_to_end_soundness
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)

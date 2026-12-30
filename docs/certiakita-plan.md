@@ -55,17 +55,31 @@ witness claim, then all terminal partials and the two response elements.
 The parser checks the size before decoding and rejects noncanonical
 scalar representatives. No serialized challenge or schedule is accepted.
 
-The test modules reproduce a small integer-arithmetic example and a
-separate Python SHAKE256 transcript. They also check the Rust quickstart
-MLE and scalar fixtures for three base fields. They do not replay an
-upstream proof. The verifier and prover use reference matrix scans and
-explicit tables suited to small examples.
+### Recursion, general algebra and Rust replay
 
-The next implementation milestone is a larger ring and matrix model
-with a proof that the dimension-two arithmetic refines it. The remaining
-schedule extensions, Rust interoperation and security proof objectives
-are tracked below. The current profile makes no parameter-security,
-probabilistic completeness or knowledge-soundness claim.
+The [public-coin recursion](../Cryptix/CertiAkita/Recursion.lean) commits
+to each padded successor table. Its depth is fixed before proving.
+`Recursion.verify_prove_iff` and `Recursion.honest_reachable` cover
+arbitrary depth in the dimension-two packing model. The two-fold test
+changes the value, point shape, successor commitment and proof messages.
+The upstream schedule changes dimensions and fold types along the way.
+
+| Component | Checked scope |
+| --- | --- |
+| General arithmetic | `Gadget.decode_balanced`, `Poly.pair_mul`, `Poly.eval_mul` and `Poly.scan_eq` cover even radices, the dimension-two specialization, quotient lifting and matrix actions at general dimensions and ranks. `Poly.Packed.row_correct` connects carry-free integer products to the direct action. |
+| Pinned fp128 root | `Fp128.commit_direct` and `Fp128.opening_direct` give the direct matrix specifications of the executable code. `Fp128.scalar_recomposed`, `Fp128.carrier_digits` and `Fp128.inner_digits` relate the packed response to the same opening and commitment digits. |
+| Wire and transcript | `Fp128.readScalar?_iff` characterizes canonical scalar reads. `Fp128.Wire.parse_valid` and `Rice.canonical` cover the bounded terminal stream. `Fp128.rootDraw_valid` proves the nonce bounds, work check and state transition. `Fp128.rootChallenges_valid` links the first draw to eight valid sparse challenges with exact re-encoding. |
+
+The [Rust fixture](../CryptixTest/CertiAkita/RustQuickstart.lean) tests
+the 14-variable dense row. Lean derives the public setup, recomputes the
+471-byte committed group and its digest, and compares the first 256
+opening bytes. It replays the v8 Spongefish session through the first
+work check and 128 challenge bytes. It checks all 617 wire boundaries,
+the 16,384 signed terminal coordinates and their squared norm. The
+fixture's proof digest only detects changes to the file. The remaining
+transcript, successor checks, sum-checks and terminal equations still
+need to be linked to actual verifier acceptance. No parameter security,
+probabilistic completeness or knowledge-soundness claim follows.
 
 ## Delivery order
 
@@ -214,8 +228,8 @@ their corresponding stages become executable.
    Lean files. Use default elaboration budgets and kernel proofs throughout.
 3. Run `scripts/ci.sh lean-build leanchecker axioms` on the repository's
    pinned Lean 4.37.1. The audit allows only `propext`, `Classical.choice`
-   and `Quot.sound`. The local ix toolchain pins 4.34.1, so record its
-   results separately if used for early checks.
+   and `Quot.sound`. Use the matched Ix 0.7 sibling when checking the
+   application theorem.
 
 ## Rust interoperability and test gates
 
@@ -226,6 +240,25 @@ separate in the test report. An interactive model with explicit challenges can
 test identities before a Fiat–Shamir codec exists.
 
 The following three checks belong to Gate 1 of the Ix integration plan.
+
+To reproduce the checked-in public vectors, use Rust 1.99.1 on a
+disposable archive of the pinned tree. The exporter instruments the
+quickstart, restores its source on exit and writes public data after
+successful Rust verification. The `ranges.tsv` trace is summarized in
+Lean by the SHA3-256 digest of the ordered offset, length and kind triples.
+Run from the Cryptix root with `AKITA` set to the Rust repository path.
+
+```sh
+tmp=$(mktemp -d)
+mkdir "$tmp/src"
+git -C "$AKITA" archive 3bb2915cf2d9064ce027b0d491f6df9517d7f5a6 | tar -x -C "$tmp/src"
+vectors=CryptixTest/CertiAkita/vectors
+python3 "$vectors/export_quickstart.py" "$tmp/src" "$tmp/out"
+for f in "$vectors"/fp128_dense_14/*.bin; do
+  cmp "$f" "$tmp/out/${f##*/}" || exit 1
+done
+lake build --wfail CryptixTest.CertiAkita.RustQuickstart
+```
 
 ### Algebra and layout
 

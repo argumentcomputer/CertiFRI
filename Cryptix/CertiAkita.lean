@@ -2,6 +2,10 @@ import Cryptix.CertiAkita.Wire
 import Cryptix.CertiAkita.Shake
 import Cryptix.CertiAkita.Claim
 import Cryptix.CertiAkita.Tags
+import Cryptix.CertiAkita.Recursion
+import Cryptix.CertiAkita.Fp128Codec
+import Cryptix.CertiAkita.Fp128Fold
+import Cryptix.CertiAkita.Fp128Transcript
 
 /-!
 # CertiAkita
@@ -22,9 +26,14 @@ The number of source blocks is a power of two. Each holds four coefficients.
 * `Params.value_unique` proves uniqueness of the accepted value with the
   same interactive proof and the same regular verifier challenges.
 
-The SHAKE256 transcript and proof layout are local to this profile. The
-theorems establish functional correctness. They do not certify parameters,
-binding, knowledge soundness, a security level or Rust compatibility.
+The SHAKE256 transcript and proof layout are local to this profile.
+`Recursion` extends the public-coin version to a sequence of packing folds.
+
+Separately, `Fp128` implements the pinned Rust quickstart commitment,
+first opening, first challenge draw, fold algebra and full wire framing.
+Its parser checks the terminal Rice response. The remaining transcript
+and algebraic checks are open. These functional results give no binding,
+knowledge soundness or parameter security guarantee.
 -/
 
 namespace Cryptix.CertiAkita

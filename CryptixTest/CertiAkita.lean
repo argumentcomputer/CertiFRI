@@ -1,5 +1,7 @@
 import Cryptix.CertiAkita
 import CryptixTest.CertiAkita.Interactive
+import CryptixTest.CertiAkita.Recursion
+import CryptixTest.CertiAkita.RustQuickstart
 import CryptixTest.CertiAkita.WhirCandidates
 import Cryptix.CertiWHIR.Zkml.JaggedPcs
 import Cryptix.CertiWHIR.Zkml.ThalerSumcheck

@@ -52,11 +52,16 @@ use two binary compression steps. The fold carries quotient digits and
 uses the range and fused sum-checks. All matrices have one row, the rings
 have dimension two, and the evaluation field is the base field.
 
-**Use this profile for verification experiments only.** The local SHAKE256
-transcript and byte format are specific to this profile. Production Rust
-schedules, general recursion, binding and knowledge soundness remain open.
-See the [implementation plan and proof map](docs/certiakita-plan.md)
-and the [Ix 0.7 routes and size budget](docs/certiakita-ix-0.7.md).
+**Use this profile for verification experiments only.** Its SHAKE256
+transcript and byte format are local. A public-coin version also supports
+repeated packing folds with the same small rings.
+
+For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)
+reconstructs the commitment and first opening, replays the first fold draw,
+and parses the full 68,826-byte Rust proof, including its terminal response.
+Full upstream verification, binding and knowledge soundness remain open.
+See the [proof map](docs/certiakita-plan.md), [Ix 0.7 routes](docs/certiakita-ix-0.7.md)
+and [requirements for QROM certification](docs/certiakita-qrom.md).
 
 The table binds its least significant bit first. In this small example
 the eight entries are 1 through 8, and the claimed value at (2, 3, 4)

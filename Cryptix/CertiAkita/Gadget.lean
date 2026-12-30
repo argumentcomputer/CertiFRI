@@ -3,7 +3,7 @@ import Cryptix.CertiAkita.Basic
 /-!
 # Akita coefficient gadgets
 
-For the balanced base-four alphabet in §3.3, shifting every digit up by two
+For a balanced even base in §3.3, shifting each digit up by half the base
 identifies the representable interval with the unsigned interval of the same
 length. For compression (§4.5), take the unsigned bits of the canonical
 representative of the negated input and negate each bit. Both constructions
@@ -23,20 +23,25 @@ private def geometric (b : Nat) : Nat → Nat
   | 0 => 0
   | n+1 => 1 + b * geometric b n
 
-private theorem four_width (n : Nat) : 4^n = 1 + 3 * geometric 4 n := by
+private theorem width (m n : Nat) (hm : 0 < m) :
+    (2*m)^n = 1 + (m-1)*geometric (2*m) n + m*geometric (2*m) n := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt hm)
   induction n with
-  | zero => rfl
-  | succ n ih => rw [Nat.pow_succ, ih, geometric]; omega
+  | zero => simp [geometric]
+  | succ n ih =>
+    rw [Nat.pow_succ, ih, geometric]
+    simp only [Nat.succ_sub_one]
+    grind only
 
-/-- Shift the §3.3 signed lift by Mₙ = 2 Tₙ, where Tₙ = (4ⁿ − 1)/3. -/
-private def shifted (n : Nat) (x : Fin q) : Nat :=
-  let t := geometric 4 n
-  if x.val ≤ min t (q / 2) then x.val + 2*t else x.val + 2*t - q
+/-- Shift the §3.3 signed lift by Mₙ with radix 2m. -/
+private def shifted (m n : Nat) (x : Fin q) : Nat :=
+  let g := geometric (2*m) n
+  if x.val ≤ min ((m-1)*g) (q/2) then x.val + m*g else x.val + m*g - q
 
 omit [NeZero q] in
-private theorem shifted_lt (n : Nat) (x : Fin q) (h : q ≤ 4^n) :
-    shifted n x < 4^n := by
-  rw [four_width] at h ⊢
+private theorem shifted_lt (m n : Nat) (x : Fin q) (hm : 0 < m) :
+    shifted m n x < (2*m)^n := by
+  rw [width m n hm]
   dsimp only [shifted]
   split <;> omega
 
@@ -44,17 +49,29 @@ private theorem shifted_lt (n : Nat) (x : Fin q) (h : q ≤ 4^n) :
 private def planes (b : Nat) (a c : Fin q) (n y i : Nat) : Fin q :=
   if i < n then a * Fin.ofNat q (y / b^i % b) - c else 0
 
-/-- The balanced expansion of a canonical coefficient in the alphabet
-`{-2, -1, 0, 1}`. Full coverage requires `q ≤ 4^n`. -/
-def base4 (n : Nat) (x : Fin q) : Nat → Fin q :=
-  planes 4 1 2 n (shifted n x)
+/-- The balanced radix-2m expansion in the alphabet {-m,…,m-1}. -/
+def balanced (m n : Nat) (x : Fin q) : Nat → Fin q :=
+  planes (2*m) 1 (Fin.ofNat q m) n (shifted m n x)
+
+/-- The base-four specialization used in the reference profile. -/
+def base4 (n : Nat) (x : Fin q) : Nat → Fin q := balanced 2 n x
+
+theorem balanced_mem (m n : Nat) (x : Fin q) (i : Nat) (hm : 0 < m) :
+    ∃ u, u < 2*m ∧ balanced m n x i = Fin.ofNat q u - Fin.ofNat q m := by
+  unfold balanced planes
+  split
+  · exact ⟨_, Nat.mod_lt _ (by omega), by rw [Fin.one_mul]⟩
+  · exact ⟨m, by omega, by grind only⟩
+
+theorem balanced_past (m n : Nat) (x : Fin q) (i : Nat) (hi : n ≤ i) :
+    balanced m n x i = 0 := by simp [balanced, planes, Nat.not_lt.mpr hi]
 
 /-- Negative binary compression. Full coverage requires `q ≤ 2^n`. -/
 def binary (n : Nat) (x : Fin q) : Nat → Fin q :=
   planes 2 (-1) 0 n (-x).val
 
 theorem base4_past (n : Nat) (x : Fin q) (i : Nat) (h : n ≤ i) :
-    base4 n x i = 0 := by simp [base4, planes, Nat.not_lt.mpr h]
+    base4 n x i = 0 := by exact balanced_past 2 n x i h
 
 theorem binary_past (n : Nat) (x : Fin q) (i : Nat) (h : n ≤ i) :
     binary n x i = 0 := by simp [binary, planes, Nat.not_lt.mpr h]
@@ -99,22 +116,25 @@ private theorem decode_planes (b : Nat) (hb : 0 < b) (a c : Fin q) (n y : Nat)
     rw [← hd]
     grind
 
-/-- Balanced decomposition is a right inverse of the base-four gadget. -/
+/-- All coefficients recompose when the chosen depth covers the modulus.
+This includes the radix 1024 and 8 source and opening maps of fp128_dense. -/
+theorem decode_balanced (m n : Nat) (x : Fin q) (hm : 0 < m) (h : q ≤ (2*m)^n) :
+    decode (Fin.ofNat q (2*m)) n (balanced m n x) = x := by
+  unfold balanced
+  rw [decode_planes (2*m) (by omega) _ _ _ _ (shifted_lt m n x hm)]
+  have hs : Fin.ofNat q (shifted m n x) =
+      Fin.ofNat q (x.val + m*geometric (2*m) n) := by
+    have w := width m n hm
+    have ht := Nat.mul_le_mul_right (geometric (2*m) n) (Nat.sub_le m 1)
+    dsimp only [shifted]
+    split
+    · rfl
+    · exact cast_sub_modulus _ (by omega)
+  rw [hs, cast_add, cast_mul, Fin.ofNat_val_eq_self]
+  grind only
+
 theorem decode_base4 (n : Nat) (x : Fin q) (h : q ≤ 4^n) :
-    decode 4 n (base4 n x) = x := by
-  change decode (Fin.ofNat q 4) n (planes 4 1 2 n (shifted n x)) = x
-  rw [decode_planes 4 (by decide) _ _ _ _ (shifted_lt n x h)]
-  have hs : Fin.ofNat q (shifted n x) = x + 2 * Fin.ofNat q (geometric 4 n) := by
-    have w := four_width n
-    have hm : Fin.ofNat q (shifted n x) = Fin.ofNat q (x.val + 2 * geometric 4 n) := by
-      dsimp only [shifted]
-      split
-      · rfl
-      · exact cast_sub_modulus _ (by omega)
-    rw [hm, cast_add, cast_mul, Fin.ofNat_val_eq_self]
-    rfl
-  rw [hs]
-  grind
+    decode 4 n (base4 n x) = x := decode_balanced 2 n x (by decide) h
 
 /-- Negative binary decomposition is a right inverse of the binary gadget. -/
 theorem decode_binary (n : Nat) (x : Fin q) (h : q ≤ 2^n) :
@@ -126,14 +146,12 @@ theorem decode_binary (n : Nat) (x : Fin q) (h : q ≤ 2^n) :
 
 theorem base4_mem (n : Nat) (x : Fin q) (i : Nat) :
     base4 n x i = -2 ∨ base4 n x i = -1 ∨ base4 n x i = 0 ∨ base4 n x i = 1 := by
-  unfold base4 planes
-  split
-  · generalize shifted n x / 4^i = y
-    have h : y % 4 = 0 ∨ y % 4 = 1 ∨ y % 4 = 2 ∨ y % 4 = 3 := by omega
-    rcases h with h | h | h | h <;> rw [h] <;>
-      simp only [Fin.ofNat_zero, show Fin.ofNat q 1 = 1 from rfl,
-        show Fin.ofNat q 2 = 2 from rfl, show Fin.ofNat q 3 = 3 from rfl] <;> grind
-  · exact .inr (.inr (.inl rfl))
+  obtain ⟨u,hu,he⟩ := balanced_mem 2 n x i (by decide)
+  change base4 n x i = Fin.ofNat q u - 2 at he
+  have : u = 0 ∨ u = 1 ∨ u = 2 ∨ u = 3 := by omega
+  rcases this with h | h | h | h <;> rw [h] at he <;>
+    simp only [Fin.ofNat_zero, show Fin.ofNat q 1 = 1 from rfl,
+      show Fin.ofNat q 2 = 2 from rfl, show Fin.ofNat q 3 = 3 from rfl] at he <;> grind only
 
 theorem binary_mem (n : Nat) (x : Fin q) (i : Nat) :
     binary n x i = -1 ∨ binary n x i = 0 := by

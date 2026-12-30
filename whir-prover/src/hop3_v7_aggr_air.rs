@@ -36,20 +36,23 @@ use crate::field_ext5::{
 };
 use crate::gadgets::{
     AIR_BANKS, AIR_NUM_COLS, AIR_SHIFT_EVALS, AirSpec, DOM_V7_ABS_BATCH, DOM_V7_MERKLE_COMPRESS,
-    DOM_V7_MERKLE_LEAF, DOM_V7_SQZ_BATCH, DOM_V7_VK, INV_2_U64, LOGUP_LEAVES_PER_MACRO,
-    SignedBusTuple, digest64_to_pub_io_tuples, eval_core_16_logup_leaves_base,
-    eval_core_air_constraints, eval_core_logup_leaves_folded, micro_vm_boundary_tuples,
+    DOM_V7_MERKLE_LEAF, DOM_V7_SQZ_BATCH, DOM_V7_VK, DOM_V7_VK_AUTH, INV_2_U64,
+    LOGUP_LEAVES_PER_MACRO, SignedBusTuple, digest64_to_pub_io_tuples,
+    eval_core_16_logup_leaves_base, eval_core_air_constraints, eval_core_logup_leaves_folded,
+    micro_vm_boundary_tuples,
 };
 use crate::hop4_air::{Hop4ProofStats, prove_air_transparent, verify_air_transparent};
 use crate::micro_vm::{
-    MicroInstr, ProgramBuilder, SPLIT_MODE_BIT, SPLIT_MODE_U32, compile_micro_vm_trace_to_air,
+    MicroInstr, ProgramBuilder, SPLIT_MODE_BIT, SPLIT_MODE_BYTE, SPLIT_MODE_U32,
+    compile_micro_vm_trace_to_air,
     compute_prog_rom_digest64, ram, run_micro_vm,
 };
 use crate::transcript::WhirDomain;
 use crate::v7_wire::{
-    DecodedV7System, V7BatchChallenger, V7Node, V7PinnedBatchProof, decode_v7_key_bytes,
-    decode_v7_pinned_batch_proof, hash_v7_domain as v7_hash_domain, tensor_num_challenges,
-    tensor_weights, trace_v7_pruned_mmcs, v7_coset_point, v7_fold_schedule, verify_v7_batch_ref,
+    DecodedV7System, V7BatchChallenger, V7Node, V7PinnedBatchProof, check_v7_fixed_active_ok,
+    decode_v7_key_bytes, decode_v7_pinned_batch_proof, hash_v7_domain as v7_hash_domain,
+    tensor_num_challenges, tensor_weights, trace_v7_pruned_mmcs, v7_coset_point, v7_fold_schedule,
+    verify_v7_batch_ref,
 };
 use crate::whir::WhirParams;
 use crate::wire::{HEADER_TRANSPARENT, WireError};
@@ -63,19 +66,23 @@ pub const HOP3_PUB_IO_DOMAIN: &[u8; 16] = b"ix/whir/hop3/v2\0";
 /// Domain-separation prefix for `hop3VkDigest64` (`18 B`, `whir-d2-interface-spec.md` §4.1).
 pub const HOP3_VK_DIGEST_DOMAIN: &[u8; 18] = b"ix/whir/hop3vk/v2\0";
 
-/// Pinned `aggregation-v7-vk64` hex digest from `ix-0.6/tools/formal-aiur.keys`.
-pub const AGGREGATION_V7_VK64_HEX: &str = "c9aca6259c10e98f0bdc9384710bf63ee4b69bbd76301785dbcb74f51d9a5754b9a82f811d63caf6fe2d428a0cbc291b04fc44fa0fe90b11a4b5b413ac6af14c";
-/// Pinned `aggregation-v7-a-vk64` (`ix-aggr-v7-a-w2`) hex digest from `ix-0.6/tools/formal-aiur.keys`.
-pub const AGGREGATION_V7_A_VK64_HEX: &str = "59d5ea6b6985ffc03af6d6af8bc8919dc3ce41a5b0a4f28f55d63832cf01efd9f35fbb6a49b5b569ff9c4c5bea00417868651da5f3697da09a3f1b6ac9f79080";
-/// Pinned `aggregation-v7-c-vk64` (`ix-aggr-v7-c-w2`) hex digest from `ix-0.6/tools/formal-aiur.keys`.
-pub const AGGREGATION_V7_C_VK64_HEX: &str = "bb5ea18beda5e2dee4c7f4a5486d6829dceb367b4d69f0f66adc2903cdfe1c5bc240cc11442f4a83b6d2c0d438e0b5f5da945c48a306ec2d02c31b769d7e1cbe";
+/// Pinned Option 1A (`DOM_V7_VK_AUTH`) `aggregation-v7` authenticated VK digest from `ix-0.6/tools/formal-aiur.keys`.
+pub const AGGREGATION_V7_VK64_HEX: &str = "1e4e9748467de8e08baff5fea11e3ab2a9038a409777b055202fcb1a53739217c84c332add297e4fd596121727eb5e20d47681c5202af17d585cb2fc2ef23c4e";
+/// Pinned Option 1A (`DOM_V7_VK_AUTH`) `aggregation-v7-a` authenticated VK digest from `ix-0.6/tools/formal-aiur.keys`.
+pub const AGGREGATION_V7_A_VK64_HEX: &str = "349ee93e1db0f1b31cce495f28b463ee9f4a845a5d47dfcd07f01188ab8e65b20c9b72d3ff79aefa8a7292a010ec6b99ff72af78d318364c064724c8d72e22e9";
+/// Pinned Option 1A (`DOM_V7_VK_AUTH`) `hop25-tiling2-v7-a` (`FixedHopV7Full` narrow-tiling shrinker for `aggregation-v7-a`) authenticated VK digest from `ix-0.6/tools/formal-aiur.keys`.
+pub const HOP25_TILING2_V7_A_VK64_HEX: &str = "73178818f77af25faa353ff21620bff6c8e1cb728df0c232f1dde746cc1ada6fb313472051e04352337c22df4faa858663cbb3be833f20bc0f825da6f19837c3";
+/// Pinned Option 1A (`DOM_V7_VK_AUTH`) `aggregation-v7-c` authenticated VK digest from `ix-0.6/tools/formal-aiur.keys`.
+pub const AGGREGATION_V7_C_VK64_HEX_OPT: Option<&str> = Some("e3b8063c8e78497fd16109232192df21ba66b9aa5c36f04e207e2c3aa92dfbf521a56047d3c328ffe2d2968d290a3df0e4ba5f110d05c3f5f635011579bf4c31");
+/// Pinned Option 1A (`DOM_V7_VK_AUTH`) `hop25-tiling2-v7-c` (`FixedHopV7Full` narrow-tiling shrinker for `aggregation-v7-c`) authenticated VK digest from `ix-0.6/tools/formal-aiur.keys`.
+pub const HOP25_TILING2_V7_C_VK64_HEX_OPT: Option<&str> = Some("aa498ac37b9ad9e36ab8cb83306b1c587dd520c0f663f24ad40116e86eda9626f53be16264fff9253ca71d1be0658e8120e0c5d0d97f88255851ea136958c32d");
 
 /// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) ROM length (`§8.7`).
-pub const HOP3_CDHZ25_PROG_ROM_LEN: usize = 23_672;
+pub const HOP3_CDHZ25_PROG_ROM_LEN: usize = 24_600;
 /// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) RAM size (`§8.7`).
-pub const HOP3_CDHZ25_MEM_SIZE: usize = 51_432;
+pub const HOP3_CDHZ25_MEM_SIZE: usize = 36_662;
 /// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) `progRomDigest64` (`§8.7`).
-pub const HOP3_CDHZ25_PROG_ROM_DIGEST64_HEX: &str = "672221b77ef6b27f178c1a807307cd256c06340367a2da7d0670a60858ad0a70d191af11b56dd6cd92f2daaa28b6f0477a637386f7b6cd495ddfb6a2a150412f";
+pub const HOP3_CDHZ25_PROG_ROM_DIGEST64_HEX: &str = "a8545fa5b928458914695ec65b405af91c1fc3984729b7a50c3711bb6639e99a4d871bbf328c33fc4ebc6b9bb20ac2c74c7efb325553d183f817839c3e4ce5a3";
 
 /// Parses a 128-char lowercase hex string into a canonical `Digest64`.
 pub fn digest64_from_hex(hex: &str) -> Digest64 {
@@ -196,11 +203,11 @@ struct Hop3RamLayout {
     max_final_poly: u64,
     max_queries: u64,
     max_fri_rounds: u64,
-    max_leaf_vals: u64,
     max_dag_nodes: u64,
 
     // Fixed scalars & constants:
-    pub_inner_vk: u64,  // 16
+    pub_inner_vk: u64,  // 16 (`inner_vk_auth_64` under `DOM_V7_VK_AUTH`)
+    v7_vk_dig: u64,     // 16 (`v7_vk_digest_64` under `DOM_V7_VK`, used in `v7BatchInit`)
     pub_claim_dig: u64, // 16
     prep_commit: u64,   // 16
     s2_commit: u64,     // 16
@@ -215,6 +222,8 @@ struct Hop3RamLayout {
     inv_two_adic_roots: u64, // 33
     inv_pow2: u64,           // 33
     pow2_u64: u64,           // 33
+    dp_t: [u64; 4],          // 4 * 256 = 1024 (`omega_h^{bitrev(idx,h)}` byte LUT)
+    dp_it: [u64; 4],         // 4 * 256 = 1024 (`omega_h^{-bitrev(idx,h)}` byte LUT)
 
     // Params & global state scalars:
     p_lb: u64,
@@ -250,6 +259,7 @@ struct Hop3RamLayout {
     lkp_others: u64, // 5
     lkp_tmp: u64,    // 5
     lkp_msgs: u64,   // 8 * 5 = 40
+    lkp_pref: u64,   // 9 * 5 = 45 (O(g) prefix products for p4_lko)
     fri_row: u64,    // 16 (max arity 2^4 = 16)
     h_hist: u64,     // 33
     dist_h: u64,     // 33
@@ -319,13 +329,11 @@ struct Hop3RamLayout {
     q_ros: u64,       // max_queries * (max_fri_rounds + 1)
     fri_leaf_h: u64,  // max_fri_rounds * max_queries
     leaf_vals: u64,   // max_leaf_vals
+    dot_acc: u64,     // max_width + 1 (running `Ext5` dot-product accumulator for `p4_bhc_c`)
 
-    // Pruned Merkle DAG tables (`node_eval` aliases `node_h` in disjoint `constraintsOk` phase!):
-    node_h: u64,       // max_dag_nodes (also `node_eval` during `constraintsOk`, >= max_nodes!)
-    node_lvl: u64,     // max_dag_nodes
-    node_idx: u64,     // max_dag_nodes
-    node_used: u64,    // max_dag_nodes
-    parent_slot: u64,  // max_dag_nodes
+    // Pruned Merkle DAG table (`[used, parent_slot, idx, h, lvl]` packed into 1 cell per slot!
+    // Also aliases `NODE_EVAL[0..node_len]` during the disjoint `constraintsOk` phase!):
+    node_h: u64,       // max_dag_nodes (>= max_nodes!)
     node_contrib: u64, // max_dag_nodes
 
     mem_size: usize,
@@ -352,17 +360,16 @@ impl Hop3RamLayout {
             max_final_poly,
             max_queries,
             max_fri_rounds,
-            max_leaf_vals,
             max_dag_nodes,
         ) = if enforce_cdhz25_floor {
             (
                 32u64, 4096, 512, 1024, 512, 2048, 128, 512, 64, 256, 2048, 96, 4096, 512, 256,
-                256, 200, 12, 1024, 4096,
+                256, 200, 12, 4096,
             )
         } else {
             (
                 8u64, 256, 64, 128, 64, 256, 32, 128, 32, 128, 256, 32, 512, 128, 64, 64, 32, 8,
-                256, 512,
+                512,
             )
         };
         assert!(max_dag_nodes >= max_nodes);
@@ -375,6 +382,7 @@ impl Hop3RamLayout {
         };
 
         let pub_inner_vk = alloc(16);
+        let v7_vk_dig = alloc(16);
         let pub_claim_dig = alloc(16);
         let prep_commit = alloc(16);
         let s2_commit = alloc(16);
@@ -389,6 +397,8 @@ impl Hop3RamLayout {
         let inv_two_adic_roots = alloc(33);
         let inv_pow2 = alloc(33);
         let pow2_u64 = alloc(33);
+        let dp_t = [alloc(256), alloc(256), alloc(256), alloc(256)];
+        let dp_it = [alloc(256), alloc(256), alloc(256), alloc(256)];
 
         let p_lb = alloc(1);
         let p_lfp = alloc(1);
@@ -423,6 +433,7 @@ impl Hop3RamLayout {
         let lkp_others = alloc(5);
         let lkp_tmp = alloc(5);
         let lkp_msgs = alloc(40);
+        let lkp_pref = alloc(45);
         let fri_row = alloc(16);
         let h_hist = alloc(33);
         let dist_h = alloc(33);
@@ -489,13 +500,10 @@ impl Hop3RamLayout {
         let q_indices = alloc(max_queries);
         let q_ros = alloc(max_queries * (max_fri_rounds + 1));
         let fri_leaf_h = alloc(max_fri_rounds * max_queries);
-        let leaf_vals = alloc(max_leaf_vals);
+        let leaf_vals = alloc(16);
+        let dot_acc = alloc(max_width + 1);
 
         let node_h = alloc(max_dag_nodes);
-        let node_lvl = alloc(max_dag_nodes);
-        let node_idx = alloc(max_dag_nodes);
-        let node_used = alloc(max_dag_nodes);
-        let parent_slot = alloc(max_dag_nodes);
         let node_contrib = alloc(max_dag_nodes);
 
         let mem_size = c as usize;
@@ -520,9 +528,9 @@ impl Hop3RamLayout {
             max_final_poly,
             max_queries,
             max_fri_rounds,
-            max_leaf_vals,
             max_dag_nodes,
             pub_inner_vk,
+            v7_vk_dig,
             pub_claim_dig,
             prep_commit,
             s2_commit,
@@ -537,6 +545,8 @@ impl Hop3RamLayout {
             inv_two_adic_roots,
             inv_pow2,
             pow2_u64,
+            dp_t,
+            dp_it,
             p_lb,
             p_lfp,
             p_mla,
@@ -570,6 +580,7 @@ impl Hop3RamLayout {
             lkp_others,
             lkp_tmp,
             lkp_msgs,
+            lkp_pref,
             fri_row,
             h_hist,
             dist_h,
@@ -629,11 +640,8 @@ impl Hop3RamLayout {
             q_ros,
             fri_leaf_h,
             leaf_vals,
+            dot_acc,
             node_h,
-            node_lvl,
-            node_idx,
-            node_used,
-            parent_slot,
             node_contrib,
             mem_size,
         }
@@ -799,6 +807,30 @@ fn emit_v7ch_obs_ext5_addr(pb: &mut ProgramBuilder, addr: u64) {
     pb.jal("sub_v7ch_observe_ext5");
 }
 
+/// Reads 16 canonical `u32` witness limbs (`8` `u64` words = 1 `Digest64`) emitted in
+/// `(hi0, lo1, hi1, lo0)` pair order directly from `wit_s` into `OP_B2_FEED_U32_PAIR`.
+/// Precondition: `E[0]` ALREADY holds the starting `pair_id` (`pair_base + pair_offset`)!
+/// Postcondition: `E[0]` holds `starting_pair_id + 3`.
+/// `OP_B2_FEED_U32_PAIR` (`d_pack` mode 4) cryptographically enforces `< 2^32` on all 4 limbs
+/// per pair via `ByteXorLut`, avoiding `sub_h3_read_digest16` RAM traffic (`41` instrs total!).
+fn emit_read_and_feed_u32_digest_from_e0(pb: &mut ProgramBuilder) {
+    for p in 0..4u64 {
+        if p > 0 {
+            pb.ext5_get_limb(0);
+            pb.addi(1);
+            pb.ext5_from_r0(); // E[0] = next pair_id
+        }
+        pb.read_wit_scalar();
+        pb.mov_from_r0(1); // r1 = hi0 (E[0] preserved!)
+        pb.read_wit_scalar();
+        pb.mov_from_r0(2); // r2 = lo1
+        pb.read_wit_scalar();
+        pb.mov_from_r0(3); // r3 = hi1
+        pb.read_wit_scalar(); // r0 = lo0
+        pb.b2_feed_u32_pair();
+    }
+}
+
 /* ============================================================================
  * `Hop 3` Subroutines
  * ============================================================================ */
@@ -835,23 +867,27 @@ fn emit_h3_subroutines(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_label:
 
     // 2. `sub_h3_u32_lt_bool`: inputs `ARG0 = a (< 2^32)`, `ARG1 = b (< 2^32)`.
     // Returns `RET0 = 1` if `a < b`, else `0` (exact Goldilocks wrap test: `a - b` has `hi32 != 0` iff `a < b`!).
+    // Leaf subroutine (`r3 = RA` preserved; 16 instrs!).
     pb.label("sub_h3_u32_lt_bool");
-    pb.emit_push_ra();
-    pb.load_abs(ram::ARG1);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG1);
     pb.mov_from_r0(2); // r2 = b
-    pb.load_abs(ram::ARG0); // r0 = a
-    pb.sub_r(2); // r0 = a - b mod p (`< 2^32` iff `a >= b`, `>= p - 2^32` so `hi32 >= 0xFFFF_FFFE` iff `a < b`!)
+    pb.load_mem(ram::ARG0); // r0 = a
+    pb.sub_r(2); // r0 = a - b mod p (`hi32 != 0` iff `a < b`!)
     pb.split_u64(SPLIT_MODE_U32); // r1 = hi32
-    pb.mov_to_r0(1);
-    pb.beq_imm(0, "h3_lt_false");
-    pb.movi(1);
-    pb.store_r0_abs(ram::RET0);
-    pb.jmp("h3_lt_done");
-    pb.label("h3_lt_false");
     pb.movi(0);
-    pb.store_r0_abs(ram::RET0);
-    pb.label("h3_lt_done");
-    pb.emit_pop_ra_and_ret();
+    pb.beq(1, "h3_lt_false");
+    pb.set_reg(1, 0);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::RET0);
+    pb.ret();
+    pb.label("h3_lt_false");
+    pb.set_reg(1, 0);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::RET0);
+    pb.ret();
 
     // 3. `sub_h3_log2_pow2`: input `ARG0 = x > 0` (`< 2^32`). Asserts `x` is a power of 2, returns `log2(x)` in `RET0`.
     pb.label("sub_h3_log2_pow2");
@@ -876,72 +912,154 @@ fn emit_h3_subroutines(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_label:
     pb.bne_imm(0, fail_label); // remaining bits MUST be 0!
     pb.emit_pop_ra_and_ret();
 
-    // 4. `sub_h3_domain_point`: computes `TWO_ADIC_ROOTS[ARG0] ^ bitrev(ARG1, ARG0)` into `RET0`,
-    // and `INV_TWO_ADIC_ROOTS[ARG0] ^ bitrev(ARG1, ARG0)` into `RET1`!
+    // 4. `sub_h3_domain_point` & `sub_h3_domain_point_fwd`:
+    // Computes `RET0 = TWO_ADIC_ROOTS[bits] ^ bitrev(idx, bits)` (and in `sub_h3_domain_point`,
+    // `RET1 = INV_TWO_ADIC_ROOTS[bits] ^ bitrev(idx, bits)`) using `4×256` precomputed byte LUTs
+    // (`dp_t`, `dp_it`, leveraging the exact identity `ω_h^{bitrev(idx,h)} = ∏_m ω_{m+1}^{bit_m(idx)}`).
+    // Strictly enforces `bits <= 32` and `idx < 2^bits` fail-closed!
+    // Leaf subroutine (`r3 = RA` saved in `std_ram::S15`; zero call-stack traffic!).
+    let emit_dp_body = |pb: &mut ProgramBuilder, with_inv: bool, tag: &str| {
+        let l_ok = format!("h3_dp_ok_{tag}");
+        pb.set_reg(1, 0);
+        pb.mov_to_r0(3);
+        pb.ext5_from_r0();
+        pb.store_mem(std_ram::S15); // save RA
+        // Validate `bits <= 32`:
+        pb.load_mem(ram::ARG0);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // fallthrough guarantees r1 == 0!
+        pb.load_mem(ram::ARG0);
+        pb.mov_from_r0(2);
+        pb.movi(32);
+        pb.sub_r(2);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        // Validate `idx < 2^32`, and if `bits < 32` validate `idx < POW2_U64[bits]`:
+        pb.load_mem(ram::ARG1);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.load_mem(ram::ARG0);
+        pb.mov_from_r0(2);
+        pb.movi(32);
+        pb.beq(2, &l_ok);
+        pb.mov_to_r0(2);
+        pb.mov_from_r0(1); // r1 = bits
+        pb.load_mem(lay.pow2_u64);
+        pb.subi(1);
+        pb.mov_from_r0(3); // r3 = 2^bits - 1
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::ARG1);
+        pb.mov_from_r0(2); // r2 = idx
+        pb.mov_to_r0(3);
+        pb.sub_r(2);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.label(&l_ok);
+        // `r1 == 0`: Split `idx` into 4 bytes packed in `E = [b3, b2, b1, b0, 0]`, assert `q3 == 0`!
+        pb.load_mem(ram::ARG1);
+        pb.split_u64(SPLIT_MODE_BYTE); // r0 = b0, r1 = q0
+        pb.ext5_from_r0(); // E = [b0]
+        pb.mov_to_r0(1);
+        pb.split_u64(SPLIT_MODE_BYTE); // r0 = b1, r1 = q1
+        pb.ext5_mul_x_add_r0(); // E = [b1, b0]
+        pb.mov_to_r0(1);
+        pb.split_u64(SPLIT_MODE_BYTE); // r0 = b2, r1 = q2
+        pb.ext5_mul_x_add_r0(); // E = [b2, b1, b0]
+        pb.mov_to_r0(1);
+        pb.split_u64(SPLIT_MODE_BYTE); // r0 = b3, r1 = q3
+        pb.ext5_mul_x_add_r0(); // E = [b3, b2, b1, b0, 0]
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.store_mem(std_ram::S14); // S14 = [b3, b2, b1, b0, 0]!
+        // `RET0 = dp_t[0][b0] * dp_t[1][b1] * dp_t[2][b2] * dp_t[3][b3]`:
+        // (`E` STILL `[b3, b2, b1, b0, 0]` for `b0`!)
+        pb.ext5_get_limb(3);
+        pb.mov_from_r0(1);
+        pb.load_mem(lay.dp_t[0]);
+        pb.mov_from_r0(2); // r2 = acc
+        for &(limb, tbl) in &[(2u8, lay.dp_t[1]), (1u8, lay.dp_t[2]), (0u8, lay.dp_t[3])] {
+            pb.set_reg(1, 0);
+            pb.load_mem(std_ram::S14);
+            pb.ext5_get_limb(limb);
+            pb.mov_from_r0(1);
+            pb.load_mem(tbl);
+            pb.mul_r(2);
+            pb.mov_from_r0(2);
+        }
+        pb.set_reg(1, 0);
+        pb.mov_to_r0(2);
+        pb.ext5_from_r0();
+        pb.store_mem(ram::RET0);
+        if with_inv {
+            // `RET1 = dp_it[0][b0] * dp_it[1][b1] * dp_it[2][b2] * dp_it[3][b3]`:
+            pb.load_mem(std_ram::S14); // r1 == 0!
+            pb.ext5_get_limb(3);
+            pb.mov_from_r0(1);
+            pb.load_mem(lay.dp_it[0]);
+            pb.mov_from_r0(2);
+            for &(limb, tbl) in &[(2u8, lay.dp_it[1]), (1u8, lay.dp_it[2]), (0u8, lay.dp_it[3])] {
+                pb.set_reg(1, 0);
+                pb.load_mem(std_ram::S14);
+                pb.ext5_get_limb(limb);
+                pb.mov_from_r0(1);
+                pb.load_mem(tbl);
+                pb.mul_r(2);
+                pb.mov_from_r0(2);
+            }
+            pb.set_reg(1, 0);
+            pb.mov_to_r0(2);
+            pb.ext5_from_r0();
+            pb.store_mem(ram::RET1);
+        }
+        pb.load_mem(std_ram::S15); // r1 == 0!
+        pb.mov_from_r0(3); // r3 = RA
+        pb.ret();
+    };
     pb.label("sub_h3_domain_point");
-    pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(ram::STD_S5); // bits (saved across sub_val_pow!)
-    pb.store_r0_abs(ram::STD_S6); // rem = bits
-    pb.load_abs(ram::ARG1);
-    pb.store_r0_abs(ram::STD_S7); // idx
-    pb.movi(0);
-    pb.store_r0_abs(ram::STD_S4); // rev = 0
-    pb.label("h3_dp_rev");
-    pb.load_abs(ram::STD_S6);
-    pb.beq_imm(0, "h3_dp_pow");
-    pb.subi(1);
-    pb.store_r0_abs(ram::STD_S6);
-    pb.load_abs(ram::STD_S7);
-    pb.split_u64(SPLIT_MODE_BIT); // r0 = bit, r1 = idx >> 1
-    pb.mov_from_r0(2);
-    pb.mov_to_r0(1);
-    pb.store_r0_abs(ram::STD_S7);
-    pb.load_abs(ram::STD_S4);
-    pb.scale_r0(2, 0);
-    pb.add_r(2);
-    pb.store_r0_abs(ram::STD_S4);
-    pb.jmp("h3_dp_rev");
-    pb.label("h3_dp_pow");
-    // `RET1_tmp = INV_TWO_ADIC_ROOTS[bits]^rev` first:
-    emit_load_idx(pb, lay.inv_two_adic_roots, ram::STD_S5);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(ram::STD_S4);
-    pb.store_r0_abs(ram::ARG1);
-    pb.jal("sub_val_pow");
-    pb.load_abs(ram::RET0);
-    pb.store_r0_abs(ram::STD_S6); // inv_pt
-    // `RET0 = TWO_ADIC_ROOTS[bits]^rev`:
-    emit_load_idx(pb, lay.two_adic_roots, ram::STD_S5);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(ram::STD_S4);
-    pb.store_r0_abs(ram::ARG1);
-    pb.jal("sub_val_pow");
-    pb.load_abs(ram::STD_S6);
-    pb.store_r0_abs(ram::RET1);
-    pb.emit_pop_ra_and_ret();
+    emit_dp_body(pb, true, "both");
+
+    pb.label("sub_h3_domain_point_fwd");
+    emit_dp_body(pb, false, "fwd");
 
     // 5. `sub_h3_shr`: computes `MEM[ARG0] >> MEM[ARG1]` (exact bit-shift right) into `RET0`.
+    // Leaf subroutine (`r3 = RA` preserved!): skips 8 bits at a time via `SPLIT_U64(BYTE)` then `0..7` bits!
     pb.label("sub_h3_shr");
-    pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(std_ram::S0);
-    pb.load_abs(ram::ARG1);
-    pb.store_r0_abs(std_ram::S1);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG1);
+    pb.mov_from_r0(2); // r2 = shift
+    pb.load_mem(ram::ARG0); // E = [val, 0, 0, 0, 0]
+    pb.label("h3_shr_bytes");
+    pb.mov_to_r0(2);
+    pb.subi(8);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, "h3_shr_loop");
+    pb.mov_to_r0(2);
+    pb.subi(8);
+    pb.mov_from_r0(2);
+    pb.ext5_get_limb(0);
+    pb.split_u64(SPLIT_MODE_BYTE);
+    pb.mov_to_r0(1);
+    pb.ext5_from_r0();
+    pb.jmp("h3_shr_bytes");
     pb.label("h3_shr_loop");
-    pb.load_abs(std_ram::S1);
-    pb.beq_imm(0, "h3_shr_done");
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(2);
+    pb.beq(1, "h3_shr_done");
     pb.subi(1);
-    pb.store_r0_abs(std_ram::S1);
-    pb.load_abs(std_ram::S0);
+    pb.mov_from_r0(2);
+    pb.ext5_get_limb(0);
     pb.split_u64(SPLIT_MODE_BIT);
     pb.mov_to_r0(1);
-    pb.store_r0_abs(std_ram::S0);
+    pb.ext5_from_r0();
     pb.jmp("h3_shr_loop");
     pb.label("h3_shr_done");
-    pb.load_abs(std_ram::S0);
-    pb.store_r0_abs(ram::RET0);
-    pb.emit_pop_ra_and_ret();
+    pb.store_mem(ram::RET0); // r1 == 0, E == [val, 0, 0, 0, 0]!
+    pb.ret();
 
     // 6. `sub_h3_fp_vals`: computes `fp_msg(GAMMA, vals[ARG0 .. ARG0+ARG1])` in `Ext5` -> `RET0`.
     pb.label("sub_h3_fp_vals");
@@ -973,187 +1091,801 @@ fn emit_h3_subroutines(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_label:
     pb.label("h3_fp_done");
     pb.emit_pop_ra_and_ret();
 
-    // 7. `sub_h3_b2_merkle_step`: executes ONE single-root unforgeable `v7` pruned Merkle DAG merge!
-    // Inputs: `ARG0 = next_slot`, `ARG1 = active_cnt`, `ARG2 = top`.
-    // Reads `kind` (0/1/2) & child slots / sibling limbs from `wit_s`, validates `NODE_USED == 0`,
-    // `NODE_LVL < top`, parity & parent index, marks `NODE_USED = 1` & `PARENT_SLOT = next_slot`,
-    // computes `DOM_V7_MERKLE_COMPRESS` -> stores `NODE_H/LVL/IDX/USED` at `next_slot`.
-    // Outputs: `RET0 = par_lvl`, `RET1 = par_idx`, and updates `MEM[ARG1]` (new `active_cnt`)!
-    // Uses `lay.t[15..19]` as internal scratch (callers avoid `t[15..19]` across this call).
-    pb.label("sub_h3_b2_merkle_step");
+    // 7. Direct `OP_B2_FEED_VAL_PAIR` helper for consecutive `Ext5` cells (ZERO `BLK_W` staging!).
+    // Emits `n_pairs` `OP_B2_FEED_VAL_PAIR` calls starting at Val index `val_start` (`r3 = pair_id`, `r1_zero`).
+    #[derive(Clone, Copy)]
+    enum Ext5Src {
+        ConstBase(u64),
+        PtrCell(u64),
+    }
+    let emit_feed_ext5_vals_block =
+        |pb: &mut ProgramBuilder, src: Ext5Src, val_start: u64, n_pairs: u64, r1_is_zero_init: bool| {
+            let mut cur_cell: Option<u64> = None;
+            let mut r1_zero = r1_is_zero_init;
+            let load_cell = |pb: &mut ProgramBuilder, c: u64, r1_z: &mut bool| {
+                if !*r1_z {
+                    pb.set_reg(1, 0);
+                }
+                match src {
+                    Ext5Src::ConstBase(base) => {
+                        pb.load_mem(base + c);
+                        *r1_z = true;
+                    }
+                    Ext5Src::PtrCell(ptr_addr) => {
+                        pb.load_mem(ptr_addr);
+                        pb.mov_from_r0(1);
+                        pb.load_mem(c);
+                        *r1_z = false;
+                    }
+                }
+            };
+            for p in 0..n_pairs {
+                let v0 = val_start + 2 * p;
+                let v1 = v0 + 1;
+                let c0 = v0 / 5;
+                let l0 = (v0 % 5) as u8;
+                let c1 = v1 / 5;
+                let l1 = (v1 % 5) as u8;
+                if c0 == c1 {
+                    if cur_cell != Some(c0) {
+                        load_cell(pb, c0, &mut r1_zero);
+                        cur_cell = Some(c0);
+                    }
+                    pb.ext5_get_limb(l0);
+                    pb.mov_from_r0(1);
+                    pb.ext5_get_limb(l1);
+                    pb.mov_from_r0(2);
+                    pb.mov_to_r0(3);
+                    pb.b2_feed_val_pair();
+                    r1_zero = false;
+                } else {
+                    debug_assert_eq!(l0, 4);
+                    debug_assert_eq!(l1, 0);
+                    debug_assert_eq!(c1, c0 + 1);
+                    if cur_cell != Some(c0) {
+                        load_cell(pb, c0, &mut r1_zero);
+                    }
+                    pb.ext5_get_limb(4);
+                    pb.mov_from_r0(2); // r2 = w0 (preserved across load_cell!)
+                    load_cell(pb, c1, &mut r1_zero);
+                    cur_cell = Some(c1);
+                    pb.mov_to_r0(2);
+                    pb.mov_from_r0(1); // r1 = w0
+                    pb.ext5_get_limb(0);
+                    pb.mov_from_r0(2); // r2 = w1
+                    pb.mov_to_r0(3);
+                    pb.b2_feed_val_pair();
+                    r1_zero = false;
+                }
+                if p + 1 < n_pairs {
+                    pb.addi(1);
+                    pb.mov_from_r0(3);
+                }
+            }
+        };
+
+    // 8b. `sub_h3_hash_fri_row16`: hashes `lay.fri_row[0..16]` (80 Vals = 5 full 128-B blocks)
+    // under `DOM_V7_MERKLE_LEAF` directly via `OP_B2_FEED_VAL_PAIR` -> `RET0 = h_leaf`.
+    pb.label("sub_h3_hash_fri_row16");
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S15); // save RA
+    for b in 0..5u64 {
+        if b > 0 {
+            pb.set_reg(1, 0);
+        }
+        pb.emit_alloc_b2_h();
+        pb.ext5_from_r0();
+        let h_slot = if b % 2 == 0 { std_ram::S0 } else { std_ram::S1 };
+        let h_prev = if b % 2 == 0 { std_ram::S1 } else { std_ram::S0 };
+        pb.store_mem(h_slot);
+        pb.scale_r0(8, 0);
+        pb.mov_from_r0(3); // r3 = pair_base
+        emit_feed_ext5_vals_block(pb, Ext5Src::ConstBase(lay.fri_row), 16 * b, 8, true);
+        pb.emit_b2_compress_init_clean(
+            h_slot,
+            Ok(128 * (b + 1)),
+            b == 4,
+            b == 0,
+            if b == 0 {
+                Ok(DOM_V7_MERKLE_LEAF as u64)
+            } else {
+                Err(h_prev)
+            },
+        );
+    }
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S0); // block 4 (`4 % 2 == 0`) stored in `S0`!
+    pb.store_mem(ram::RET0);
+    pb.load_mem(std_ram::S15);
+    pb.mov_from_r0(3);
+    pb.ret();
+
+    // 8c. `sub_h3_hash_fri_row8`: hashes `lay.fri_row[0..8]` (40 Vals = 2 full + 1 partial 64-B block)
+    // under `DOM_V7_MERKLE_LEAF` directly via `OP_B2_FEED_VAL_PAIR` -> `RET0 = h_leaf`.
+    pb.label("sub_h3_hash_fri_row8");
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S15);
+    for b in 0..3u64 {
+        if b > 0 {
+            pb.set_reg(1, 0);
+        }
+        pb.emit_alloc_b2_h();
+        pb.ext5_from_r0();
+        let h_slot = if b % 2 == 0 { std_ram::S0 } else { std_ram::S1 };
+        let h_prev = if b % 2 == 0 { std_ram::S1 } else { std_ram::S0 };
+        pb.store_mem(h_slot);
+        pb.scale_r0(8, 0);
+        pb.mov_from_r0(3);
+        if b < 2 {
+            emit_feed_ext5_vals_block(pb, Ext5Src::ConstBase(lay.fri_row), 16 * b, 8, true);
+        } else {
+            emit_feed_ext5_vals_block(pb, Ext5Src::ConstBase(lay.fri_row), 32, 4, true);
+            // Pairs 4..8 are zero-padded:
+            pb.addi(1);
+            pb.mov_from_r0(3);
+            pb.set_reg(1, 0);
+            pb.set_reg(2, 0);
+            for z in 0..4u64 {
+                pb.mov_to_r0(3);
+                pb.b2_feed_val_pair();
+                if z < 3 {
+                    pb.addi(1);
+                    pb.mov_from_r0(3);
+                }
+            }
+        }
+        pb.emit_b2_compress_init_clean(
+            h_slot,
+            Ok(if b < 2 { 128 * (b + 1) } else { 320 }),
+            b == 2,
+            b == 0,
+            if b == 0 {
+                Ok(DOM_V7_MERKLE_LEAF as u64)
+            } else {
+                Err(h_prev)
+            },
+        );
+    }
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S0); // block 2 (`2 % 2 == 0`) stored in `S0`!
+    pb.store_mem(ram::RET0);
+    pb.load_mem(std_ram::S15);
+    pb.mov_from_r0(3);
+    pb.ret();
+
+    // 8d. `sub_h3_v7ch_obs_ext5_slice`: observes `ARG1` contiguous `Ext5`s starting at `MEM[ARG0]`
+    // into `V7BatchChallenger`, streaming aligned 16-`Ext5` (5-block = 640-B) chunks directly via
+    // `OP_B2_FEED_VAL_PAIR` (zero `SPLIT_U64`, zero `BLK_W` staging!). Uses `CH_TMP0/CH_TMP1`.
+    pb.label("sub_h3_v7ch_obs_ext5_slice");
     pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(lay.t[15]); // par_slot
-    pb.load_abs(ram::ARG1);
-    pb.store_r0_abs(lay.t[16]); // active_cnt_addr? Pass value in ARG1, return updated in t[16] -> write back!
-    pb.load_abs(ram::ARG2);
-    pb.store_r0_abs(lay.t[17]); // top
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(ram::CH_TMP0); // cur_ptr
+    pb.load_mem(ram::ARG1);
+    pb.store_mem(ram::CH_TMP1); // rem
 
-    pb.read_wit_scalar();
-    pb.beq_imm(0, "h3_ms_k0");
-    pb.beq_imm(1, "h3_ms_k1");
-    pb.beq_imm(2, "h3_ms_k2");
-    pb.jmp(fail_label);
-
-    // kind == 0: both children computed (`sa`, `sb`)
-    pb.label("h3_ms_k0");
-    pb.read_wit_scalar();
-    pb.store_r0_abs(lay.t[18]); // sa
-    emit_assert_lt_addr(pb, lay.t[18], lay.t[15]);
-    pb.read_wit_scalar();
-    pb.store_r0_abs(lay.t[19]); // sb
-    emit_assert_lt_addr(pb, lay.t[19], lay.t[15]);
-    // Both unused:
-    emit_load_idx(pb, lay.node_used, lay.t[18]);
-    pb.bne_imm(0, fail_label);
-    emit_load_idx(pb, lay.node_used, lay.t[19]);
-    pb.bne_imm(0, fail_label);
-    pb.movi(1);
-    pb.store_r0_abs(std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_used, lay.t[18], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_used, lay.t[19], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.parent_slot, lay.t[18], lay.t[15]);
-    emit_store_r0_idx_from(pb, lay.parent_slot, lay.t[19], lay.t[15]);
-    // Same level `< top`:
-    emit_load_idx(pb, lay.node_lvl, lay.t[18]);
-    pb.store_r0_abs(std_ram::S1); // lvl
-    emit_assert_lt_addr(pb, std_ram::S1, lay.t[17]);
-    emit_load_idx(pb, lay.node_lvl, lay.t[19]);
+    // Phase A: push elements one-by-one until `rem == 0` OR (`CH_DIRTY != 0 && BLK_BYTE_IN_WORD == 0 && BLK_WORD_IDX in {0, 16}`):
+    pb.label("h3_voes_align");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::CH_TMP1);
+    pb.beq(1, "h3_voes_done");
+    pb.load_mem(ram::CH_DIRTY);
+    pb.beq(1, "h3_voes_a1");
+    pb.load_mem(ram::BLK_BYTE_IN_WORD);
+    pb.bne(1, "h3_voes_a1");
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.beq(1, "h3_voes_chk_bulk"); // widx == 0!
     pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S1);
-    pb.bne(2, fail_label);
-    // `idx_a` even & `idx_b == idx_a + 1`:
-    emit_load_idx(pb, lay.node_idx, lay.t[18]);
-    pb.store_r0_abs(std_ram::S2); // idx_a
-    pb.split_u64(SPLIT_MODE_BIT); // r0 = bit, r1 = par_idx
-    pb.bne_imm(0, fail_label);
-    pb.mov_to_r0(1);
-    pb.store_r0_abs(ram::RET1); // par_idx
-    emit_load_idx(pb, lay.node_idx, lay.t[19]);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S2);
-    pb.addi(1);
-    pb.bne(2, fail_label);
-    // Compress `NODE_H[sa]` & `NODE_H[sb]` under `DOM_V7_MERKLE_COMPRESS` (`is_v7 = true`):
-    emit_load_idx(pb, lay.node_h, lay.t[18]);
-    pb.store_r0_abs(std_ram::S3);
-    emit_load_idx(pb, lay.node_h, lay.t[19]);
-    pb.store_r0_abs(std_ram::S4);
-    pb.emit_b2_merkle_node_clean(std_ram::S3, std_ram::S4, std_ram::S5, true);
-    // Decrement `active_cnt` by 1:
-    pb.load_abs(lay.t[16]);
+    pb.movi(16);
+    pb.beq(2, "h3_voes_chk_bulk"); // widx == 16!
+    pb.label("h3_voes_a1");
+    pb.load_mem(ram::CH_TMP1);
     pb.subi(1);
-    pb.store_r0_abs(lay.t[16]);
-    pb.jmp("h3_ms_finish");
-
-    // kind == 1: left computed `sa`, right witness `SIB_LIMBS`
-    pb.label("h3_ms_k1");
-    pb.read_wit_scalar();
-    pb.store_r0_abs(lay.t[18]);
-    emit_assert_lt_addr(pb, lay.t[18], lay.t[15]);
-    pb.movi(lay.sib_limbs);
-    pb.store_r0_abs(ram::ARG0);
-    pb.jal("sub_h3_read_digest16");
-    emit_load_idx(pb, lay.node_used, lay.t[18]);
-    pb.bne_imm(0, fail_label);
-    pb.movi(1);
-    pb.store_r0_abs(std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_used, lay.t[18], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.parent_slot, lay.t[18], lay.t[15]);
-    emit_load_idx(pb, lay.node_lvl, lay.t[18]);
-    pb.store_r0_abs(std_ram::S1);
-    emit_assert_lt_addr(pb, std_ram::S1, lay.t[17]);
-    emit_load_idx(pb, lay.node_idx, lay.t[18]);
-    pb.split_u64(SPLIT_MODE_BIT);
-    pb.bne_imm(0, fail_label); // left child MUST be even!
-    pb.mov_to_r0(1);
-    pb.store_r0_abs(ram::RET1);
-    emit_load_idx(pb, lay.node_h, lay.t[18]);
-    pb.store_r0_abs(std_ram::S3);
-    pb.emit_alloc_b2_h();
-    pb.store_r0_abs(std_ram::S5);
-    pb.scale_r0(8, 0);
-    pb.store_r0_abs(std_ram::S6);
-    pb.emit_b2_feed_state_clean(std_ram::S6, 0, std_ram::S3);
-    for p in 0..4u64 {
-        pb.emit_feed_u32_pair_from_addrs(
-            std_ram::S6,
-            4 + p,
-            lay.sib_limbs + 4 * p,
-            lay.sib_limbs + 4 * p + 1,
-            lay.sib_limbs + 4 * p + 2,
-            lay.sib_limbs + 4 * p + 3,
-        );
-    }
-    pb.emit_b2_compress_init_clean(
-        std_ram::S5,
-        Ok(128),
-        true,
-        true,
-        Ok(DOM_V7_MERKLE_COMPRESS as u64),
-    );
-    pb.jmp("h3_ms_finish");
-
-    // kind == 2: left witness `SIB_LIMBS`, right computed `sa`
-    pb.label("h3_ms_k2");
-    pb.read_wit_scalar();
-    pb.store_r0_abs(lay.t[18]);
-    emit_assert_lt_addr(pb, lay.t[18], lay.t[15]);
-    pb.movi(lay.sib_limbs);
-    pb.store_r0_abs(ram::ARG0);
-    pb.jal("sub_h3_read_digest16");
-    emit_load_idx(pb, lay.node_used, lay.t[18]);
-    pb.bne_imm(0, fail_label);
-    pb.movi(1);
-    pb.store_r0_abs(std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_used, lay.t[18], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.parent_slot, lay.t[18], lay.t[15]);
-    emit_load_idx(pb, lay.node_lvl, lay.t[18]);
-    pb.store_r0_abs(std_ram::S1);
-    emit_assert_lt_addr(pb, std_ram::S1, lay.t[17]);
-    emit_load_idx(pb, lay.node_idx, lay.t[18]);
-    pb.split_u64(SPLIT_MODE_BIT);
-    pb.bne_imm(1, fail_label); // right child MUST be odd!
-    pb.mov_to_r0(1);
-    pb.store_r0_abs(ram::RET1);
-    emit_load_idx(pb, lay.node_h, lay.t[18]);
-    pb.store_r0_abs(std_ram::S3);
-    pb.emit_alloc_b2_h();
-    pb.store_r0_abs(std_ram::S5);
-    pb.scale_r0(8, 0);
-    pb.store_r0_abs(std_ram::S6);
-    for p in 0..4u64 {
-        pb.emit_feed_u32_pair_from_addrs(
-            std_ram::S6,
-            p,
-            lay.sib_limbs + 4 * p,
-            lay.sib_limbs + 4 * p + 1,
-            lay.sib_limbs + 4 * p + 2,
-            lay.sib_limbs + 4 * p + 3,
-        );
-    }
-    pb.emit_b2_feed_state_clean(std_ram::S6, 4, std_ram::S3);
-    pb.emit_b2_compress_init_clean(
-        std_ram::S5,
-        Ok(128),
-        true,
-        true,
-        Ok(DOM_V7_MERKLE_COMPRESS as u64),
-    );
-
-    // Finalize node metadata at `par_slot = lay.t[15]`:
-    pb.label("h3_ms_finish");
-    pb.load_abs(std_ram::S1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::CH_TMP1);
+    pb.load_mem(ram::CH_TMP0);
+    pb.mov_from_r0(2);
     pb.addi(1);
-    pb.store_r0_abs(ram::RET0); // par_lvl = lvl + 1
-    emit_store_r0_idx_from(pb, lay.node_h, lay.t[15], std_ram::S5);
-    emit_store_r0_idx_from(pb, lay.node_lvl, lay.t[15], ram::RET0);
-    emit_store_r0_idx_from(pb, lay.node_idx, lay.t[15], ram::RET1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::CH_TMP0);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.load_mem(0);
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::ARG0);
+    pb.jal("sub_v7ch_observe_ext5");
+    pb.jmp("h3_voes_align");
+
+    // Phase B: if `rem >= 17`, flush full `BLK_W` (if `widx == 16`) once, then stream 16-`Ext5` (5-block) chunks directly!
+    pb.label("h3_voes_chk_bulk");
+    pb.load_mem(ram::CH_TMP1);
+    pb.subi(17);
+    pb.split_u64(SPLIT_MODE_U32);
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_used, lay.t[15], std_ram::S0);
-    pb.load_abs(lay.t[16]);
-    pb.store_r0_abs(ram::ARG1); // return updated `active_cnt` in `ARG1`!
+    pb.bne(1, "h3_voes_tail"); // rem < 17 -> finish via normal observe!
+    // `r1 == 0`, `rem >= 17`: flush if `BLK_WORD_IDX == 16` (`f0 = 0` guaranteed because `rem >= 17`!):
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.beq(1, "h3_voes_bulk");
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S0);
+    pb.jal("sub_b2_flush_block");
+
+    pb.label("h3_voes_bulk");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::CH_TMP1);
+    pb.subi(17);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, "h3_voes_tail"); // r1 == 0 on fallthrough!
+    // Feed 5 full 128-B blocks directly from `MEM[CH_TMP0 .. +16]` (`is_first = false`, `f0 = 0`):
+    for b in 0..5u64 {
+        if b > 0 {
+            pb.set_reg(1, 0);
+        }
+        pb.load_mem(ram::BLK_TOTAL_BYTES);
+        pb.addi(128);
+        pb.ext5_from_r0();
+        pb.store_mem(ram::BLK_TOTAL_BYTES);
+        pb.emit_alloc_b2_h();
+        pb.ext5_from_r0();
+        pb.store_mem(ram::BLK_LAST_H);
+        pb.scale_r0(8, 0);
+        pb.mov_from_r0(3);
+        emit_feed_ext5_vals_block(pb, Ext5Src::PtrCell(ram::CH_TMP0), 16 * b, 8, true);
+        pb.emit_b2_compress_init_clean(
+            ram::BLK_LAST_H,
+            Err(ram::BLK_TOTAL_BYTES),
+            false,
+            false,
+            Err(ram::BLK_DOM_OR_HPREV),
+        );
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::BLK_LAST_H);
+        pb.store_mem(ram::BLK_DOM_OR_HPREV);
+    }
+    pb.load_mem(ram::CH_TMP0);
+    pb.addi(16);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::CH_TMP0);
+    pb.load_mem(ram::CH_TMP1);
+    pb.subi(16);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::CH_TMP1);
+    pb.jmp("h3_voes_bulk");
+
+    // Phase C: remaining `1..=16` `Ext5`s via standard `sub_v7ch_observe_ext5`:
+    pb.label("h3_voes_tail");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::CH_TMP1);
+    pb.beq(1, "h3_voes_done");
+    pb.subi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::CH_TMP1);
+    pb.load_mem(ram::CH_TMP0);
+    pb.mov_from_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::CH_TMP0);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.load_mem(0);
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::ARG0);
+    pb.jal("sub_v7ch_observe_ext5");
+    pb.jmp("h3_voes_tail");
+
+    pb.label("h3_voes_done");
+    pb.emit_pop_ra_and_ret();
+
+    // 8e. `sub_h3_bhc_buf`: 8+4+1 unrolled register buffer helper for `sub_h3_bhc`!
+    // Inputs: `r2 = buf_len`, `ram::STD_S4 = ci`, `std_ram::S6 = end_buf` (`buf_len <= end_buf <= 16`).
+    // Leaf subroutine (`RA` in `std_ram::S9`). Returns with `r1 == 0`, `r2 = end_buf`, updated `STD_S4`.
+    pb.label("sub_h3_bhc_buf");
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S9); // save RA
+    pb.load_mem(ram::STD_S4);
+    pb.mov_from_r0(3); // r3 = ci
+    let emit_bhc_buf_chunk = |pb: &mut ProgramBuilder, n: u64| {
+        for j in 0..n {
+            pb.mov_to_r0(3);
+            pb.mov_from_r0(1); // r1 = ci
+            pb.load_mem(lay.col_w + j);
+            pb.read_wit_scalar(); // r0 = v_j
+            pb.ext5_mul_r0();
+            pb.ext5_add_mem(lay.dot_acc + j);
+            pb.store_mem(lay.dot_acc + j + 1);
+            pb.ext5_from_r0(); // E = [v_j]
+            pb.mov_to_r0(2);
+            pb.mov_from_r0(1); // r1 = buf_len
+            pb.store_mem(lay.leaf_vals + j);
+        }
+        pb.mov_to_r0(2);
+        pb.addi(n);
+        pb.mov_from_r0(2);
+        pb.mov_to_r0(3);
+        pb.addi(n);
+        pb.mov_from_r0(3);
+    };
+    // At most TWO 8-Val chunks (`end_buf - buf_len <= 16`), ONE 4-Val chunk, and `0..3` 1-Val tail!
+    pb.label("bhc_buf_8loop");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S6);
+    pb.sub_r(2); // r0 = rem_k (0..=16)
+    pb.beq(1, "bhc_buf_done");
+    pb.subi(8);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, "bhc_buf_chk4"); // rem_k < 8
+    emit_bhc_buf_chunk(pb, 8);
+    pb.jmp("bhc_buf_8loop");
+
+    pb.label("bhc_buf_chk4");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S6);
+    pb.sub_r(2); // r0 = rem_k (0..=7)
+    pb.beq(1, "bhc_buf_done");
+    pb.mov_from_r0(1);
+    pb.movi(1);
+    pb.beq(1, "bhc_buf_1loop");
+    pb.movi(2);
+    pb.beq(1, "bhc_buf_1loop");
+    pb.movi(3);
+    pb.beq(1, "bhc_buf_1loop");
+    emit_bhc_buf_chunk(pb, 4);
+
+    pb.label("bhc_buf_1loop");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S6);
+    pb.beq(2, "bhc_buf_done");
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = ci
+    pb.load_mem(lay.col_w);
+    pb.read_wit_scalar();
+    pb.ext5_mul_r0();
+    pb.ext5_add_mem(lay.dot_acc);
+    pb.store_mem(lay.dot_acc + 1);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1); // r1 = buf_len
+    pb.store_mem(lay.leaf_vals);
+    pb.addi(1);
+    pb.mov_from_r0(2);
+    pb.mov_to_r0(3);
+    pb.addi(1);
+    pb.mov_from_r0(3);
+    pb.jmp("bhc_buf_1loop");
+
+    pb.label("bhc_buf_done");
+    // `r1 == 0`, `r2 = end_buf`, `r3 = ci`:
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::STD_S4);
+    pb.load_mem(std_ram::S9);
+    pb.mov_from_r0(3); // restore RA (`r1 == 0`, `r2 == end_buf`!)
+    pb.ret();
+
+    // 9. `sub_h3_bhc`: fused 16-Val streaming `DOM_V7_MERKLE_LEAF` hasher + `NODE_CONTRIB` evaluator!
+    // Inputs: `ARG0 = h`, `ARG1 = idx`, `ARG2 = slot`, `lay.t[8] = b_start`, `lay.t[9] = b_end`.
+    // Preserves `lay.t[0..17]`; returns `RET0 = h_leaf`, writes `NODE_CONTRIB[slot]`.
+    pb.label("sub_h3_bhc");
+    pb.emit_push_ra();
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(std_ram::S10); // h
+    pb.load_mem(ram::ARG2);
+    pb.store_mem(std_ram::S11); // slot
+    // 1. Compute `x_coset = 7 * v7_domain_point(h, idx)` -> `lay.t[17]` (`ARG0=h, ARG1=idx` already set!):
+    pb.jal("sub_h3_domain_point_fwd");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::RET0);
+    pb.scale_r0(GOLDILOCKS_GENERATOR as u8, 0);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[17]); // x_coset
+    // 2. Init `contrib = 0` (`t[19]`) and lazy-flush BLAKE2b state (`B2_S0..B2_S3`):
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[19]); // contrib = 0
+    pb.store_mem(ram::B2_S2); // t_lo = 0
+    pb.store_mem(ram::B2_S3); // buf_len = 0
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S1); // is_first = 1
+    pb.movi(DOM_V7_MERKLE_LEAF as u64);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S0); // dom_or_hprev = DOM_V7_MERKLE_LEAF
+
+    // 3. Tight register matrix scan (`r1 = m`, `r2 = b_end`, `r3 = h` -> 8 instrs per skipped matrix!):
+    pb.load_mem(lay.t[9]);
+    pb.mov_from_r0(2); // r2 = b_end
+    pb.load_mem(std_ram::S10);
+    pb.mov_from_r0(3); // r3 = h
+    pb.load_mem(lay.t[8]);
+    pb.mov_from_r0(1); // r1 = m = b_start
+    pb.label("p4_bhc_m");
+    pb.mov_to_r0(1);
+    pb.beq(2, "p4_bhc_md");
+    pb.load_mem(lay.mat_lh); // r0 = mat_lh[m]
+    pb.beq(3, "p4_bhc_match");
+    pb.mov_to_r0(1);
+    pb.addi(1);
+    pb.mov_from_r0(1);
+    pb.jmp("p4_bhc_m");
+
+    pb.label("p4_bhc_match");
+    // Matched matrix `m` (`r1 == m`!): save `m`, load `w = MAT_W[m] >= 1`, init `ci = 0`, `DOT_ACC[0] = 0`:
+    pb.load_mem(lay.mat_w);
+    pb.mov_from_r0(2); // r2 = w
+    pb.mov_to_r0(1); // r0 = m
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::STD_S0); // STD_S0 = m
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::STD_S1); // rem = w >= 1
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::STD_S4); // ci = 0
+    pb.store_mem(lay.dot_acc); // DOT_ACC[0] = 0
+
+    // Step 1 (head align): handle existing `buf_len = B2_S3` (`0..=16`):
+    pb.load_mem(ram::B2_S3); // r0 = buf_len (`r1 == 0`!)
+    pb.beq(1, "p4_bhc_aligned"); // buf_len == 0 -> straight to fused loop!
+    pb.mov_from_r0(2); // r2 = buf_len (1..=16)
+    pb.movi(16);
+    pb.beq(2, "p4_bhc_flush_buf"); // buf_len == 16 & rem >= 1 -> flush f0=0!
+    // `1 <= buf_len <= 15`: `space = 16 - buf_len` (`1..=15`):
+    pb.sub_r(2); // r0 = space = 16 - buf_len
+    pb.mov_from_r0(3); // r3 = space
+    pb.load_mem(ram::STD_S1); // r0 = rem
+    pb.mov_from_r0(1); // tmp r1 = rem
+    pb.mov_to_r0(3); // r0 = space
+    pb.sub_r(1); // space - rem (`hi32 == 0` iff `rem <= space`!)
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, "p4_bhc_head_fill"); // rem > space -> fill to 16 & flush!
+    // `rem <= space` (`r1 == 0`, `r2 = buf_len`): buffer ALL `rem` Vals & finish matrix `m`!
+    pb.load_mem(ram::STD_S1);
+    pb.add_r(2); // r0 = buf_len + rem (<= 16)
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S6);
+    pb.jal("sub_h3_bhc_buf"); // returns `r1 == 0, r2 = buf_len + rem`
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S3);
+    pb.jmp("p4_bhc_cd");
+
+    pb.label("p4_bhc_head_fill");
+    // `rem > space` (`r2 = buf_len`, `r3 = space`): fill `leaf_vals[buf_len..16]`, `rem -= space`, then flush!
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::STD_S1);
+    pb.sub_r(3);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::STD_S1); // rem -= space (>= 1!)
+    pb.movi(16);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S6);
+    pb.jal("sub_h3_bhc_buf"); // fills `leaf_vals[buf_len..16]`, updates `STD_S4`, returns `r1 == 0`!
+
+    pb.label("p4_bhc_flush_buf");
+    // Flush full `lay.leaf_vals[0..16]` (`r1 == 0`, `f0 = 0`, `rem >= 1` guaranteed!):
+    pb.load_mem(ram::B2_S2);
+    pb.addi(128);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S2);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S3); // buf_len = 0
+    pb.emit_alloc_b2_h();
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S5);
+    pb.scale_r0(8, 0);
+    pb.mov_from_r0(3);
+    for p in 0..8u64 {
+        if p > 0 {
+            pb.set_reg(1, 0);
+        }
+        pb.load_mem(lay.leaf_vals + 2 * p + 1);
+        pb.mov_from_r0(2);
+        pb.load_mem(lay.leaf_vals + 2 * p);
+        pb.mov_from_r0(1);
+        pb.mov_to_r0(3);
+        pb.b2_feed_val_pair();
+        if p < 7 {
+            pb.addi(1);
+            pb.mov_from_r0(3);
+        }
+    }
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::B2_S1);
+    pb.beq(1, "p4_bhc_flb_c");
+    pb.emit_b2_compress_init_clean(std_ram::S5, Err(ram::B2_S2), false, true, Err(ram::B2_S0));
+    pb.jmp("p4_bhc_flb_u");
+    pb.label("p4_bhc_flb_c");
+    pb.emit_b2_compress_init_clean(std_ram::S5, Err(ram::B2_S2), false, false, Err(ram::B2_S0));
+    pb.label("p4_bhc_flb_u");
+    pb.set_reg(1, 0);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S1);
+    pb.load_mem(std_ram::S5);
+    pb.store_mem(ram::B2_S0);
+
+    // Step 2 (`buf_len == 0`, `rem = STD_S1 >= 1`, `r1 == 0`): precompute `n_fused = (rem - 1) >> 4` ONCE!
+    pb.label("p4_bhc_aligned");
+    pb.load_mem(ram::STD_S1);
+    pb.subi(1); // r0 = rem - 1
+    for _ in 0..4 {
+        pb.split_u64(SPLIT_MODE_BIT);
+        pb.mov_to_r0(1);
+    }
+    pb.mov_from_r0(2); // r2 = n_fused (preserved across set_reg!)
+    pb.set_reg(1, 0); // r0 = 0, r1 = 0
+    pb.beq(2, "p4_bhc_tail"); // n_fused == 0 -> rem in 1..=16!
+    pb.mov_to_r0(2); // r0 = n_fused >= 1
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S8); // S8 = n_fused >= 1
+    pb.scale_r0(16, 0);
+    pb.mov_from_r0(2); // r2 = 16 * n_fused
+    pb.load_mem(ram::STD_S1);
+    pb.sub_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::STD_S1); // STD_S1 = tail (1..=16)
+
+    // Helper: emits ONE fused 16-Val block (`r1 == 0` on entry, `f0 = 0`, updates `B2_S2`, `STD_S4`, `B2_S0`).
+    let emit_bhc_fused_block = |pb: &mut ProgramBuilder, is_first: bool| {
+        pb.load_mem(ram::B2_S2);
+        pb.addi(128);
+        pb.ext5_from_r0();
+        pb.store_mem(ram::B2_S2);
+        pb.emit_alloc_b2_h(); // r0 = h_cur, r1 == 0!
+        pb.ext5_from_r0();
+        pb.store_mem(std_ram::S5);
+        pb.scale_r0(8, 0);
+        pb.mov_from_r0(3); // r3 = pair_id
+        for p in 0..8u64 {
+            if p > 0 {
+                pb.set_reg(1, 0);
+            }
+            pb.load_mem(ram::STD_S4);
+            pb.mov_from_r0(1); // r1 = ci
+            pb.load_mem(lay.col_w + 2 * p);
+            pb.read_wit_scalar();
+            pb.mov_from_r0(2); // r2 = v0
+            pb.ext5_mul_r0();
+            pb.ext5_add_mem(lay.dot_acc + 2 * p);
+            pb.store_mem(lay.dot_acc + 2 * p + 1);
+            pb.load_mem(lay.col_w + 2 * p + 1);
+            pb.read_wit_scalar(); // r0 = v1
+            pb.ext5_mul_r0();
+            pb.ext5_add_mem(lay.dot_acc + 2 * p + 1);
+            pb.store_mem(lay.dot_acc + 2 * p + 2);
+            pb.ext5_from_r0(); // E[0] = v1
+            pb.mov_to_r0(2);
+            pb.mov_from_r0(1); // r1 = v0
+            pb.ext5_get_limb(0);
+            pb.mov_from_r0(2); // r2 = v1
+            pb.mov_to_r0(3); // r0 = pair_id
+            pb.b2_feed_val_pair();
+            if p < 7 {
+                pb.addi(1);
+                pb.mov_from_r0(3);
+            }
+        }
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::STD_S4);
+        pb.addi(16);
+        pb.ext5_from_r0();
+        pb.store_mem(ram::STD_S4);
+        pb.emit_b2_compress_init_clean(
+            std_ram::S5,
+            Err(ram::B2_S2),
+            false,
+            is_first,
+            Err(ram::B2_S0),
+        );
+        // `r0` is ALREADY `h_cur` after `b2_compress_init`!
+        pb.ext5_from_r0();
+        pb.set_reg(1, 0);
+        pb.store_mem(ram::B2_S0);
+    };
+
+    // Check `is_first` ONCE before entering the branchless `is_first = false` fused loop!
+    pb.load_mem(ram::B2_S1);
+    pb.beq(1, "p4_bhc_floop");
+    pb.load_mem(std_ram::S8);
+    pb.subi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S8);
+    emit_bhc_fused_block(pb, true);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S1);
+
+    pb.label("p4_bhc_floop");
+    // Invariant: `r1 == 0`, `B2_S1 == 0`, `S8 = remaining fused blocks`:
+    pb.load_mem(std_ram::S8);
+    pb.beq(1, "p4_bhc_tail");
+    pb.subi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S8);
+    emit_bhc_fused_block(pb, false);
+    pb.jmp("p4_bhc_floop");
+
+    // Step 3 (`r1 == 0`, `buf_len == 0`, `STD_S1 = tail in 1..=16`): buffer `tail` Vals into `leaf_vals[0..tail]`!
+    pb.label("p4_bhc_tail");
+    pb.load_mem(ram::STD_S1);
+    pb.store_mem(std_ram::S6);
+    pb.set_reg(2, 0); // buf_len = 0
+    pb.jal("sub_h3_bhc_buf"); // returns `r1 == 0, r2 = tail`
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S3);
+
+    pb.label("p4_bhc_cd");
+    // `r1 == 0`: load `op_dot = DOT_ACC[ci]` -> `ram::STD_S3`:
+    pb.load_mem(ram::STD_S4);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.dot_acc);
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::STD_S3);
+
+    // Tight register loop `p = 0..MAT_NPTS[m]` (`r2 = oidx`, `r3 = pt_idx`, `STD_S6 = pt_off + npts`, `r1 == 0`!):
+    pb.load_mem(ram::STD_S0);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.mat_npts);
+    pb.mov_from_r0(2); // r2 = npts
+    pb.load_mem(lay.mat_pt_off);
+    pb.mov_from_r0(3); // r3 = pt_off
+    pb.add_r(2); // r0 = pt_off + npts = end_pt!
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::STD_S6); // STD_S6 = end_pt
+    pb.load_mem(ram::STD_S0);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.mat_oidx_start);
+    pb.mov_from_r0(2); // r2 = oidx
+    pb.set_reg(1, 0);
+    pb.label("p4_bhc_p");
+    // Invariant at entry: `r1 == 0`, `r2 = oidx`, `r3 = pt_idx`, `STD_S6 = end_pt`!
+    pb.load_mem(ram::STD_S6);
+    pb.beq(3, "p4_bhc_pd");
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = pt_idx
+    pb.load_mem(lay.mat_pts);
+    pb.set_reg(1, 0);
+    pb.ext5_sub_mem(lay.t[17]); // den = MAT_PTS[pt_idx] - x_coset
+    // Inline `ext5_inv` (`r1 == 0` -> zero-check preserves `r2 = oidx` AND `r3 = pt_idx`!):
+    pb.store_mem(std_ram::S0);
+    pb.read_wit_ext5();
+    pb.store_mem(ram::RET0);
+    pb.ext5_mul_mem(std_ram::S0);
+    pb.ext5_sub_mem(ram::CONST_ONE);
+    for limb in 0..5u8 {
+        pb.ext5_get_limb(limb);
+        pb.bne(1, fail_label); // r1 == 0!
+    }
+    // `term = OPEN_W[oidx] * (CL_DOT[pt_idx] - op_dot) * RET0`:
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = pt_idx
+    pb.load_mem(lay.cl_dot);
+    pb.set_reg(1, 0);
+    pb.ext5_sub_mem(ram::STD_S3);
+    pb.ext5_mul_mem(ram::RET0);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1); // r1 = oidx (`E` preserved!)
+    pb.ext5_mul_mem(lay.open_w); // direct `E *= OPEN_W[oidx]` (zero S1!)
+    pb.set_reg(1, 0);
+    pb.ext5_add_mem(lay.t[19]);
+    pb.store_mem(lay.t[19]);
+    pb.mov_to_r0(2);
+    pb.addi(1);
+    pb.mov_from_r0(2); // oidx++
+    pb.mov_to_r0(3);
+    pb.addi(1);
+    pb.mov_from_r0(3); // pt_idx++ (`r1` is STILL `0`!)
+    pb.jmp("p4_bhc_p");
+    pb.label("p4_bhc_pd");
+
+    // Advance `m` and restore register invariant (`r1 = m + 1`, `r2 = b_end`, `r3 = h`):
+    pb.load_mem(lay.t[9]);
+    pb.mov_from_r0(2); // r2 = b_end
+    pb.load_mem(std_ram::S10);
+    pb.mov_from_r0(3); // r3 = h
+    pb.load_mem(ram::STD_S0);
+    pb.addi(1);
+    pb.mov_from_r0(1); // r1 = m + 1
+    pb.jmp("p4_bhc_m");
+
+    pb.label("p4_bhc_md");
+    // 4. Store `NODE_CONTRIB[slot] = lay.t[19]` and finalize `lay.leaf_vals[0..buf_len]` (`f0 = 1`):
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S11);
+    pb.mov_from_r0(2); // r2 = slot
+    pb.load_mem(lay.t[19]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.node_contrib);
+    // 4×-unrolled zero-pad `lay.leaf_vals[buf_len..16]`:
+    pb.set_reg(1, 0);
+    pb.set_reg(3, 16);
+    pb.load_mem(ram::B2_S3);
+    pb.mov_from_r0(2); // r2 = idx = buf_len
+    pb.movi(0);
+    pb.ext5_from_r0(); // E = 0 preserved across entire zero-pad!
+    pb.label("p4_bhc_zpad4");
+    pb.movi(13);
+    pb.beq(2, "p4_bhc_zpad");
+    pb.movi(14);
+    pb.beq(2, "p4_bhc_zpad");
+    pb.movi(15);
+    pb.beq(2, "p4_bhc_zpad");
+    pb.movi(16);
+    pb.beq(2, "p4_bhc_zpd");
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.leaf_vals);
+    pb.store_mem(lay.leaf_vals + 1);
+    pb.store_mem(lay.leaf_vals + 2);
+    pb.store_mem(lay.leaf_vals + 3);
+    pb.addi(4);
+    pb.mov_from_r0(2);
+    pb.jmp("p4_bhc_zpad4");
+    pb.label("p4_bhc_zpad");
+    pb.mov_to_r0(2);
+    pb.beq(3, "p4_bhc_zpd");
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.leaf_vals);
+    pb.mov_to_r0(2);
+    pb.addi(1);
+    pb.mov_from_r0(2);
+    pb.jmp("p4_bhc_zpad");
+    pb.label("p4_bhc_zpd");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::B2_S3);
+    pb.scale_r0(8, 0);
+    pb.mov_from_r0(2);
+    pb.load_mem(ram::B2_S2);
+    pb.add_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S2); // t_lo += 8 * buf_len
+    pb.emit_alloc_b2_h();
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S5);
+    pb.scale_r0(8, 0);
+    pb.mov_from_r0(3);
+    for p in 0..8u64 {
+        if p > 0 {
+            pb.set_reg(1, 0);
+        }
+        pb.load_mem(lay.leaf_vals + 2 * p + 1);
+        pb.mov_from_r0(2);
+        pb.load_mem(lay.leaf_vals + 2 * p);
+        pb.mov_from_r0(1);
+        pb.mov_to_r0(3);
+        pb.b2_feed_val_pair();
+        if p < 7 {
+            pb.addi(1);
+            pb.mov_from_r0(3);
+        }
+    }
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::B2_S1);
+    pb.beq(1, "p4_bhc_fl_c");
+    pb.emit_b2_compress_init_clean(std_ram::S5, Err(ram::B2_S2), true, true, Err(ram::B2_S0));
+    pb.jmp("p4_bhc_fl_d");
+    pb.label("p4_bhc_fl_c");
+    pb.emit_b2_compress_init_clean(std_ram::S5, Err(ram::B2_S2), true, false, Err(ram::B2_S0));
+    pb.label("p4_bhc_fl_d");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S5);
+    pb.store_mem(ram::RET0);
     pb.emit_pop_ra_and_ret();
 }
 
@@ -1371,42 +2103,70 @@ fn emit_phase1_system_vk(
 
     // Read `node_len` nodes, checking topological bounds & computing degree `deg` (`t[12]=i`):
     // NOTE: we check `col < stage2_width` AFTER reading `lkp_len` (since `stage2_width` depends on `lkp_len`!).
-    // Actually we validate `stage2_width` cleanly in a tiny pass right after reading `lkp_len`!
+    // Keep `node_len` in `std_ram::S8` and `lkp_pref` in `std_ram::S9` for tight `r1 = 0` header!
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[10]);
+    pb.store_mem(std_ram::S8); // node_len
+    pb.load_mem(lay.t[11]);
+    pb.store_mem(std_ram::S9); // lkp_pref
     pb.movi(0);
-    pb.store_r0_abs(lay.t[12]); // i = 0..node_len
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[12]); // i = 0..node_len
     pb.label("p1_nd_loop");
-    emit_load_cm(pb, lay, lay.t[0], CM_NODE_LEN);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S8);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[12]);
+    pb.load_mem(lay.t[12]);
     pb.beq(2, "p1_nd_done");
 
-    // Check `in_pref = (i < lkp_pref)` -> `t[13]`:
-    pb.load_abs(lay.t[12]);
-    pb.store_r0_abs(ram::ARG0);
-    emit_load_cm(pb, lay, lay.t[0], CM_LKP_PREF);
-    pb.store_r0_abs(ram::ARG1);
-    pb.jal("sub_h3_u32_lt_bool");
-    pb.load_abs(ram::RET0);
-    pb.store_r0_abs(lay.t[13]); // in_pref
+    // Inline `in_pref = (i < lkp_pref)` (`r1 == 0`, `r0 = i`):
+    pb.mov_from_r0(2); // r2 = i
+    pb.load_mem(std_ram::S9); // r0 = lkp_pref
+    pb.sub_r(2); // lkp_pref - i (`> 0` and `< 2^32` iff `i < lkp_pref`; `0` or wrap iff `i >= lkp_pref`)
+    pb.beq(1, "p1_nd_not_pref");
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, "p1_nd_not_pref");
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[13]); // in_pref = 1 (`r1 == 0`!)
+    pb.jmp("p1_nd_tag");
+    pb.label("p1_nd_not_pref");
+    pb.set_reg(1, 0);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[13]); // in_pref = 0
 
-    // Read `tag` -> `t[14]`, default `a0=0, a1=0, col=0, deg=0` in `t[15..19]`:
-    pb.read_wit_scalar();
-    pb.store_r0_abs(lay.t[14]);
+    // Read `tag` -> `t[14]`, zero `t[15..19]` in 6 instrs, dispatch `tag` (`r1 == 0`):
+    pb.label("p1_nd_tag");
+    pb.movi(0);
+    pb.ext5_from_r0();
     for &tk in lay.t.iter().skip(15) {
-        pb.movi(0);
-        pb.store_r0_abs(tk);
+        pb.store_mem(tk);
     }
-    pb.load_abs(lay.t[14]);
-    pb.beq_imm(0, "p1_nd_const");
-    pb.beq_imm(1, "p1_nd_var");
-    pb.beq_imm(2, "p1_nd_pub");
-    pb.beq_imm(3, "p1_nd_fl");
-    pb.beq_imm(4, "p1_nd_fl");
-    pb.beq_imm(5, "p1_nd_trans");
-    pb.beq_imm(6, "p1_nd_addsub");
-    pb.beq_imm(7, "p1_nd_addsub");
-    pb.beq_imm(8, "p1_nd_mul");
-    pb.beq_imm(9, "p1_nd_neg");
+    pb.read_wit_scalar();
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.beq(1, "p1_nd_const"); // tag == 0!
+    pb.mov_from_r0(2);
+    pb.movi(1);
+    pb.beq(2, "p1_nd_var");
+    pb.movi(2);
+    pb.beq(2, "p1_nd_pub");
+    pb.movi(3);
+    pb.beq(2, "p1_nd_fl");
+    pb.movi(4);
+    pb.beq(2, "p1_nd_fl");
+    pb.movi(5);
+    pb.beq(2, "p1_nd_trans");
+    pb.movi(6);
+    pb.beq(2, "p1_nd_addsub");
+    pb.movi(7);
+    pb.beq(2, "p1_nd_addsub");
+    pb.movi(8);
+    pb.beq(2, "p1_nd_mul");
+    pb.movi(9);
+    pb.beq(2, "p1_nd_neg");
     pb.jmp(fail_label);
 
     // tag 0: Const(v) -> store `v` into `const_pool[t[2]++]`, `a0 = idx`, `deg = 0`
@@ -1568,29 +2328,32 @@ fn emit_phase1_system_vk(
     pb.ext5_get_limb(4);
     pb.store_r0_abs(lay.t[18]);
 
-    // Pack `[tag=t14, a0=t15, a1=t16, col=t17, deg=t18]` into `node_meta[t1 + t12]`:
+    // Pack `[tag=t14, a0=t15, a1=t16, col=t17, deg=t18]` into `node_meta[t1 + t12]` (`r1 = 0`!):
     pb.label("p1_nd_pack");
-    pb.load_abs(lay.t[18]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[18]);
     pb.ext5_from_r0();
-    pb.store_abs(std_ram::S0);
+    pb.store_mem(std_ram::S0);
     for &src in &[lay.t[17], lay.t[16], lay.t[15], lay.t[14]] {
-        pb.load_abs(src);
+        pb.load_mem(src);
         pb.mov_from_r0(2);
-        pb.load_abs(std_ram::S0);
+        pb.load_mem(std_ram::S0);
         pb.mov_to_r0(2);
         pb.ext5_mul_x_add_r0();
-        pb.store_abs(std_ram::S0);
+        pb.store_mem(std_ram::S0);
     }
-    pb.load_abs(lay.t[1]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[12]);
-    pb.add_r(2);
-    pb.store_r0_abs(std_ram::S1);
-    emit_store_idx_from(pb, lay.node_meta, std_ram::S1, std_ram::S0);
-
-    pb.load_abs(lay.t[12]);
+    pb.load_mem(lay.t[12]);
+    pb.mov_from_r0(2); // r2 = i
     pb.addi(1);
-    pb.store_r0_abs(lay.t[12]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[12]); // i++
+    pb.load_mem(lay.t[1]);
+    pb.add_r(2);
+    pb.mov_from_r0(2); // r2 = node_cur + old_i
+    pb.load_mem(std_ram::S0);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.node_meta);
     pb.jmp("p1_nd_loop");
     pb.label("p1_nd_done");
 
@@ -2096,76 +2859,99 @@ fn emit_phase1_system_vk(
     emit_load_cm(pb, lay, lay.t[0], CM_NODE_OFF);
     pb.store_r0_abs(lay.t[4]); // node_off
 
-    // Stream all nodes of circuit `ci`:
+    // Stream all nodes of circuit `ci` (`r1 = 0` throughout!):
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(lay.t[5]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
     pb.label("p1_vh_nd");
-    pb.load_abs(lay.t[3]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[3]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[5]);
+    pb.load_mem(lay.t[5]);
     pb.beq(2, "p1_vh_nd_done");
-    pb.load_abs(lay.t[4]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[5]);
+    pb.load_mem(lay.t[4]);
     pb.add_r(2);
-    pb.addi(lay.node_meta);
     pb.mov_from_r0(1);
-    pb.load_mem(0);
-    pb.store_abs(lay.t[6]); // packed node
+    pb.load_mem(lay.node_meta); // E = packed node
+    pb.set_reg(1, 0);
+    pb.store_mem(lay.t[6]); // packed node
     pb.ext5_get_limb(0);
-    pb.store_r0_abs(lay.t[7]); // tag
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[7]); // tag
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_byte");
-    pb.load_abs(lay.t[7]);
-    pb.beq_imm(0, "p1_vhn_0");
-    pb.beq_imm(1, "p1_vhn_1");
-    pb.beq_imm(2, "p1_vhn_2");
-    pb.beq_imm(3, "p1_vhn_nxt");
-    pb.beq_imm(4, "p1_vhn_nxt");
-    pb.beq_imm(5, "p1_vhn_nxt");
-    pb.beq_imm(9, "p1_vhn_9");
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[7]);
+    pb.beq(1, "p1_vhn_0");
+    pb.mov_from_r0(2);
+    pb.movi(1);
+    pb.beq(2, "p1_vhn_1");
+    pb.movi(2);
+    pb.beq(2, "p1_vhn_2");
+    pb.movi(3);
+    pb.beq(2, "p1_vhn_nxt");
+    pb.movi(4);
+    pb.beq(2, "p1_vhn_nxt");
+    pb.movi(5);
+    pb.beq(2, "p1_vhn_nxt");
+    pb.movi(9);
+    pb.beq(2, "p1_vhn_9");
     // 6, 7, 8: u32(a), u32(b)
-    pb.load_abs(lay.t[6]);
+    pb.load_mem(lay.t[6]);
     pb.ext5_get_limb(1);
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_u32_le");
-    pb.load_abs(lay.t[6]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[6]);
     pb.ext5_get_limb(2);
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_u32_le");
     pb.jmp("p1_vhn_nxt");
     pb.label("p1_vhn_0");
-    pb.load_abs(lay.t[6]);
+    pb.load_mem(lay.t[6]);
     pb.ext5_get_limb(1);
-    pb.store_r0_abs(lay.t[8]);
-    emit_load_idx(pb, lay.const_pool, lay.t[8]);
-    pb.store_r0_abs(ram::ARG0);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.const_pool);
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_val");
     pb.jmp("p1_vhn_nxt");
     pb.label("p1_vhn_1");
-    pb.load_abs(lay.t[6]);
+    pb.load_mem(lay.t[6]);
     pb.ext5_get_limb(1);
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_byte");
-    pb.load_abs(lay.t[6]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[6]);
     pb.ext5_get_limb(2);
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_byte");
-    pb.load_abs(lay.t[6]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[6]);
     pb.ext5_get_limb(3);
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_u32_le");
     pb.jmp("p1_vhn_nxt");
     pb.label("p1_vhn_2");
     pb.label("p1_vhn_9");
-    pb.load_abs(lay.t[6]);
+    pb.load_mem(lay.t[6]);
     pb.ext5_get_limb(1);
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
     pb.jal("sub_b2_push_u32_le");
     pb.label("p1_vhn_nxt");
-    pb.load_abs(lay.t[5]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[5]);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
     pb.jmp("p1_vh_nd");
     pb.label("p1_vh_nd_done");
 
@@ -2264,6 +3050,64 @@ fn emit_phase1_system_vk(
     pb.jal("sub_b2_finalize");
     pb.load_abs(ram::RET0);
     pb.store_r0_abs(lay.t[0]);
+    // Save `v7_vk_digest_64` into `lay.v7_vk_dig` (consumed by `v7BatchInit` in Phase 3 so inner
+    // Protocol `v7` proofs stay 100% unchanged), then authenticate ALL Phase-1 VK witness fields
+    // (`v7_vk_digest_64`, `stage_1_pinning`, `cap_height`, FRI params, `n_circ`, per-circuit
+    // `(prep_h, prep_idx, num_publics=20)`, `has_prep`, and optional `prep_commit`) under dedicated
+    // `DOM_V7_VK_AUTH` (`"ix/v7/vk/auth\0\0\0"`) and assert equality with `PUB_INNER_VK`!
+    pb.emit_read_b2_digest64(lay.t[0], lay.v7_vk_dig);
+
+    pb.movi(DOM_V7_VK_AUTH as u64);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_init");
+    pb.movi(lay.v7_vk_dig);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_push_digest_limbs");
+    emit_b2_push_byte_imm(pb, 1); // stage_1_pinning = true
+    emit_b2_push_val_imm(pb, 0);  // cap_height = 0
+    for &p_addr in &[
+        lay.p_lb,
+        lay.p_lfp,
+        lay.p_mla,
+        lay.p_nq,
+        lay.p_cpow,
+        lay.p_qpow,
+        lay.n_circ,
+    ] {
+        emit_b2_push_val_addr(pb, p_addr);
+    }
+    pb.movi(0);
+    pb.store_r0_abs(lay.t[0]); // ci = 0..n_circ
+    pb.label("p1_va_circ");
+    pb.load_abs(lay.n_circ);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[0]);
+    pb.beq(2, "p1_va_circ_done");
+    emit_load_cm(pb, lay, lay.t[0], CM_PREP_H);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_push_val");
+    emit_load_cm(pb, lay, lay.t[0], CM_PREP_IDX);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_push_val");
+    emit_b2_push_val_imm(pb, 20); // V7_NUM_PUBLICS
+    pb.load_abs(lay.t[0]);
+    pb.addi(1);
+    pb.store_r0_abs(lay.t[0]);
+    pb.jmp("p1_va_circ");
+    pb.label("p1_va_circ_done");
+
+    pb.load_abs(lay.has_prep);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_push_byte");
+    pb.load_abs(lay.has_prep);
+    pb.beq_imm(0, "p1_va_fin");
+    pb.movi(lay.prep_commit);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_b2_push_digest_limbs");
+    pb.label("p1_va_fin");
+    pb.jal("sub_b2_finalize");
+    pb.load_abs(ram::RET0);
+    pb.store_r0_abs(lay.t[0]);
     pb.emit_assert_b2_eq_limbs(lay.t[0], lay.pub_inner_vk, fail_label);
 }
 
@@ -2307,9 +3151,14 @@ fn emit_phase2_and_3_preamble_and_challenger(
     pb.beq(2, "p2_act_done");
     pb.read_wit_scalar();
     pb.store_r0_abs(lay.t[6]);
-    pb.beq_imm(0, "p2_act_ok");
+    pb.beq_imm(0, "p2_act_zero");
     pb.beq_imm(1, "p2_act_inc");
     pb.jmp(fail_label);
+    pb.label("p2_act_zero");
+    // Enforce `Admissible.fixedActiveOk`: inactive circuit MUST NOT carry a preprocessed trace!
+    emit_load_cm(pb, lay, lay.t[5], CM_PREP_H);
+    pb.bne_imm(0, fail_label);
+    pb.jmp("p2_act_ok");
     pb.label("p2_act_inc");
     pb.load_abs(lay.t[4]);
     pb.addi(1);
@@ -2544,11 +3393,11 @@ fn emit_phase2_and_3_preamble_and_challenger(
     pb.store_r0_abs(ram::ARG3);
     pb.jal("sub_ch_init_from_bytes");
 
-    // `v7BatchInit`: observe `[5, 1, 3, PUB_INNER_VK, n_circ]` + circuit shapes + optional `PREP_COMMIT`:
+    // `v7BatchInit`: observe `[5, 1, 3, V7_VK_DIG, n_circ]` + circuit shapes + optional `PREP_COMMIT`:
     emit_v7ch_obs_val_imm(pb, 5);
     emit_v7ch_obs_val_imm(pb, 1);
     emit_v7ch_obs_val_imm(pb, 3);
-    pb.movi(lay.pub_inner_vk);
+    pb.movi(lay.v7_vk_dig);
     pb.store_r0_abs(ram::ARG0);
     pb.jal("sub_v7ch_observe_digest_limbs");
     emit_v7ch_obs_val_addr(pb, lay.n_circ);
@@ -2831,20 +3680,23 @@ fn emit_phase2_and_3_preamble_and_challenger(
     pb.movi(0);
     pb.store_r0_abs(lay.t[7]);
     pb.label("p3_pin_col");
-    pb.load_abs(lay.t[6]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[6]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[7]);
+    pb.load_mem(lay.t[7]);
     pb.beq(2, "p3_pin_col_done");
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[7]);
+    pb.load_mem(lay.t[1]);
+    pb.mov_from_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[1]);
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[8]);
-    emit_store_idx_from(pb, lay.pinned_vals, lay.t[1], lay.t[8]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[8]);
-    pb.load_abs(lay.t[1]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[1]);
-    pb.load_abs(lay.t[7]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[7]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.pinned_vals);
     pb.jmp("p3_pin_col");
     pb.label("p3_pin_col_done");
     pb.load_abs(lay.t[4]);
@@ -2861,6 +3713,14 @@ fn emit_phase2_and_3_preamble_and_challenger(
     pb.store_r0_abs(lay.t[0]);
     pb.jmp("p3_pin_sh");
     pb.label("p3_pin_done");
+    // Observe ALL `PINNED_VALS[0..pin_cur]` contiguously via direct `OP_B2_FEED_VAL_PAIR`!
+    pb.set_reg(1, 0);
+    pb.movi(lay.pinned_vals);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(lay.t[1]);
+    pb.store_mem(ram::ARG1);
+    pb.jal("sub_h3_v7ch_obs_ext5_slice");
 
     // Sample `BETA`, observe `BETA`, sample `GAMMA`, save FORK point (`FORK_STATE_H`, `FORK_ROUND_ID`)!
     pb.jal("sub_ch_sample_ext5");
@@ -3239,20 +4099,23 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.movi(0);
     pb.store_r0_abs(lay.t[14]);
     pb.label("p4_b0_rd");
-    pb.load_abs(lay.t[13]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[13]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_b0_pin");
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[5]);
+    pb.mov_from_r0(2); // r2 = cl_cur
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[15]);
-    emit_store_idx_from(pb, lay.claimed_vals, lay.t[5], lay.t[15]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[15]);
-    pb.load_abs(lay.t[5]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
-    pb.load_abs(lay.t[14]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.claimed_vals); // claimed_vals[old cl_cur] = E!
     pb.jmp("p4_b0_rd");
     pb.label("p4_b0_pin");
     emit_load_idx(pb, lay.pinned_off, lay.t[9]); // pinned_off[s, pos]
@@ -3265,23 +4128,30 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.movi(0);
     pb.store_r0_abs(lay.t[14]);
     pb.label("p4_b0_pcpy");
-    pb.load_abs(lay.t[12]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[12]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_b0_nxt");
-    emit_load_idx(pb, lay.pinned_vals, lay.t[13]);
-    pb.store_abs(lay.t[15]);
-    emit_store_idx_from(pb, lay.claimed_vals, lay.t[5], lay.t[15]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[15]);
-    pb.load_abs(lay.t[13]);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[13]);
-    pb.load_abs(lay.t[5]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(3); // r3 = src
     pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
-    pb.load_abs(lay.t[14]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[13]);
+    pb.load_mem(lay.t[5]);
+    pb.mov_from_r0(2); // r2 = cl_cur
     pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.pinned_vals); // E = pinned_vals[old src]
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.claimed_vals);
     pb.jmp("p4_b0_pcpy");
     pb.label("p4_b0_nxt");
     pb.load_abs(lay.t[3]);
@@ -3384,20 +4254,23 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.movi(0);
     pb.store_r0_abs(lay.t[14]);
     pb.label("p4_b1_rd");
-    pb.load_abs(lay.t[13]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[13]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_b1_nxt");
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[5]);
+    pb.mov_from_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[15]);
-    emit_store_idx_from(pb, lay.claimed_vals, lay.t[5], lay.t[15]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[15]);
-    pb.load_abs(lay.t[5]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
-    pb.load_abs(lay.t[14]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.claimed_vals);
     pb.jmp("p4_b1_rd");
     pb.label("p4_b1_nxt");
     pb.load_abs(lay.t[3]);
@@ -3461,20 +4334,23 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.movi(0);
     pb.store_r0_abs(lay.t[14]);
     pb.label("p4_b2_rd");
-    pb.load_abs(lay.t[12]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[12]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_b2_nxt");
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[5]);
+    pb.mov_from_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[15]);
-    emit_store_idx_from(pb, lay.claimed_vals, lay.t[5], lay.t[15]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[15]);
-    pb.load_abs(lay.t[5]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
-    pb.load_abs(lay.t[14]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.claimed_vals);
     pb.jmp("p4_b2_rd");
     pb.label("p4_b2_nxt");
     pb.load_abs(lay.t[3]);
@@ -3577,20 +4453,23 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.movi(0);
     pb.store_r0_abs(lay.t[14]);
     pb.label("p4_b3_ard");
-    pb.load_abs(lay.t[13]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[13]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_b3_apin");
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[5]);
+    pb.mov_from_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[15]);
-    emit_store_idx_from(pb, lay.claimed_vals, lay.t[5], lay.t[15]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[15]);
-    pb.load_abs(lay.t[5]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
-    pb.load_abs(lay.t[14]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.claimed_vals);
     pb.jmp("p4_b3_ard");
     pb.label("p4_b3_apin");
     pb.load_abs(lay.t[2]);
@@ -3603,23 +4482,30 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.movi(0);
     pb.store_r0_abs(lay.t[14]);
     pb.label("p4_b3_acpy");
-    pb.load_abs(lay.t[12]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[12]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_b3_adv");
-    emit_load_idx(pb, lay.pinned_vals, lay.t[13]);
-    pb.store_abs(lay.t[15]);
-    emit_store_idx_from(pb, lay.claimed_vals, lay.t[5], lay.t[15]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[15]);
-    pb.load_abs(lay.t[13]);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[13]);
-    pb.load_abs(lay.t[5]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(3);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
-    pb.load_abs(lay.t[14]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[13]);
+    pb.load_mem(lay.t[5]);
+    pb.mov_from_r0(2);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.pinned_vals);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.claimed_vals);
     pb.jmp("p4_b3_acpy");
 
     pb.label("p4_b3_inact");
@@ -3640,20 +4526,23 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.movi(0);
     pb.store_r0_abs(lay.t[14]);
     pb.label("p4_b3_ird");
-    pb.load_abs(lay.t[12]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[12]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_b3_adv");
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[5]);
+    pb.mov_from_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[5]);
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[15]);
-    emit_store_idx_from(pb, lay.claimed_vals, lay.t[5], lay.t[15]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[15]);
-    pb.load_abs(lay.t[5]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[5]);
-    pb.load_abs(lay.t[14]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.claimed_vals);
     pb.jmp("p4_b3_ird");
 
     pb.label("p4_b3_adv");
@@ -3673,6 +4562,14 @@ fn emit_phase4_shard_loop(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_lab
     pb.store_r0_abs(lay.bat_mat_cnt + 3);
 
     pb.label("p4_mats_done");
+    // Observe ALL `CLAIMED_VALS[0..cl_cur]` contiguously via direct `OP_B2_FEED_VAL_PAIR`!
+    pb.set_reg(1, 0);
+    pb.movi(lay.claimed_vals);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(lay.t[5]);
+    pb.store_mem(ram::ARG1);
+    pb.jal("sub_h3_v7ch_obs_ext5_slice");
     // Save `total_mats = t[3]` in `lay.t[3]` and `n_batches = t[6]` in `lay.t[4]`!
     pb.load_abs(lay.t[6]);
     pb.store_r0_abs(lay.t[4]);
@@ -4135,18 +5032,16 @@ fn emit_phase4_constraints_ok(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail
     pb.beq_imm(0, "p4_lkm_argd");
     pb.subi(1);
     pb.store_r0_abs(lay.t[18]);
-    // `lkp_tmp = quint_mul(lkp_tmp, gamma_c)` via `lkp_others` as temp dst, then copy back:
+    // `lkp_tmp = quint_mul(lkp_tmp, gamma_c)` in-place (`sub_quint_mul` buffers inputs!):
+    pb.set_reg(1, 0);
     pb.movi(lay.lkp_tmp);
-    pb.store_r0_abs(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
+    pb.store_mem(ram::ARG2);
     pb.movi(lay.gamma_c);
-    pb.store_r0_abs(ram::ARG1);
-    pb.movi(lay.lkp_others);
-    pb.store_r0_abs(ram::ARG2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG1);
     pb.jal("sub_quint_mul");
-    for j in 0..5u64 {
-        pb.load_abs(lay.lkp_others + j);
-        pb.store_abs(lay.lkp_tmp + j);
-    }
     // `lkp_tmp[0] += NODE_EVAL[lkp_args[arg_off + rem_args]]`:
     pb.load_abs(lay.t[17]);
     pb.mov_from_r0(2);
@@ -4179,13 +5074,14 @@ fn emit_phase4_constraints_ok(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail
     pb.jmp("p4_lkm_bloop");
     pb.label("p4_lkm_bdone");
 
-    // `lkp_all = [1, 0, 0, 0, 0]`, multiply by `lkp_msgs[c]` for `c = 0..chunk_len`:
+    // Forward prefix products `lkp_pref[0] = 1`, `lkp_pref[i + 1] = lkp_pref[i] * lkp_msgs[i]`
+    // so `lkp_pref[chunk_len] == Π lkp_msgs` and `p4_lko` runs in `O(g)` instead of `O(g^2)`!
     pb.load_abs(ram::CONST_ONE);
-    pb.store_abs(lay.lkp_all);
+    pb.store_abs(lay.lkp_pref);
     pb.movi(0);
     pb.ext5_from_r0();
     for j in 1..5u64 {
-        pb.store_abs(lay.lkp_all + j);
+        pb.store_abs(lay.lkp_pref + j);
     }
     pb.movi(0);
     pb.store_r0_abs(lay.t[16]);
@@ -4194,26 +5090,24 @@ fn emit_phase4_constraints_ok(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail
     pb.mov_from_r0(2);
     pb.load_abs(lay.t[16]);
     pb.beq(2, "p4_lka_mdone");
-    pb.movi(lay.lkp_all);
-    pb.store_r0_abs(ram::ARG0);
+    pb.load_abs(lay.t[16]);
+    pb.scale_r0(5, lay.lkp_pref);
+    pb.store_r0_abs(ram::ARG0); // lkp_pref[i]
+    pb.addi(5);
+    pb.store_r0_abs(ram::ARG2); // lkp_pref[i + 1]
     pb.load_abs(lay.t[16]);
     pb.scale_r0(5, lay.lkp_msgs);
-    pb.store_r0_abs(ram::ARG1);
-    pb.movi(lay.lkp_tmp);
-    pb.store_r0_abs(ram::ARG2);
+    pb.store_r0_abs(ram::ARG1); // lkp_msgs[i]
     pb.jal("sub_quint_mul");
-    for j in 0..5u64 {
-        pb.load_abs(lay.lkp_tmp + j);
-        pb.store_abs(lay.lkp_all + j);
-    }
     pb.load_abs(lay.t[16]);
     pb.addi(1);
     pb.store_r0_abs(lay.t[16]);
     pb.jmp("p4_lka_mloop");
     pb.label("p4_lka_mdone");
 
-    // `lkp_gc = quint_mul(lkp_all, lkp_diff)`:
-    pb.movi(lay.lkp_all);
+    // `lkp_gc = quint_mul(lkp_pref[chunk_len], lkp_diff)`:
+    pb.load_abs(lay.t[15]);
+    pb.scale_r0(5, lay.lkp_pref);
     pb.store_r0_abs(ram::ARG0);
     pb.movi(lay.lkp_diff);
     pb.store_r0_abs(ram::ARG1);
@@ -4221,50 +5115,29 @@ fn emit_phase4_constraints_ok(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail
     pb.store_r0_abs(ram::ARG2);
     pb.jal("sub_quint_mul");
 
-    // For `j_idx = 0..chunk_len`: `others = Π_{i != j_idx} msgs[i]`, `lkp_gc -= others * mult`:
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[16]); // j_idx
-    pb.label("p4_lko_jloop");
-    pb.load_abs(lay.t[15]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[16]);
-    pb.beq(2, "p4_lko_jdone");
+    // Backward suffix pass (`j_idx = chunk_len - 1` down to `0`, `lkp_all` holds `suff = Π_{i > j_idx} msgs[i]`):
+    // `lkp_others = quint_mul(lkp_pref[j_idx], suff)`, `lkp_gc -= lkp_others * mult`, `suff *= msgs[j_idx]`:
     pb.load_abs(ram::CONST_ONE);
-    pb.store_abs(lay.lkp_others);
+    pb.store_abs(lay.lkp_all);
     pb.movi(0);
     pb.ext5_from_r0();
     for j in 1..5u64 {
-        pb.store_abs(lay.lkp_others + j);
+        pb.store_abs(lay.lkp_all + j);
     }
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[17]); // i_idx
-    pb.label("p4_lko_iloop");
     pb.load_abs(lay.t[15]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[17]);
-    pb.beq(2, "p4_lko_idone");
+    pb.store_r0_abs(lay.t[16]); // rem = chunk_len -> decremented to j_idx
+    pb.label("p4_lko_jloop");
     pb.load_abs(lay.t[16]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[17]);
-    pb.beq(2, "p4_lko_inxt");
+    pb.beq_imm(0, "p4_lko_jdone");
+    pb.subi(1);
+    pb.store_r0_abs(lay.t[16]); // j_idx
+    pb.scale_r0(5, lay.lkp_pref);
+    pb.store_r0_abs(ram::ARG0); // lkp_pref[j_idx]
+    pb.movi(lay.lkp_all);
+    pb.store_r0_abs(ram::ARG1); // suff
     pb.movi(lay.lkp_others);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(lay.t[17]);
-    pb.scale_r0(5, lay.lkp_msgs);
-    pb.store_r0_abs(ram::ARG1);
-    pb.movi(lay.lkp_tmp);
     pb.store_r0_abs(ram::ARG2);
     pb.jal("sub_quint_mul");
-    for j in 0..5u64 {
-        pb.load_abs(lay.lkp_tmp + j);
-        pb.store_abs(lay.lkp_others + j);
-    }
-    pb.label("p4_lko_inxt");
-    pb.load_abs(lay.t[17]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[17]);
-    pb.jmp("p4_lko_iloop");
-    pb.label("p4_lko_idone");
     // Load `mult = NODE_EVAL[lkp_meta[lkp_off + lkp_start + j_idx].mult]` -> `t[18]`:
     emit_load_cm(pb, lay, lay.t[6], CM_LKP_OFF);
     pb.mov_from_r0(2);
@@ -4288,9 +5161,15 @@ fn emit_phase4_constraints_ok(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail
         pb.ext5_sub_abs(lay.t[19]);
         pb.store_abs(lay.lkp_gc + c);
     }
+    // `suff = quint_mul(suff, lkp_msgs[j_idx])` (in-place safe: `sub_quint_mul` buffers inputs):
+    pb.movi(lay.lkp_all);
+    pb.store_r0_abs(ram::ARG0);
     pb.load_abs(lay.t[16]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[16]);
+    pb.scale_r0(5, lay.lkp_msgs);
+    pb.store_r0_abs(ram::ARG1);
+    pb.movi(lay.lkp_all);
+    pb.store_r0_abs(ram::ARG2);
+    pb.jal("sub_quint_mul");
     pb.jmp("p4_lko_jloop");
     pb.label("p4_lko_jdone");
 
@@ -4706,28 +5585,38 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.mov_from_r0(2);
     pb.load_abs(lay.t[12]);
     pb.beq(2, "p4_cld_mnxt");
+    pb.set_reg(1, 0);
     pb.movi(0);
     pb.ext5_from_r0();
-    pb.store_abs(lay.t[13]); // acc = 0
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[14]); // ci = 0..w
+    pb.store_mem(lay.t[13]); // acc = 0
+    pb.store_mem(lay.t[14]); // ci = 0..w
     pb.label("p4_cld_c");
-    pb.load_abs(lay.t[8]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[8]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[14]);
+    pb.load_mem(lay.t[14]);
     pb.beq(2, "p4_cld_cdone");
-    emit_load_idx(pb, lay.claimed_vals, lay.t[11]);
-    pb.store_abs(lay.t[15]);
-    emit_load_idx(pb, lay.col_w, lay.t[14]);
-    pb.ext5_mul_abs(lay.t[15]);
-    pb.ext5_add_abs(lay.t[13]);
-    pb.store_abs(lay.t[13]);
-    pb.load_abs(lay.t[11]);
+    pb.mov_from_r0(3); // r3 = ci
     pb.addi(1);
-    pb.store_r0_abs(lay.t[11]);
-    pb.load_abs(lay.t[14]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[14]);
+    pb.load_mem(lay.t[11]);
+    pb.mov_from_r0(2); // r2 = cl_off
     pb.addi(1);
-    pb.store_r0_abs(lay.t[14]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[11]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1); // r1 = old cl_off
+    pb.load_mem(lay.claimed_vals);
+    pb.set_reg(1, 0);
+    pb.store_mem(lay.t[15]);
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = old ci
+    pb.load_mem(lay.col_w);
+    pb.set_reg(1, 0);
+    pb.ext5_mul_mem(lay.t[15]);
+    pb.ext5_add_mem(lay.t[13]);
+    pb.store_mem(lay.t[13]);
     pb.jmp("p4_cld_c");
     pb.label("p4_cld_cdone");
     emit_store_idx_from(pb, lay.cl_dot, lay.t[10], lay.t[13]);
@@ -4788,22 +5677,26 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.label("p4_cp_done");
 
     // Read & observe `FINAL_POLY[0..fin_poly_len]`, observe `FRI_ARITIES[0..rounds]`, check `query_pow`, sample `Q_INDICES[0..nq]`:
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[7]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.p_fin_poly_len);
+    pb.mov_from_r0(2); // r2 = fin_poly_len
     pb.label("p4_fp_loop");
-    pb.load_abs(lay.p_fin_poly_len);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[7]);
+    pb.mov_to_r0(1);
     pb.beq(2, "p4_fp_done");
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[8]);
-    emit_store_idx_from(pb, lay.final_poly, lay.t[7], lay.t[8]);
-    emit_v7ch_obs_ext5_addr(pb, lay.t[8]);
-    pb.load_abs(lay.t[7]);
+    pb.store_mem(lay.final_poly);
+    pb.mov_to_r0(1);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[7]);
+    pb.mov_from_r0(1);
     pb.jmp("p4_fp_loop");
     pb.label("p4_fp_done");
+    pb.set_reg(1, 0);
+    pb.movi(lay.final_poly);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(lay.p_fin_poly_len);
+    pb.store_mem(ram::ARG1);
+    pb.jal("sub_h3_v7ch_obs_ext5_slice");
 
     pb.movi(0);
     pb.store_r0_abs(lay.t[7]);
@@ -4968,23 +5861,42 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.store_r0_abs(std_ram::S0);
     emit_assert_lt_addr(pb, lay.t[14], std_ram::S0);
 
-    // Inline helper pattern (height `h = b_top`, index `idx = t[14]`, slot `u = t[13]`):
-    emit_v7_batch_height_hash_and_contrib(pb, lay, "lf", lay.t[10], lay.t[14], lay.t[13]);
-    // `RAM[RET0]` has leaf hash handle; store `NODE_H/LVL/IDX/USED`:
-    emit_store_r0_idx_from(pb, lay.node_h, lay.t[13], ram::RET0);
+    // Call shared fused `sub_h3_bhc(ARG0 = b_top, ARG1 = idx_u, ARG2 = u)` -> `RET0 = leaf_h`:
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[10]);
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(lay.t[14]);
+    pb.store_mem(ram::ARG1);
+    pb.load_mem(lay.t[13]);
+    pb.store_mem(ram::ARG2);
+    pb.jal("sub_h3_bhc");
+    // Store packed `[used=0, parent=0, idx=idx_u, h=leaf_h, lvl=0]` into `lay.node_h[u]`:
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[14]);
+    pb.mov_from_r0(2); // r2 = idx_u
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(3); // r3 = u
+    pb.load_mem(ram::RET0); // E = [leaf_h]
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // [idx_u, leaf_h]
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_lvl, lay.t[13], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_idx, lay.t[13], lay.t[14]);
-    emit_store_r0_idx_from(pb, lay.node_used, lay.t[13], std_ram::S0);
+    pb.ext5_mul_x_add_r0(); // [0, idx_u, leaf_h]
+    pb.ext5_mul_x_add_r0(); // [0, 0, idx_u, leaf_h, 0]
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = u
+    pb.store_mem(lay.node_h);
 
-    pb.load_abs(lay.t[13]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[13]);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[13]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[13]);
     pb.jmp("p4_imml_loop");
     pb.label("p4_imml_done");
 
-    // Read `n_merges` (`t[14]`), assert `n_unique + n_merges <= max_dag_nodes`, `next_slot = n_unique` (`t[13]`):
+    // Read `n_merges` (`t[14]`), assert `n_unique + n_merges <= max_dag_nodes`;
+    // Inlined Input-MMCS DAG loop (`t[13] = next_slot`, `t[12] = active_cnt`, `t[10] = b_top`):
+    // ZERO `jal`/`ret`, ZERO `S15`, ZERO `ARG`/`RET` copying, ZERO `S3` in `k1`!
     pb.read_wit_scalar();
     pb.store_r0_abs(lay.t[14]); // n_merges
     pb.load_abs(lay.t[11]);
@@ -4993,73 +5905,372 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.add_r(2);
     pb.store_r0_abs(std_ram::S0);
     emit_assert_le_imm(pb, std_ram::S0, lay.max_dag_nodes);
-    pb.load_abs(lay.t[11]);
-    pb.store_r0_abs(lay.t[13]); // next_slot = n_unique
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[11]);
+    pb.store_mem(lay.t[13]); // next_slot = n_unique
     pb.label("p4_immm_loop");
-    pb.load_abs(lay.t[14]);
-    pb.beq_imm(0, "p4_immm_done");
+    // Invariant: `r1 == 0`, `t[13] = next_slot`, `t[12] = active_cnt`, `t[10] = b_top`!
+    pb.load_mem(lay.t[14]);
+    pb.beq(1, "p4_immm_done");
     pb.subi(1);
-    pb.store_r0_abs(lay.t[14]);
-
-    // Call `sub_h3_b2_merkle_step(ARG0 = next_slot, ARG1 = active_cnt, ARG2 = b_top)`:
-    pb.load_abs(lay.t[13]);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(lay.t[12]);
-    pb.store_r0_abs(ram::ARG1);
-    pb.load_abs(lay.t[10]);
-    pb.store_r0_abs(ram::ARG2);
-    pb.jal("sub_h3_b2_merkle_step");
-    // Save updated `active_cnt`, `par_lvl = RET0`, `par_idx = RET1`:
-    pb.load_abs(ram::ARG1);
-    pb.store_r0_abs(lay.t[12]);
-    // `par_h = b_top - par_lvl` -> `t[15]`, `par_idx` -> `t[16]`:
-    pb.load_abs(ram::RET0);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[10]);
-    pb.sub_r(2);
-    pb.store_r0_abs(lay.t[15]); // par_h
-    pb.load_abs(ram::RET1);
-    pb.store_r0_abs(lay.t[16]); // par_idx
-
-    // Default `NODE_CONTRIB[next_slot] = 0`; if `BAT_HAS_H[par_h] == 1`, inject shorter matrices!
-    pb.movi(0);
     pb.ext5_from_r0();
-    pb.store_abs(std_ram::S0);
-    emit_store_idx_from(pb, lay.node_contrib, lay.t[13], std_ram::S0);
-    emit_load_idx(pb, lay.bat_has_h, lay.t[15]);
-    pb.beq_imm(0, "p4_immm_nxt");
-    emit_v7_batch_height_hash_and_contrib(pb, lay, "inj", lay.t[15], lay.t[16], lay.t[13]);
-    // Compress `NODE_H[next_slot]` with `inj_h = RET0` under `DOM_V7_MERKLE_COMPRESS`!
-    pb.load_abs(ram::RET0);
-    pb.store_r0_abs(std_ram::S1); // inj_h
-    emit_load_idx(pb, lay.node_h, lay.t[13]);
-    pb.store_r0_abs(std_ram::S0); // cur par_h
+    pb.store_mem(lay.t[14]);
+
+    pb.read_wit_scalar();
+    pb.beq(1, "p4_im_k0");
+    pb.mov_from_r0(2);
+    pb.movi(1);
+    pb.beq(2, "p4_im_k1");
+    pb.movi(2);
+    pb.beq(2, "p4_im_k2");
+    pb.jmp(fail_label);
+
+    // kind == 0: both children computed (`sa`, `sb`)
+    pb.label("p4_im_k0");
+    pb.read_wit_scalar();
+    pb.mov_from_r0(3); // r3 = sa
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label); // r1 == 0!
+    pb.load_mem(lay.t[13]); // par_slot
+    pb.subi(1);
+    pb.sub_r(3);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label); // r1 == 0!
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = sa
+    pb.set_reg(2, 0);
+    pb.load_mem(lay.node_h);
+    pb.bne(2, fail_label);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S0);
+    pb.ext5_get_limb(2);
+    pb.mov_from_r0(2); // r2 = idx_a
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(1); // tmp r1 = par_slot
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(1);
+    pb.ext5_mul_x_add_r0();
+    pb.movi(1);
+    pb.ext5_mul_x_add_r0(); // [1, par_slot, idx_a, 0, 0]
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = sa
+    pb.store_mem(lay.node_h);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S0);
+    pb.ext5_get_limb(4);
+    pb.mov_from_r0(2); // r2 = lvl_a
+    pb.ext5_get_limb(3);
+    pb.mov_from_r0(3); // r3 = h_a
+    pb.ext5_get_limb(2);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2); // idx_a
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S3); // h_a
+    pb.load_mem(lay.t[10]); // b_top
+    pb.subi(1);
+    pb.sub_r(2);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label); // r1 == 0!
+    pb.mov_to_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S1); // par_lvl
+    pb.set_reg(2, 0);
+    pb.load_mem(std_ram::S2);
+    pb.split_u64(SPLIT_MODE_BIT); // r0 = bit, r1 = par_idx
+    pb.bne(2, fail_label);
+    pb.mov_to_r0(1);
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(lay.t[16]); // par_idx
+
+    pb.read_wit_scalar();
+    pb.mov_from_r0(3); // r3 = sb
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label);
+    pb.load_mem(lay.t[13]);
+    pb.subi(1);
+    pb.sub_r(3);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label);
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = sb
+    pb.set_reg(2, 0);
+    pb.load_mem(lay.node_h);
+    pb.bne(2, fail_label);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S0);
+    pb.ext5_get_limb(2);
+    pb.mov_from_r0(2); // idx_b
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(1);
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(1);
+    pb.ext5_mul_x_add_r0();
+    pb.movi(1);
+    pb.ext5_mul_x_add_r0();
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.node_h);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S0);
+    pb.ext5_get_limb(4);
+    pb.addi(1);
+    pb.mov_from_r0(3); // r3 = lvl_b + 1
+    pb.ext5_get_limb(2);
+    pb.mov_from_r0(2); // r2 = idx_b
+    pb.ext5_get_limb(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4); // h_b
+    pb.load_mem(std_ram::S1);
+    pb.bne(3, fail_label);
+    pb.load_mem(std_ram::S2);
+    pb.addi(1);
+    pb.bne(2, fail_label);
+
+    pb.emit_b2_merkle_node_clean(std_ram::S3, std_ram::S4, std_ram::S5, true);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[12]);
+    pb.subi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[12]); // active_cnt--
+    pb.load_mem(std_ram::S5); // r0 = h_node for `p4_im_finish`!
+    pb.jmp("p4_im_finish");
+
+    for &(lbl, expected_bit, state_first) in &[("p4_im_k1", 0u64, true), ("p4_im_k2", 1u64, false)] {
+        pb.label(lbl);
+        pb.read_wit_scalar();
+        pb.mov_from_r0(3); // r3 = sa
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.load_mem(lay.t[13]); // par_slot
+        pb.subi(1);
+        pb.sub_r(3);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1); // r1 = sa
+        pb.set_reg(2, 0);
+        pb.load_mem(lay.node_h);
+        pb.bne(2, fail_label);
+        pb.set_reg(1, 0);
+        pb.store_mem(std_ram::S0);
+        pb.ext5_get_limb(2);
+        pb.mov_from_r0(2); // idx_a
+        pb.load_mem(lay.t[13]);
+        pb.mov_from_r0(1);
+        pb.mov_to_r0(2);
+        pb.ext5_from_r0();
+        pb.mov_to_r0(1);
+        pb.ext5_mul_x_add_r0();
+        pb.movi(1);
+        pb.ext5_mul_x_add_r0();
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1);
+        pb.store_mem(lay.node_h);
+        pb.set_reg(1, 0);
+        pb.load_mem(std_ram::S0);
+        pb.ext5_get_limb(4);
+        pb.mov_from_r0(2); // r2 = lvl_a
+        pb.ext5_get_limb(3);
+        pb.mov_from_r0(3); // r3 = h_a
+        pb.load_mem(lay.t[10]); // b_top
+        pb.subi(1);
+        pb.sub_r(2);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.mov_to_r0(2);
+        pb.addi(1);
+        pb.ext5_from_r0();
+        pb.store_mem(std_ram::S1); // par_lvl
+        if !state_first {
+            pb.mov_to_r0(3);
+            pb.ext5_from_r0();
+            pb.store_mem(std_ram::S3); // h_a (only k2 needs S3!)
+        }
+        pb.load_mem(std_ram::S0);
+        pb.ext5_get_limb(2); // idx_a (`r3 = h_a` preserved for k1!)
+        pb.split_u64(SPLIT_MODE_BIT); // r0 = bit, r1 = par_idx
+        pb.mov_from_r0(2);
+        pb.movi(expected_bit);
+        pb.bne(2, fail_label);
+        pb.mov_to_r0(1);
+        pb.ext5_from_r0();
+        pb.set_reg(1, 0);
+        pb.store_mem(lay.t[16]); // par_idx
+        if state_first {
+            // `r3` is STILL `h_a`, `r1 == 0`! Allocate `h_node` into `r2` & feed state directly (zero S3!):
+            pb.load_mem(ram::B2_NEXT_H);
+            pb.mov_from_r0(2); // r2 = h_node
+            pb.addi(26);
+            pb.ext5_from_r0();
+            pb.store_mem(ram::B2_NEXT_H);
+            pb.mov_to_r0(2);
+            pb.ext5_from_r0();
+            pb.store_mem(std_ram::S5);
+            pb.mov_to_r0(3);
+            pb.mov_from_r0(1); // r1 = h_a
+            pb.mov_to_r0(2);
+            pb.scale_r0(8, 0); // r0 = pair_base
+            pb.b2_feed_state(); // `r0` STILL = `pair_base`!
+            pb.addi(4);
+            pb.ext5_from_r0(); // E[0] = pair_base + 4
+            emit_read_and_feed_u32_digest_from_e0(pb);
+        } else {
+            pb.load_mem(ram::B2_NEXT_H);
+            pb.mov_from_r0(3); // r3 = h_node
+            pb.addi(26);
+            pb.ext5_from_r0();
+            pb.store_mem(ram::B2_NEXT_H);
+            pb.mov_to_r0(3);
+            pb.ext5_from_r0();
+            pb.store_mem(std_ram::S5);
+            pb.scale_r0(8, 0);
+            pb.ext5_from_r0(); // E[0] = pair_base
+            emit_read_and_feed_u32_digest_from_e0(pb);
+            pb.ext5_get_limb(0);
+            pb.addi(1);
+            pb.mov_from_r0(3); // r3 = pair_base + 4
+            pb.set_reg(1, 0);
+            pb.load_mem(std_ram::S3);
+            pb.mov_from_r0(1); // r1 = h_a
+            pb.mov_to_r0(3); // r0 = pair_base + 4
+            pb.b2_feed_state();
+        }
+        pb.set_reg(1, 0);
+        pb.load_mem(std_ram::S5); // E[0] = h_node
+        pb.set_reg(1, 128);
+        pb.set_reg(2, 1);
+        pb.set_reg(3, DOM_V7_MERKLE_COMPRESS as u64);
+        pb.ext5_get_limb(0);
+        pb.b2_compress_init(true); // leaves `r0 = h_node`!
+        if state_first {
+            pb.jmp("p4_im_finish");
+        }
+    }
+
+    // Entry: `r0 = h_node`! Store `[0, 0, par_idx, h_node, par_lvl]` at `lay.node_h[next_slot]`,
+    // check `BAT_HAS_H[b_top - par_lvl]` directly (zero `S5` reload, zero `ARG`/`RET` copy!):
+    pb.label("p4_im_finish");
+    pb.mov_from_r0(2); // r2 = h_node
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[16]);
+    pb.mov_from_r0(3); // r3 = par_idx
+    pb.load_mem(std_ram::S1); // E = [par_lvl]
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // [h_node, par_lvl]
+    pb.mov_to_r0(3);
+    pb.ext5_mul_x_add_r0(); // [par_idx, h_node, par_lvl]
+    pb.movi(0);
+    pb.ext5_mul_x_add_r0();
+    pb.ext5_mul_x_add_r0(); // [0, 0, par_idx, h_node, par_lvl]
+    pb.store_mem(std_ram::S0);
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(2); // r2 = next_slot
+    pb.load_mem(std_ram::S0);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1); // r1 = next_slot
+    pb.store_mem(lay.node_h);
+    // Compute `par_h = b_top - par_lvl` and check `BAT_HAS_H[par_h]`:
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S1);
+    pb.mov_from_r0(2); // r2 = par_lvl
+    pb.load_mem(lay.t[10]); // r0 = b_top
+    pb.sub_r(2); // r0 = par_h
+    pb.mov_from_r0(3); // r3 = par_h
+    pb.mov_from_r0(1); // r1 = par_h
+    pb.set_reg(2, 0);
+    pb.load_mem(lay.bat_has_h);
+    pb.beq(2, "p4_immm_nxt");
+
+    // Rare injection path (`BAT_HAS_H[par_h] == 1`): call `sub_h3_bhc(par_h, par_idx, next_slot)`!
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0); // ARG0 = par_h
+    pb.load_mem(lay.t[16]);
+    pb.store_mem(ram::ARG1); // ARG1 = par_idx
+    pb.load_mem(lay.t[13]);
+    pb.store_mem(ram::ARG2); // ARG2 = next_slot
+    pb.jal("sub_h3_bhc");
+    // Compress `old_h` (limb 3 of `node_h[next_slot]`) with `inj_h = RET0` under `DOM_V7_MERKLE_COMPRESS`!
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::RET0);
+    pb.store_mem(std_ram::S1); // inj_h
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.node_h); // E = [0, 0, par_idx, old_h, par_lvl]
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S3); // save packed cell (for par_lvl)
+    pb.ext5_get_limb(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S0); // old_h
     pb.emit_b2_merkle_node_clean(std_ram::S0, std_ram::S1, std_ram::S2, true);
-    emit_store_r0_idx_from(pb, lay.node_h, lay.t[13], std_ram::S2);
+    // Write updated `[0, 0, par_idx, new_h, par_lvl]` back into `lay.node_h[next_slot]`:
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S2);
+    pb.mov_from_r0(2); // r2 = new_h
+    pb.load_mem(lay.t[16]);
+    pb.mov_from_r0(3); // r3 = par_idx
+    pb.load_mem(std_ram::S3);
+    pb.ext5_get_limb(4);
+    pb.ext5_from_r0(); // [par_lvl]
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // [new_h, par_lvl]
+    pb.mov_to_r0(3);
+    pb.ext5_mul_x_add_r0(); // [par_idx, new_h, par_lvl]
+    pb.movi(0);
+    pb.ext5_mul_x_add_r0();
+    pb.ext5_mul_x_add_r0(); // [0, 0, par_idx, new_h, par_lvl]
+    pb.store_mem(std_ram::S0);
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(2);
+    pb.load_mem(std_ram::S0);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.node_h);
 
     pb.label("p4_immm_nxt");
-    pb.load_abs(lay.t[13]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[13]);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[13]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[13]);
     pb.jmp("p4_immm_loop");
     pb.label("p4_immm_done");
 
-    // Enforce single-root DAG invariant: `active_cnt == 1`, `root_slot < next_slot`, `NODE_USED == 0`,
-    // `NODE_LVL == b_top`, `NODE_IDX == 0`, `B2_OUT(NODE_H[root_slot]) == BAT_COM[b]`!
+    // Enforce single-root DAG invariant: `active_cnt == 1`, `root_slot < next_slot`,
+    // packed `node_h[root_slot]` has `used == 0, lvl == b_top, idx == 0`, `B2_OUT(h) == BAT_COM[b]`!
     pb.load_abs(lay.t[12]);
     pb.bne_imm(1, fail_label);
     pb.read_wit_scalar();
     pb.store_r0_abs(lay.t[14]); // root_slot
     emit_assert_lt_addr(pb, lay.t[14], lay.t[13]);
-    emit_load_idx(pb, lay.node_used, lay.t[14]);
-    pb.bne_imm(0, fail_label);
-    emit_load_idx(pb, lay.node_lvl, lay.t[14]);
+    emit_load_idx(pb, lay.node_h, lay.t[14]);
+    pb.store_abs(std_ram::S0);
+    pb.ext5_get_limb(0);
+    pb.bne_imm(0, fail_label); // used == 0
+    pb.load_abs(std_ram::S0);
+    pb.ext5_get_limb(2);
+    pb.bne_imm(0, fail_label); // idx == 0
+    pb.load_abs(std_ram::S0);
+    pb.ext5_get_limb(4);
     pb.mov_from_r0(2);
     pb.load_abs(lay.t[10]);
-    pb.bne(2, fail_label);
-    emit_load_idx(pb, lay.node_idx, lay.t[14]);
-    pb.bne_imm(0, fail_label);
-    emit_load_idx(pb, lay.node_h, lay.t[14]);
+    pb.bne(2, fail_label); // lvl == b_top
+    pb.load_abs(std_ram::S0);
+    pb.ext5_get_limb(3);
     pb.store_r0_abs(lay.t[15]); // root_h
     // Compare `B2_OUT(root_h)` against `BAT_COM[b * 16 .. +16]`:
     pb.load_abs(lay.t[7]);
@@ -5103,52 +6314,85 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.read_wit_scalar();
     pb.store_r0_abs(lay.t[16]); // cur_slot = u
     emit_assert_lt_addr(pb, lay.t[16], lay.t[11]); // u < n_unique
-    // Assert `NODE_IDX[u] == (Q_INDICES[q] >> shift)`:
-    emit_load_idx(pb, lay.q_indices, lay.t[15]);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(lay.t[14]);
-    pb.store_r0_abs(ram::ARG1);
+    // Assert `NODE_IDX[u]` (limb 2 of `node_h[u]`) `== (Q_INDICES[q] >> shift)`:
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[15]);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.q_indices);
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(lay.t[14]);
+    pb.store_mem(ram::ARG1);
     pb.jal("sub_h3_shr");
-    pb.load_abs(ram::RET0);
-    pb.store_r0_abs(lay.t[17]);
-    emit_load_idx(pb, lay.node_idx, lay.t[16]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[17]);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::RET0);
+    pb.mov_from_r0(2); // r2 = expected idx
+    pb.load_mem(lay.t[16]);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.node_h);
+    pb.ext5_get_limb(2); // r0 = NODE_IDX[u]
     pb.bne(2, fail_label);
 
-    // Walk `h` from `b_top` down to `1` (`lvl = 0 .. b_top - 1`, `h = b_top - lvl`):
-    pb.load_abs(lay.t[10]);
-    pb.store_r0_abs(lay.t[17]); // cur_h = b_top
+    // Tight register walk `h` from `b_top` down to `1` (`r2 = cur_slot`, `r3 = cur_h` -> 15 instrs/level!):
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[16]);
+    pb.mov_from_r0(2); // r2 = cur_slot
+    pb.load_mem(lay.t[10]);
+    pb.mov_from_r0(3); // r3 = cur_h = b_top
     pb.label("p4_immw_loop");
-    pb.load_abs(lay.t[17]);
-    pb.beq_imm(0, "p4_immw_done");
-    emit_load_idx(pb, lay.bat_has_h, lay.t[17]);
-    pb.beq_imm(0, "p4_immw_up");
-    // `r = H_TO_R[cur_h]`, `ros_idx = q * (rounds + 1) + r`:
-    emit_load_idx(pb, lay.h_to_r, lay.t[17]);
-    pb.store_r0_abs(lay.t[18]); // r
-    pb.load_abs(lay.t[6]);
-    pb.addi(1);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[15]);
-    pb.mul_r(2);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[18]);
-    pb.add_r(2);
-    pb.store_r0_abs(lay.t[18]); // ros_idx
-    emit_load_idx(pb, lay.node_contrib, lay.t[16]);
-    pb.store_abs(lay.t[19]);
-    emit_load_idx(pb, lay.q_ros, lay.t[18]);
-    pb.ext5_add_abs(lay.t[19]);
-    pb.store_abs(lay.t[19]);
-    emit_store_idx_from(pb, lay.q_ros, lay.t[18], lay.t[19]);
+    pb.movi(0);
+    pb.beq(3, "p4_immw_done");
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = cur_h
+    pb.load_mem(lay.bat_has_h); // r0 = bat_has_h[cur_h]
+    pb.mov_from_r0(1);
+    pb.movi(0);
+    pb.bne(1, "p4_immw_add");
     pb.label("p4_immw_up");
-    emit_load_idx(pb, lay.parent_slot, lay.t[16]);
-    pb.store_r0_abs(lay.t[16]);
-    pb.load_abs(lay.t[17]);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1); // r1 = cur_slot
+    pb.load_mem(lay.node_h);
+    pb.ext5_get_limb(1); // r0 = parent_slot!
+    pb.mov_from_r0(2); // r2 = parent_slot
+    pb.mov_to_r0(3);
     pb.subi(1);
-    pb.store_r0_abs(lay.t[17]);
+    pb.mov_from_r0(3); // r3 = cur_h - 1
     pb.jmp("p4_immw_loop");
+
+    pb.label("p4_immw_add");
+    // Save `(cur_slot, cur_h)` across accumulation: `r = H_TO_R[cur_h]`, `ros_idx = q * (rounds + 1) + r`:
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[16]); // cur_slot
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[17]); // cur_h
+    pb.mov_from_r0(1); // r1 = cur_h
+    pb.load_mem(lay.h_to_r);
+    pb.mov_from_r0(3); // r3 = r
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[6]);
+    pb.addi(1);
+    pb.mov_from_r0(2); // r2 = rounds + 1
+    pb.load_mem(lay.t[15]); // r0 = q
+    pb.mul_r(2);
+    pb.add_r(3); // r0 = ros_idx
+    pb.mov_from_r0(3); // r3 = ros_idx
+    pb.load_mem(lay.t[16]);
+    pb.mov_from_r0(1); // r1 = cur_slot
+    pb.load_mem(lay.node_contrib); // E = NODE_CONTRIB[cur_slot]
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = ros_idx (E preserved!)
+    pb.ext5_add_mem(lay.q_ros);
+    pb.store_mem(lay.q_ros);
+    // Restore `r2 = cur_slot`, `r3 = cur_h` and step up:
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[16]);
+    pb.mov_from_r0(2);
+    pb.load_mem(lay.t[17]);
+    pb.mov_from_r0(3);
+    pb.jmp("p4_immw_up");
     pb.label("p4_immw_done");
 
     pb.load_abs(lay.t[15]);
@@ -5215,97 +6459,151 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     emit_load_idx(pb, lay.fri_cum, lay.t[11]);
     pb.store_r0_abs(lay.t[14]); // cum_r
 
-    // `shifted = idx >> cum_r` -> split low `a` bits into `idx_in_group` (`t[15]`) and `group_idx` (`t[16]`):
-    pb.load_abs(lay.t[8]);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(lay.t[14]);
-    pb.store_r0_abs(ram::ARG1);
+    // `shifted = idx >> cum_r` -> split low `a` bits (`a in 1..=4`) in registers into `idx_in_group` (`t[15]`) and `group_idx` (`t[16]`):
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[8]);
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(lay.t[14]);
+    pb.store_mem(ram::ARG1);
     pb.jal("sub_h3_shr");
-    pb.load_abs(ram::RET0);
-    pb.store_r0_abs(lay.t[16]); // group_idx = shifted >> a (after loop)
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[15]); // idx_in_group = 0
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[12]); // r0 = a (1..=4)
+    pb.mov_from_r0(3); // r3 = a
     pb.movi(1);
-    pb.store_r0_abs(lay.t[17]); // p2 = 1
-    pb.load_abs(lay.t[12]);
-    pb.store_r0_abs(lay.t[18]); // rem = a
-    pb.label("p4_qfg_split");
-    pb.load_abs(lay.t[18]);
-    pb.beq_imm(0, "p4_qfg_sdone");
-    pb.subi(1);
-    pb.store_r0_abs(lay.t[18]);
-    pb.load_abs(lay.t[16]);
-    pb.split_u64(SPLIT_MODE_BIT);
-    pb.mov_from_r0(2); // bit
+    pb.beq(3, "p4_qfg_a1");
+    pb.movi(2);
+    pb.beq(3, "p4_qfg_a2");
+    pb.movi(3);
+    pb.beq(3, "p4_qfg_a3");
+    // `a == 4` (unrolled 4-bit split, zero RAM!):
+    pb.load_mem(ram::RET0);
+    pb.split_u64(SPLIT_MODE_BIT); // r0 = b0, r1 = q0
+    pb.mov_from_r0(2); // r2 = b0
     pb.mov_to_r0(1);
-    pb.store_r0_abs(lay.t[16]);
-    pb.load_abs(lay.t[17]);
-    pb.mul_r(2);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[15]);
-    pb.add_r(2);
-    pb.store_r0_abs(lay.t[15]);
-    pb.load_abs(lay.t[17]);
+    pb.split_u64(SPLIT_MODE_BIT); // r0 = b1, r1 = q1
     pb.scale_r0(2, 0);
-    pb.store_r0_abs(lay.t[17]);
-    pb.jmp("p4_qfg_split");
+    pb.add_r(2);
+    pb.mov_from_r0(2); // r2 = b0 + 2*b1
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BIT); // r0 = b2, r1 = q2
+    pb.scale_r0(4, 0);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BIT); // r0 = b3, r1 = group_idx
+    pb.scale_r0(8, 0);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.jmp("p4_qfg_sdone");
+
+    pb.label("p4_qfg_a3");
+    pb.load_mem(ram::RET0);
+    pb.split_u64(SPLIT_MODE_BIT);
+    pb.mov_from_r0(2);
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BIT);
+    pb.scale_r0(2, 0);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BIT);
+    pb.scale_r0(4, 0);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.jmp("p4_qfg_sdone");
+
+    pb.label("p4_qfg_a2");
+    pb.load_mem(ram::RET0);
+    pb.split_u64(SPLIT_MODE_BIT);
+    pb.mov_from_r0(2);
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BIT);
+    pb.scale_r0(2, 0);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.jmp("p4_qfg_sdone");
+
+    pb.label("p4_qfg_a1");
+    pb.load_mem(ram::RET0);
+    pb.split_u64(SPLIT_MODE_BIT);
+    pb.mov_from_r0(2);
+
     pb.label("p4_qfg_sdone");
+    // `r1 = group_idx`, `r2 = idx_in_group`:
+    pb.mov_to_r0(1);
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(lay.t[16]); // group_idx
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[15]); // idx_in_group
 
     // Populate `FRI_ROW[0..arity]` (`folded` at `idx_in_group`, `wit_e` at all other slots)
-    // AND flatten into `LEAF_VALS[0..arity*5]`:
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[17]); // slot = 0..arity
-    pb.store_r0_abs(lay.t[18]); // lv_pos = 0
+    // and hash directly via `sub_h3_hash_fri_row16`/`8` (`r1 = slot`, `r2 = arity`, `r3 = idx_in_group`!).
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(2); // r2 = arity
+    pb.load_mem(lay.t[15]);
+    pb.mov_from_r0(3); // r3 = idx_in_group
     pb.label("p4_qfrow_loop");
-    pb.load_abs(lay.t[13]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[17]);
+    pb.mov_to_r0(1);
     pb.beq(2, "p4_qfrow_done");
-    pb.load_abs(lay.t[15]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[17]);
-    pb.beq(2, "p4_qfrow_self");
+    pb.beq(3, "p4_qfrow_self");
     pb.read_wit_ext5();
-    pb.store_abs(lay.t[19]);
-    pb.jmp("p4_qfrow_st");
-    pb.label("p4_qfrow_self");
-    pb.load_abs(lay.t[10]);
-    pb.store_abs(lay.t[19]);
-    pb.label("p4_qfrow_st");
-    emit_store_idx_from(pb, lay.fri_row, lay.t[17], lay.t[19]);
-    for limb in 0..5u8 {
-        pb.load_abs(lay.t[19]);
-        pb.ext5_get_limb(limb);
-        pb.store_r0_abs(std_ram::S0);
-        emit_store_r0_idx_from(pb, lay.leaf_vals, lay.t[18], std_ram::S0);
-        pb.load_abs(lay.t[18]);
-        pb.addi(1);
-        pb.store_r0_abs(lay.t[18]);
-    }
-    pb.load_abs(lay.t[17]);
+    pb.store_mem(lay.fri_row);
+    pb.mov_to_r0(1);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[17]);
+    pb.mov_from_r0(1);
+    pb.jmp("p4_qfrow_loop");
+    pb.label("p4_qfrow_self");
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[10]); // E = folded
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = idx_in_group
+    pb.store_mem(lay.fri_row);
+    pb.mov_to_r0(1);
+    pb.addi(1);
+    pb.mov_from_r0(1);
     pb.jmp("p4_qfrow_loop");
     pb.label("p4_qfrow_done");
 
-    // Hash `LEAF_VALS[0..arity*5]` under `DOM_V7_MERKLE_LEAF` -> store in `FRI_LEAF_H[r * max_queries + q]`!
+    // Hash `FRI_ROW[0..arity]` under `DOM_V7_MERKLE_LEAF` -> store in `FRI_LEAF_H[r * max_queries + q]`!
+    // Direct `OP_B2_FEED_VAL_PAIR` fast paths for `arity == 16` & `arity == 8` (99%+ of rounds)!
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[13]);
+    pb.mov_from_r0(2); // r2 = arity
+    pb.movi(16);
+    pb.beq(2, "p4_qfh_16");
+    pb.movi(8);
+    pb.beq(2, "p4_qfh_8");
     pb.movi(DOM_V7_MERKLE_LEAF as u64);
-    pb.store_r0_abs(ram::ARG0);
-    pb.movi(lay.leaf_vals);
-    pb.store_r0_abs(ram::ARG1);
-    pb.load_abs(lay.t[18]);
-    pb.store_r0_abs(ram::ARG2);
-    pb.jal("sub_b2_hash_val_slice");
-    pb.load_abs(ram::RET0);
-    pb.store_r0_abs(lay.t[19]); // leaf_h
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0);
+    pb.movi(lay.fri_row);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG1);
+    pb.mov_to_r0(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG2);
+    pb.jal("sub_b2_hash_ext5_slice");
+    pb.jmp("p4_qfh_done");
+    pb.label("p4_qfh_16");
+    pb.jal("sub_h3_hash_fri_row16");
+    pb.jmp("p4_qfh_done");
+    pb.label("p4_qfh_8");
+    pb.jal("sub_h3_hash_fri_row8");
+    pb.label("p4_qfh_done");
+    pb.set_reg(1, 0);
     pb.set_reg(2, lay.max_queries);
-    pb.load_abs(lay.t[11]); // r
+    pb.load_mem(lay.t[11]); // r
     pb.mul_r(2);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[7]); // q
+    pb.load_mem(lay.t[7]); // q
     pb.add_r(2);
-    pb.store_r0_abs(lay.t[18]);
-    emit_store_r0_idx_from(pb, lay.fri_leaf_h, lay.t[18], lay.t[19]);
+    pb.mov_from_r0(2); // r2 = r * max_queries + q
+    pb.load_mem(ram::RET0); // E = [leaf_h]
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.fri_leaf_h);
 
     // Multi-arity FRI fold (`s_step = 0..a`, `t[15]` = beta_cur, `t[13]` = half):
     emit_load_idx(pb, lay.fri_betas, lay.t[11]);
@@ -5318,69 +6616,87 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.load_abs(lay.t[17]);
     pb.beq(2, "p4_qfold_sdone");
     // `half = arity >> 1` (since `t[13]` starts at `arity`, divide by 2 each step via `SPLIT_U64(BIT)`!):
-    pb.load_abs(lay.t[13]);
-    pb.split_u64(SPLIT_MODE_BIT);
+    // Factored domain point: `2 * (group_idx * half + u) = (2 * group_idx * half) | (2 * u)` (disjoint bits
+    // because `half = 2^k` and `2*u < 2*half <= 16 < 256`!), so call `sub_h3_domain_point` ONCE per `s_step`
+    // and multiply by `dp_t[0][2*u]` / `dp_it[0][2*u]` inside `p4_qfold_u` (3.75× fewer calls!).
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[13]);
+    pb.split_u64(SPLIT_MODE_BIT); // r1 = half
     pb.mov_to_r0(1);
-    pb.store_r0_abs(lay.t[13]); // half
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[18]); // u = 0..half
-    pb.label("p4_qfold_u");
-    pb.load_abs(lay.t[13]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[18]);
-    pb.beq(2, "p4_qfold_udone");
-    // `bits = log_max_h - (cum_r + s_step)`, `pt_idx = 2 * (group_idx * half + u)`:
-    pb.load_abs(lay.t[14]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[17]);
-    pb.add_r(2);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[5]);
-    pb.sub_r(2);
-    pb.store_r0_abs(ram::ARG0); // bits
-    pb.load_abs(lay.t[13]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[16]);
+    pb.mov_from_r0(2); // r2 = half (`set_reg` preserves `r2`!)
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(lay.t[13]); // half
+    pb.load_mem(lay.t[16]); // r0 = group_idx
     pb.mul_r(2);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[18]);
-    pb.add_r(2);
     pb.scale_r0(2, 0);
-    pb.store_r0_abs(ram::ARG1); // 2 * (group_idx * half + u)
-    pb.jal("sub_h3_domain_point");
-    // `x_f = RET0`, `inv_neg2x = CONST_NEG_INV2 * RET1`!
-    pb.load_abs(ram::RET0);
     pb.ext5_from_r0();
-    pb.store_abs(lay.t[19]); // x_f
-    pb.load_abs(lay.const_neg_inv2);
+    pb.store_mem(ram::ARG1); // base_idx = 2 * group_idx * half
+    pb.load_mem(lay.t[14]);
     pb.mov_from_r0(2);
-    pb.load_abs(ram::RET1);
+    pb.load_mem(lay.t[17]);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.load_mem(lay.t[5]);
+    pb.sub_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::ARG0); // bits = log_max_h - (cum_r + s_step)
+    pb.jal("sub_h3_domain_point");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::RET0);
+    pb.store_mem(std_ram::S3); // base_xf
+    pb.load_mem(lay.const_neg_inv2);
+    pb.mov_from_r0(2);
+    pb.load_mem(ram::RET1);
     pb.mul_r(2);
     pb.ext5_from_r0();
-    pb.store_abs(std_ram::S0); // inv_neg2x
-    // `e0 = FRI_ROW[2*u]`, `e1 = FRI_ROW[2*u + 1]`:
-    pb.load_abs(lay.t[18]);
-    pb.scale_r0(2, lay.fri_row);
-    pb.mov_from_r0(1);
-    pb.load_mem(0);
-    pb.store_abs(std_ram::S1); // e0
-    pb.load_abs(lay.t[18]);
-    pb.scale_r0(2, lay.fri_row + 1);
-    pb.mov_from_r0(1);
-    pb.load_mem(0);
-    pb.ext5_sub_abs(std_ram::S1); // e1 - e0
-    pb.store_abs(std_ram::S2);
-    pb.load_abs(lay.t[15]); // beta_cur
-    pb.ext5_sub_abs(lay.t[19]); // beta_cur - x_f
-    pb.ext5_mul_abs(std_ram::S2);
-    pb.ext5_mul_abs(std_ram::S0); // * inv_neg2x
-    pb.ext5_add_abs(std_ram::S1); // + e0
-    pb.store_abs(std_ram::S2);
-    emit_store_idx_from(pb, lay.fri_row, lay.t[18], std_ram::S2);
-    pb.load_abs(lay.t[18]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[18]);
-    pb.jmp("p4_qfold_u");
+    pb.store_mem(std_ram::S0); // base_inv_neg2x = CONST_NEG_INV2 * RET1
+    // Fully unrolled `u = 0..half` (`half in {1, 2, 4, 8}`, `r1 == 0` throughout!):
+    // `u == 0` takes 12 instrs (`dp_t[0][0] == dp_it[0][0] == 1`), `u = 1..7` take 21 instrs!
+    for u in 0..8u64 {
+        if u == 0 {
+            pb.load_mem(std_ram::S0);
+            pb.mov_from_r0(3); // r3 = base_inv_neg2x
+            pb.load_mem(lay.fri_row + 1);
+            pb.ext5_sub_mem(lay.fri_row); // e1 - e0
+            pb.store_mem(std_ram::S2);
+            pb.load_mem(lay.t[15]); // beta_cur
+            pb.ext5_sub_mem(std_ram::S3); // beta_cur - base_xf (`S3 = [base_xf, 0,0,0,0]`)
+            pb.ext5_mul_mem(std_ram::S2);
+            pb.mov_to_r0(3);
+            pb.ext5_mul_r0();
+            pb.ext5_add_mem(lay.fri_row);
+            pb.store_mem(lay.fri_row);
+        } else {
+            pb.load_mem(lay.dp_t[0] + 2 * u);
+            pb.mov_from_r0(2);
+            pb.load_mem(std_ram::S3);
+            pb.mul_r(2);
+            pb.ext5_from_r0();
+            pb.store_mem(lay.t[19]); // [x_f, 0, 0, 0, 0]
+            pb.load_mem(lay.dp_it[0] + 2 * u);
+            pb.mov_from_r0(2);
+            pb.load_mem(std_ram::S0);
+            pb.mul_r(2);
+            pb.mov_from_r0(3); // r3 = inv_neg2x
+            pb.load_mem(lay.fri_row + 2 * u + 1);
+            pb.ext5_sub_mem(lay.fri_row + 2 * u); // e1 - e0
+            pb.store_mem(std_ram::S2);
+            pb.load_mem(lay.t[15]); // beta_cur
+            pb.ext5_sub_mem(lay.t[19]); // beta_cur - x_f
+            pb.ext5_mul_mem(std_ram::S2);
+            pb.mov_to_r0(3);
+            pb.ext5_mul_r0();
+            pb.ext5_add_mem(lay.fri_row + 2 * u);
+            pb.store_mem(lay.fri_row + u);
+        }
+        if matches!(u, 0 | 1 | 3) {
+            pb.load_mem(lay.t[13]);
+            pb.mov_from_r0(2);
+            pb.movi(u + 1);
+            pb.beq(2, "p4_qfold_udone");
+        }
+    }
     pb.label("p4_qfold_udone");
     pb.load_abs(lay.t[15]);
     pb.ext5_mul_abs(lay.t[15]);
@@ -5425,31 +6741,69 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.load_abs(lay.t[5]);
     pb.sub_r(2);
     pb.store_r0_abs(ram::ARG0);
-    pb.jal("sub_h3_domain_point");
-    pb.load_abs(ram::RET0);
-    pb.ext5_from_r0();
-    pb.store_abs(lay.t[11]); // fin_x
+    pb.jal("sub_h3_domain_point_fwd");
+    // Evaluate `horner(FINAL_POLY, fin_x)` keeping `E = horner`, `r1 = ptr`, `r2 = fin_x` (`Val`!), `r3 = final_poly`!
+    // 4× unrolled for `fin_poly_len = 2^lfp >= 4` (`3.5` instrs/coeff vs `27` previously!), 1× fallback for `1`/`2`.
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::RET0);
+    pb.store_mem(lay.t[11]); // fin_x
+    pb.load_mem(lay.p_fin_poly_len);
+    pb.mov_from_r0(2); // r2 = fin_poly_len
+    pb.movi(1);
+    pb.beq(2, "p4_qhor_init1");
+    pb.movi(2);
+    pb.beq(2, "p4_qhor_init1");
+    // 4× unrolled path (`fin_poly_len = 2^lfp >= 4`):
+    pb.mov_to_r0(2);
+    pb.addi(lay.final_poly);
+    pb.mov_from_r0(3); // r3 = ptr = final_poly + fin_poly_len
+    pb.load_mem(lay.t[11]);
+    pb.mov_from_r0(2); // r2 = fin_x
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = ptr
+    pb.set_reg(3, lay.final_poly); // r3 = lay.final_poly
+    pb.movi(0);
+    pb.ext5_from_r0(); // E = 0
+    pb.label("p4_qhor_loop");
+    pb.mov_to_r0(1);
+    pb.beq(3, "p4_qhor_done");
+    pb.subi(4);
+    pb.mov_from_r0(1);
+    pb.mov_to_r0(2); // r0 = fin_x (preserved across `ext5_mul_r0` & `ext5_add_mem`!)
+    pb.ext5_mul_r0();
+    pb.ext5_add_mem(3);
+    pb.ext5_mul_r0();
+    pb.ext5_add_mem(2);
+    pb.ext5_mul_r0();
+    pb.ext5_add_mem(1);
+    pb.ext5_mul_r0();
+    pb.ext5_add_mem(0);
+    pb.jmp("p4_qhor_loop");
 
+    // 1× fallback path (`fin_poly_len in {1, 2}`):
+    pb.label("p4_qhor_init1");
+    pb.mov_to_r0(2);
+    pb.addi(lay.final_poly);
+    pb.mov_from_r0(3);
+    pb.load_mem(lay.t[11]);
+    pb.mov_from_r0(2); // r2 = fin_x
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = ptr
+    pb.set_reg(3, lay.final_poly);
     pb.movi(0);
     pb.ext5_from_r0();
-    pb.store_abs(lay.t[12]); // horner = 0
-    pb.load_abs(lay.p_fin_poly_len);
-    pb.store_r0_abs(lay.t[13]);
-    pb.label("p4_qhor_loop");
-    pb.load_abs(lay.t[13]);
-    pb.beq_imm(0, "p4_qhor_done");
+    pb.label("p4_qhor_1");
+    pb.mov_to_r0(1);
+    pb.beq(3, "p4_qhor_done");
     pb.subi(1);
-    pb.store_r0_abs(lay.t[13]);
-    emit_load_idx(pb, lay.final_poly, lay.t[13]);
-    pb.store_abs(lay.t[14]);
-    pb.load_abs(lay.t[12]);
-    pb.ext5_mul_abs(lay.t[11]);
-    pb.ext5_add_abs(lay.t[14]);
-    pb.store_abs(lay.t[12]);
-    pb.jmp("p4_qhor_loop");
+    pb.mov_from_r0(1);
+    pb.mov_to_r0(2);
+    pb.ext5_mul_r0();
+    pb.ext5_add_mem(0);
+    pb.jmp("p4_qhor_1");
+
     pb.label("p4_qhor_done");
-    pb.load_abs(lay.t[10]);
-    pb.emit_assert_ext5_eq_abs(lay.t[12], fail_label);
+    pb.emit_assert_ext5_eq_abs(lay.t[10], fail_label);
 
     pb.load_abs(lay.t[7]);
     pb.addi(1);
@@ -5479,101 +6833,146 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.sub_r(2);
     pb.store_r0_abs(lay.t[9]); // top_r
 
-    // Read `n_unique` (`t[10]`), initialize `NODE_H[u] = 0, NODE_LVL = 0, NODE_USED = 0, NODE_IDX = wit_s`:
+    // Read `n_unique` (`t[10]`), initialize packed `node_h[u] = [0, 0, idx_u, 0, 0]`:
     pb.read_wit_scalar();
     pb.beq_imm(0, fail_label);
     pb.store_r0_abs(lay.t[10]); // n_unique
     emit_assert_le_imm(pb, lay.t[10], lay.max_dag_nodes);
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(lay.t[11]); // u = 0..n_unique
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[11]); // u = 0..n_unique
     pb.label("p4_fmml_init");
-    pb.load_abs(lay.t[10]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[10]);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[11]);
+    pb.load_mem(lay.t[11]);
     pb.beq(2, "p4_fmml_id");
     pb.read_wit_scalar();
-    pb.store_r0_abs(lay.t[12]); // idx_u
-    emit_load_idx(pb, lay.pow2_u64, lay.t[9]);
-    pb.store_r0_abs(std_ram::S0);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[12]); // idx_u
+    pb.load_mem(lay.t[9]);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.pow2_u64);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S0);
     emit_assert_lt_addr(pb, lay.t[12], std_ram::S0);
-    pb.movi(0);
-    pb.store_r0_abs(std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_h, lay.t[11], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_lvl, lay.t[11], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_used, lay.t[11], std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.node_idx, lay.t[11], lay.t[12]);
-    pb.load_abs(lay.t[11]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[11]);
+    pb.mov_from_r0(2); // r2 = u
     pb.addi(1);
-    pb.store_r0_abs(lay.t[11]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[11]);
+    pb.load_mem(lay.t[12]); // E = [idx_u]
+    pb.movi(0);
+    pb.ext5_mul_x_add_r0(); // [0, idx_u]
+    pb.ext5_mul_x_add_r0(); // [0, 0, idx_u, 0, 0]
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1); // r1 = old u
+    pb.store_mem(lay.node_h);
     pb.jmp("p4_fmml_init");
     pb.label("p4_fmml_id");
 
-    // Bind every query `q = 0..nq` -> `u`: assert `u < n_unique`, `NODE_IDX[u] == q_idx >> shift_r`,
-    // and populate/match `NODE_H[u] == FRI_LEAF_H[r * max_queries + q]`!
+    // Bind every query `q = 0..nq` -> `u`: assert `u < n_unique`, `node_h[u].idx == q_idx >> shift_r`,
+    // and populate/match `node_h[u].h == FRI_LEAF_H[r * max_queries + q]`!
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(lay.t[11]); // q = 0..nq
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[11]); // q = 0..nq
     pb.label("p4_fmmq_loop");
-    pb.load_abs(lay.p_nq);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.p_nq);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[11]);
+    pb.load_mem(lay.t[11]);
     pb.beq(2, "p4_fmmq_done");
     pb.read_wit_scalar();
-    pb.store_r0_abs(lay.t[12]); // u
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[12]); // u
     emit_assert_lt_addr(pb, lay.t[12], lay.t[10]);
-    emit_load_idx(pb, lay.q_indices, lay.t[11]);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(lay.t[8]);
-    pb.store_r0_abs(ram::ARG1);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[11]);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.q_indices);
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(lay.t[8]);
+    pb.store_mem(ram::ARG1);
     pb.jal("sub_h3_shr");
-    pb.load_abs(ram::RET0);
-    pb.store_r0_abs(lay.t[13]);
-    emit_load_idx(pb, lay.node_idx, lay.t[12]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[13]);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::RET0);
+    pb.mov_from_r0(2); // r2 = expected idx
+    pb.load_mem(lay.t[12]);
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.node_h); // E = [0, 0, idx_u, old_h, 0]
+    pb.ext5_get_limb(2);
     pb.bne(2, fail_label);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S0); // save packed cell `[0, 0, idx_u, old_h, 0]`
 
     pb.set_reg(2, lay.max_queries);
-    pb.load_abs(lay.t[7]);
+    pb.load_mem(lay.t[7]);
     pb.mul_r(2);
     pb.mov_from_r0(2);
-    pb.load_abs(lay.t[11]);
+    pb.load_mem(lay.t[11]);
     pb.add_r(2);
-    pb.store_r0_abs(lay.t[13]);
-    emit_load_idx(pb, lay.fri_leaf_h, lay.t[13]);
-    pb.store_r0_abs(lay.t[14]); // q_leaf_h (!= 0)
-    emit_load_idx(pb, lay.node_h, lay.t[12]);
-    pb.beq_imm(0, "p4_fmmq_set");
+    pb.mov_from_r0(1);
+    pb.load_mem(lay.fri_leaf_h);
+    pb.set_reg(1, 0);
+    pb.store_mem(lay.t[14]); // q_leaf_h (!= 0)
+    pb.load_mem(std_ram::S0);
+    pb.ext5_get_limb(3); // r0 = old_h
+    pb.beq(1, "p4_fmmq_set"); // r1 == 0!
     // Two queries hit the same FRI commit leaf: assert their 64-byte BLAKE2b digests match!
-    pb.store_r0_abs(lay.t[15]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[15]);
     pb.emit_read_b2_digest64(lay.t[15], lay.sib_limbs);
     pb.emit_assert_b2_eq_limbs(lay.t[14], lay.sib_limbs, fail_label);
     pb.jmp("p4_fmmq_nxt");
     pb.label("p4_fmmq_set");
-    emit_store_r0_idx_from(pb, lay.node_h, lay.t[12], lay.t[14]);
+    // Store `[0, 0, idx_u, q_leaf_h, 0]` into `lay.node_h[u]`:
+    pb.load_mem(std_ram::S0);
+    pb.ext5_get_limb(2);
+    pb.mov_from_r0(2); // r2 = idx_u
+    pb.load_mem(lay.t[12]);
+    pb.mov_from_r0(3); // r3 = u
+    pb.load_mem(lay.t[14]); // E = [q_leaf_h]
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // [idx_u, q_leaf_h]
+    pb.movi(0);
+    pb.ext5_mul_x_add_r0();
+    pb.ext5_mul_x_add_r0(); // [0, 0, idx_u, q_leaf_h, 0]
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = u
+    pb.store_mem(lay.node_h);
     pb.label("p4_fmmq_nxt");
-    pb.load_abs(lay.t[11]);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[11]);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[11]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[11]);
     pb.jmp("p4_fmmq_loop");
     pb.label("p4_fmmq_done");
 
-    // Verify EVERY unique leaf `u = 0..n_unique` has `NODE_H[u] != 0`:
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[11]);
+    // Verify EVERY unique leaf `u = 0..n_unique` has `node_h[u].h != 0`:
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[10]);
+    pb.mov_from_r0(2); // r2 = n_unique
+    pb.set_reg(3, 0); // r3 = 0
     pb.label("p4_fmm_chk");
-    pb.load_abs(lay.t[10]);
-    pb.mov_from_r0(2);
-    pb.load_abs(lay.t[11]);
+    pb.mov_to_r0(1);
     pb.beq(2, "p4_fmm_chkd");
-    emit_load_idx(pb, lay.node_h, lay.t[11]);
-    pb.beq_imm(0, fail_label);
-    pb.load_abs(lay.t[11]);
+    pb.load_mem(lay.node_h);
+    pb.ext5_get_limb(3);
+    pb.beq(3, fail_label); // h != 0!
+    pb.mov_to_r0(1);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[11]);
+    pb.mov_from_r0(1);
     pb.jmp("p4_fmm_chk");
     pb.label("p4_fmm_chkd");
 
-    // Run `n_merges` single-root DAG merges (`t[11] = next_slot`, `t[12] = active_cnt`, `t[13] = n_merges`):
+    // Run `n_merges` single-root DAG merges (`t[11] = next_slot`, `t[12] = active_cnt`, `t[13] = n_merges`, `t[9] = top_r`):
+    // Inlined dedicated FRI-MMCS DAG loop: ZERO `jal`/`ret`, ZERO `ARG`/`RET` copy, and consumed children
+    // are marked `[1, 0, 0, 0, 0]` in 3 instrs (FRI-MMCS never walks `parent_slot` or re-reads consumed `idx`!).
     pb.load_abs(lay.t[10]);
     pb.store_r0_abs(lay.t[11]); // next_slot = n_unique
     pb.store_r0_abs(lay.t[12]); // active_cnt = n_unique
@@ -5584,42 +6983,284 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.add_r(2);
     pb.store_r0_abs(std_ram::S0);
     emit_assert_le_imm(pb, std_ram::S0, lay.max_dag_nodes);
+    pb.set_reg(1, 0);
     pb.label("p4_fmmm_loop");
-    pb.load_abs(lay.t[13]);
-    pb.beq_imm(0, "p4_fmmm_done");
+    // Invariant: `r1 == 0`!
+    pb.load_mem(lay.t[13]);
+    pb.beq(1, "p4_fmmm_done");
     pb.subi(1);
-    pb.store_r0_abs(lay.t[13]);
-    pb.load_abs(lay.t[11]);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(lay.t[12]);
-    pb.store_r0_abs(ram::ARG1);
-    pb.load_abs(lay.t[9]);
-    pb.store_r0_abs(ram::ARG2);
-    pb.jal("sub_h3_b2_merkle_step");
-    pb.load_abs(ram::ARG1);
-    pb.store_r0_abs(lay.t[12]);
-    pb.load_abs(lay.t[11]);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[13]);
+
+    pb.read_wit_scalar();
+    pb.beq(1, "p4_fm_k0");
+    pb.mov_from_r0(2);
+    pb.movi(1);
+    pb.beq(2, "p4_fm_k1");
+    pb.movi(2);
+    pb.beq(2, "p4_fm_k2");
+    pb.jmp(fail_label);
+
+    // kind == 0: both children computed (`sa`, `sb`)
+    pb.label("p4_fm_k0");
+    pb.read_wit_scalar();
+    pb.mov_from_r0(3); // r3 = sa
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label); // r1 == 0!
+    pb.load_mem(lay.t[11]); // next_slot
+    pb.subi(1);
+    pb.sub_r(3);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label); // r1 == 0!
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1); // r1 = sa
+    pb.set_reg(2, 0);
+    pb.load_mem(lay.node_h);
+    pb.bne(2, fail_label);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S0); // [0, 0, idx_a, h_a, lvl_a]
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.node_h); // mark sa used in 4 instrs!
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S0);
+    pb.ext5_get_limb(4);
+    pb.mov_from_r0(2); // r2 = lvl_a
+    pb.ext5_get_limb(3);
+    pb.mov_from_r0(3); // r3 = h_a
+    pb.ext5_get_limb(2);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2); // S2 = idx_a
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S3); // S3 = h_a
+    pb.load_mem(lay.t[9]); // top_r
+    pb.subi(1);
+    pb.sub_r(2);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label); // r1 == 0!
+    pb.mov_to_r0(2);
     pb.addi(1);
-    pb.store_r0_abs(lay.t[11]);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S1); // S1 = par_lvl
+    pb.set_reg(2, 0);
+    pb.load_mem(std_ram::S2);
+    pb.split_u64(SPLIT_MODE_BIT); // r0 = bit, r1 = par_idx
+    pb.bne(2, fail_label);
+    pb.mov_to_r0(1);
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S6); // S6 = par_idx
+
+    pb.read_wit_scalar();
+    pb.mov_from_r0(3); // r3 = sb
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label);
+    pb.load_mem(lay.t[11]);
+    pb.subi(1);
+    pb.sub_r(3);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, fail_label);
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1);
+    pb.set_reg(2, 0);
+    pb.load_mem(lay.node_h);
+    pb.bne(2, fail_label);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S0);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.node_h);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S0);
+    pb.ext5_get_limb(4);
+    pb.addi(1);
+    pb.mov_from_r0(3); // r3 = lvl_b + 1
+    pb.ext5_get_limb(2);
+    pb.mov_from_r0(2); // r2 = idx_b
+    pb.ext5_get_limb(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4); // S4 = h_b
+    pb.load_mem(std_ram::S1);
+    pb.bne(3, fail_label);
+    pb.load_mem(std_ram::S2);
+    pb.addi(1);
+    pb.bne(2, fail_label);
+
+    pb.emit_b2_merkle_node_clean(std_ram::S3, std_ram::S4, std_ram::S5, true);
+    pb.set_reg(1, 0);
+    pb.load_mem(lay.t[12]);
+    pb.subi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[12]); // active_cnt--
+    pb.load_mem(std_ram::S5); // r0 = h_node for `p4_fm_finish`!
+    pb.jmp("p4_fm_finish");
+
+    for &(lbl, expected_bit, state_first) in &[("p4_fm_k1", 0u64, true), ("p4_fm_k2", 1u64, false)] {
+        pb.label(lbl);
+        pb.read_wit_scalar();
+        pb.mov_from_r0(3); // r3 = sa
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.load_mem(lay.t[11]); // next_slot
+        pb.subi(1);
+        pb.sub_r(3);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1); // r1 = sa
+        pb.set_reg(2, 0);
+        pb.load_mem(lay.node_h);
+        pb.bne(2, fail_label);
+        pb.set_reg(1, 0);
+        pb.store_mem(std_ram::S0); // [0, 0, idx_a, h_a, lvl_a]
+        pb.movi(1);
+        pb.ext5_from_r0();
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1);
+        pb.store_mem(lay.node_h); // mark sa used in 4 instrs!
+        pb.set_reg(1, 0);
+        pb.load_mem(std_ram::S0);
+        pb.ext5_get_limb(4);
+        pb.mov_from_r0(2); // r2 = lvl_a
+        pb.ext5_get_limb(3);
+        pb.mov_from_r0(3); // r3 = h_a
+        pb.load_mem(lay.t[9]); // top_r
+        pb.subi(1);
+        pb.sub_r(2);
+        pb.split_u64(SPLIT_MODE_U32);
+        pb.movi(0);
+        pb.bne(1, fail_label); // r1 == 0!
+        pb.mov_to_r0(2);
+        pb.addi(1);
+        pb.ext5_from_r0();
+        pb.store_mem(std_ram::S1); // S1 = par_lvl
+        if !state_first {
+            pb.mov_to_r0(3);
+            pb.ext5_from_r0();
+            pb.store_mem(std_ram::S3); // S3 = h_a (only k2 needs S3!)
+        }
+        pb.load_mem(std_ram::S0);
+        pb.ext5_get_limb(2); // idx_a (`r3 = h_a` preserved for k1!)
+        pb.split_u64(SPLIT_MODE_BIT); // r0 = bit, r1 = par_idx
+        pb.mov_from_r0(2);
+        pb.movi(expected_bit);
+        pb.bne(2, fail_label);
+        pb.mov_to_r0(1);
+        pb.ext5_from_r0();
+        pb.set_reg(1, 0);
+        pb.store_mem(std_ram::S6); // S6 = par_idx
+        if state_first {
+            // `r3` is STILL `h_a`, `r1 == 0`! Allocate `h_node` into `r2` & feed state directly (zero S3!):
+            pb.load_mem(ram::B2_NEXT_H);
+            pb.mov_from_r0(2); // r2 = h_node
+            pb.addi(26);
+            pb.ext5_from_r0();
+            pb.store_mem(ram::B2_NEXT_H);
+            pb.mov_to_r0(2);
+            pb.ext5_from_r0();
+            pb.store_mem(std_ram::S5);
+            pb.mov_to_r0(3);
+            pb.mov_from_r0(1); // r1 = h_a
+            pb.mov_to_r0(2);
+            pb.scale_r0(8, 0); // r0 = pair_base
+            pb.b2_feed_state(); // `r0` STILL = `pair_base`!
+            pb.addi(4);
+            pb.ext5_from_r0();
+            emit_read_and_feed_u32_digest_from_e0(pb);
+        } else {
+            pb.load_mem(ram::B2_NEXT_H);
+            pb.mov_from_r0(3); // r3 = h_node
+            pb.addi(26);
+            pb.ext5_from_r0();
+            pb.store_mem(ram::B2_NEXT_H);
+            pb.mov_to_r0(3);
+            pb.ext5_from_r0();
+            pb.store_mem(std_ram::S5);
+            pb.scale_r0(8, 0);
+            pb.ext5_from_r0();
+            emit_read_and_feed_u32_digest_from_e0(pb);
+            pb.ext5_get_limb(0);
+            pb.addi(1);
+            pb.mov_from_r0(3);
+            pb.set_reg(1, 0);
+            pb.load_mem(std_ram::S3);
+            pb.mov_from_r0(1);
+            pb.mov_to_r0(3);
+            pb.b2_feed_state();
+        }
+        pb.set_reg(1, 0);
+        pb.load_mem(std_ram::S5);
+        pb.set_reg(1, 128);
+        pb.set_reg(2, 1);
+        pb.set_reg(3, DOM_V7_MERKLE_COMPRESS as u64);
+        pb.ext5_get_limb(0);
+        pb.b2_compress_init(true); // leaves `r0 = h_node`!
+        if state_first {
+            pb.jmp("p4_fm_finish");
+        }
+    }
+
+    pb.label("p4_fm_finish");
+    // Entry: `r0 = h_node`! Store `[0, 0, par_idx, h_node, par_lvl]` at `lay.node_h[next_slot++]`, leave `r1 == 0`!
+    pb.mov_from_r0(2); // r2 = h_node
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S6);
+    pb.mov_from_r0(3); // r3 = par_idx
+    pb.load_mem(std_ram::S1); // E = [par_lvl]
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0();
+    pb.mov_to_r0(3);
+    pb.ext5_mul_x_add_r0();
+    pb.movi(0);
+    pb.ext5_mul_x_add_r0();
+    pb.ext5_mul_x_add_r0();
+    pb.store_mem(std_ram::S0);
+    pb.load_mem(lay.t[11]);
+    pb.mov_from_r0(2); // r2 = old next_slot
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(lay.t[11]); // next_slot++
+    pb.load_mem(std_ram::S0);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(lay.node_h);
+    pb.set_reg(1, 0);
     pb.jmp("p4_fmmm_loop");
     pb.label("p4_fmmm_done");
 
-    // Assert `active_cnt == 1`, `root_slot < next_slot`, `USED == 0`, `LVL == top_r`, `IDX == 0`, `== FRI_COMMITS[r]`:
+    // Assert `active_cnt == 1`, `root_slot < next_slot`, packed `node_h[root_slot]` has `used==0, lvl==top_r, idx==0`, `== FRI_COMMITS[r]`:
     pb.load_abs(lay.t[12]);
     pb.bne_imm(1, fail_label);
     pb.read_wit_scalar();
     pb.store_r0_abs(lay.t[13]); // root_slot
     emit_assert_lt_addr(pb, lay.t[13], lay.t[11]);
-    emit_load_idx(pb, lay.node_used, lay.t[13]);
-    pb.bne_imm(0, fail_label);
-    emit_load_idx(pb, lay.node_lvl, lay.t[13]);
+    emit_load_idx(pb, lay.node_h, lay.t[13]);
+    pb.store_abs(std_ram::S0);
+    pb.ext5_get_limb(0);
+    pb.bne_imm(0, fail_label); // used == 0
+    pb.load_abs(std_ram::S0);
+    pb.ext5_get_limb(2);
+    pb.bne_imm(0, fail_label); // idx == 0
+    pb.load_abs(std_ram::S0);
+    pb.ext5_get_limb(4);
     pb.mov_from_r0(2);
     pb.load_abs(lay.t[9]);
-    pb.bne(2, fail_label);
-    emit_load_idx(pb, lay.node_idx, lay.t[13]);
-    pb.bne_imm(0, fail_label);
-    emit_load_idx(pb, lay.node_h, lay.t[13]);
-    pb.store_r0_abs(lay.t[14]);
+    pb.bne(2, fail_label); // lvl == top_r
+    pb.load_abs(std_ram::S0);
+    pb.ext5_get_limb(3);
+    pb.store_r0_abs(lay.t[14]); // root_h
     pb.load_abs(lay.t[7]);
     pb.scale_r0(16, lay.fri_commits);
     pb.store_r0_abs(lay.t[15]);
@@ -5648,159 +7289,6 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.store_r0_abs(lay.t[7]);
     pb.jmp("p4_fmm_loop");
     pb.label("p4_fmm_done");
-}
-
-/// Inline helper: for commitment batch `b` (`t[8]=b_start, t[9]=b_end`), reads all matrices at height
-/// `MEM[h_addr]` at node index `MEM[idx_addr]`, appends all `Val`s to `LEAF_VALS`, hashes the
-/// concatenated slice under `DOM_V7_MERKLE_LEAF` into `ram::RET0`, and stores the exact `Ext5`
-/// reduced-opening contribution into `NODE_CONTRIB[MEM[slot_addr]]`!
-/// Uses ONLY `std_ram::S*` + `lay.t[17..20]` (preserves `lay.t[0..17]`)!
-fn emit_v7_batch_height_hash_and_contrib(
-    pb: &mut ProgramBuilder,
-    lay: &Hop3RamLayout,
-    tag: &str,
-    h_addr: u64,
-    idx_addr: u64,
-    slot_addr: u64,
-) {
-    // 1. Compute `x_coset = 7 * v7_domain_point(h, idx)` into `lay.t[17]`:
-    pb.load_abs(h_addr);
-    pb.store_r0_abs(ram::ARG0);
-    pb.load_abs(idx_addr);
-    pb.store_r0_abs(ram::ARG1);
-    pb.jal("sub_h3_domain_point");
-    pb.load_abs(ram::RET0);
-    pb.scale_r0(GOLDILOCKS_GENERATOR as u8, 0);
-    pb.ext5_from_r0();
-    pb.store_abs(lay.t[17]); // x_coset
-
-    // 2. `leaf_pos = 0` (`t[18]`), `contrib = 0` (`t[19]`):
-    pb.movi(0);
-    pb.store_r0_abs(lay.t[18]);
-    pb.ext5_from_r0();
-    pb.store_abs(lay.t[19]);
-
-    // 3. Loop `m = b_start .. b_end` (`ram::STD_S0` = m):
-    pb.load_abs(lay.t[8]);
-    pb.store_r0_abs(ram::STD_S0);
-    let l_m = format!("p4_bhc_m_{tag}");
-    let l_md = format!("p4_bhc_md_{tag}");
-    let l_mn = format!("p4_bhc_mn_{tag}");
-    let l_c = format!("p4_bhc_c_{tag}");
-    let l_cd = format!("p4_bhc_cd_{tag}");
-    let l_p = format!("p4_bhc_p_{tag}");
-    let l_pd = format!("p4_bhc_pd_{tag}");
-    pb.label(&l_m);
-    pb.load_abs(lay.t[9]);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::STD_S0);
-    pb.beq(2, &l_md);
-    emit_load_idx(pb, lay.mat_lh, ram::STD_S0);
-    pb.mov_from_r0(2);
-    pb.load_abs(h_addr);
-    pb.bne(2, &l_mn);
-
-    // Read `w = MAT_W[m]` `Val`s from `wit_s`, append to `LEAF_VALS`, accumulate `op_dot = Σ COL_W[ci] * v` (`ram::STD_S3`):
-    emit_load_idx(pb, lay.mat_w, ram::STD_S0);
-    pb.store_r0_abs(ram::STD_S1); // w
-    pb.load_abs(lay.t[18]);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::STD_S1);
-    pb.add_r(2);
-    pb.store_r0_abs(std_ram::S0);
-    emit_assert_le_imm(pb, std_ram::S0, lay.max_leaf_vals);
-    pb.movi(0);
-    pb.store_r0_abs(ram::STD_S2); // ci = 0..w
-    pb.ext5_from_r0();
-    pb.store_abs(ram::STD_S3); // op_dot = 0
-    pb.label(&l_c);
-    pb.load_abs(ram::STD_S1);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::STD_S2);
-    pb.beq(2, &l_cd);
-    pb.read_wit_scalar();
-    pb.store_r0_abs(std_ram::S0);
-    emit_store_r0_idx_from(pb, lay.leaf_vals, lay.t[18], std_ram::S0);
-    pb.load_abs(lay.t[18]);
-    pb.addi(1);
-    pb.store_r0_abs(lay.t[18]);
-    // `op_dot += COL_W[ci] * v`:
-    emit_load_idx(pb, lay.col_w, ram::STD_S2);
-    pb.store_abs(std_ram::S1);
-    pb.load_abs(std_ram::S0);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S1);
-    pb.mov_to_r0(2);
-    pb.ext5_mul_r0();
-    pb.ext5_add_abs(ram::STD_S3);
-    pb.store_abs(ram::STD_S3);
-    pb.load_abs(ram::STD_S2);
-    pb.addi(1);
-    pb.store_r0_abs(ram::STD_S2);
-    pb.jmp(&l_c);
-    pb.label(&l_cd);
-
-    // Loop `p = 0..MAT_NPTS[m]` (`ram::STD_S1 = npts`, `ram::STD_S2 = p`, `ram::STD_S4 = pt_off`, `ram::STD_S5 = oidx_start`):
-    emit_load_idx(pb, lay.mat_npts, ram::STD_S0);
-    pb.store_r0_abs(ram::STD_S1);
-    emit_load_idx(pb, lay.mat_pt_off, ram::STD_S0);
-    pb.store_r0_abs(ram::STD_S4);
-    emit_load_idx(pb, lay.mat_oidx_start, ram::STD_S0);
-    pb.store_r0_abs(ram::STD_S5);
-    pb.movi(0);
-    pb.store_r0_abs(ram::STD_S2);
-    pb.label(&l_p);
-    pb.load_abs(ram::STD_S1);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::STD_S2);
-    pb.beq(2, &l_pd);
-    // `den = MAT_PTS[pt_off + p] - x_coset`, invert via `sub_ext5_inv` -> `RET0`:
-    pb.load_abs(ram::STD_S4);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::STD_S2);
-    pb.add_r(2);
-    pb.store_r0_abs(ram::STD_S6); // pt_idx
-    emit_load_idx(pb, lay.mat_pts, ram::STD_S6);
-    pb.ext5_sub_abs(lay.t[17]);
-    pb.jal("sub_ext5_inv");
-    // `term = OPEN_W[oidx_start + p] * (CL_DOT[pt_idx] - op_dot) * RET0`:
-    pb.load_abs(ram::RET0);
-    pb.store_abs(std_ram::S1); // inv_den
-    emit_load_idx(pb, lay.cl_dot, ram::STD_S6);
-    pb.ext5_sub_abs(ram::STD_S3);
-    pb.ext5_mul_abs(std_ram::S1);
-    pb.store_abs(std_ram::S1);
-    pb.load_abs(ram::STD_S5);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::STD_S2);
-    pb.add_r(2);
-    pb.store_r0_abs(ram::STD_S7);
-    emit_load_idx(pb, lay.open_w, ram::STD_S7);
-    pb.ext5_mul_abs(std_ram::S1);
-    pb.ext5_add_abs(lay.t[19]);
-    pb.store_abs(lay.t[19]);
-    pb.load_abs(ram::STD_S2);
-    pb.addi(1);
-    pb.store_r0_abs(ram::STD_S2);
-    pb.jmp(&l_p);
-    pb.label(&l_pd);
-
-    pb.label(&l_mn);
-    pb.load_abs(ram::STD_S0);
-    pb.addi(1);
-    pb.store_r0_abs(ram::STD_S0);
-    pb.jmp(&l_m);
-    pb.label(&l_md);
-
-    // Store `NODE_CONTRIB[slot] = t[19]` and hash `LEAF_VALS[0..t[18]]` under `DOM_V7_MERKLE_LEAF` -> `RET0`!
-    emit_store_idx_from(pb, lay.node_contrib, slot_addr, lay.t[19]);
-    pb.movi(DOM_V7_MERKLE_LEAF as u64);
-    pb.store_r0_abs(ram::ARG0);
-    pb.movi(lay.leaf_vals);
-    pb.store_r0_abs(ram::ARG1);
-    pb.load_abs(lay.t[18]);
-    pb.store_r0_abs(ram::ARG2);
-    pb.jal("sub_b2_hash_val_slice");
 }
 
 /* ============================================================================
@@ -5875,6 +7363,127 @@ pub fn build_prog_verify_batch_v7(enforce_cdhz25_floor: bool) -> CompiledHop3Pro
     pb.jmp("init_pow2");
     pb.label("init_pow2_d");
 
+    // Precompute `4×256` domain-point byte LUTs `dp_t[k][b]` and `dp_it[k][b]` (`k=0..4, b=0..256`)
+    // directly from `TWO_ADIC_ROOTS[1..=32]` & `INV_TWO_ADIC_ROOTS[1..=32]` (~25k startup steps once):
+    // `dp_t[k][b] = ∏_{j=0..7} TWO_ADIC_ROOTS[8*k + j + 1]^{bit_j(b)}`.
+    pb.movi(0);
+    pb.store_r0_abs(lay.t[0]); // k = 0..4
+    pb.movi(lay.dp_t[0]);
+    pb.store_r0_abs(lay.t[1]); // dp_t_base
+    pb.movi(lay.dp_it[0]);
+    pb.store_r0_abs(lay.t[2]); // dp_it_base
+    pb.label("init_dp_k");
+    pb.load_abs(lay.t[0]);
+    pb.beq_imm(4, "init_dp_kd");
+    // `dp_t[k][0] = 1`, `dp_it[k][0] = 1`:
+    pb.load_abs(lay.t[1]);
+    pb.mov_from_r0(1);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(0);
+    pb.load_abs(lay.t[2]);
+    pb.mov_from_r0(1);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(0);
+    pb.movi(0);
+    pb.store_r0_abs(lay.t[3]); // j = 0..8
+    pb.movi(1);
+    pb.store_r0_abs(lay.t[4]); // step = 1 << j
+    pb.label("init_dp_j");
+    pb.load_abs(lay.t[3]);
+    pb.beq_imm(8, "init_dp_jd");
+    // `r_idx = 8 * k + j + 1`:
+    pb.load_abs(lay.t[0]);
+    pb.scale_r0(8, 1);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[3]);
+    pb.add_r(2);
+    pb.store_r0_abs(lay.t[9]); // r_idx
+    emit_load_idx(&mut pb, lay.two_adic_roots, lay.t[9]);
+    pb.store_r0_abs(lay.t[5]); // root
+    emit_load_idx(&mut pb, lay.inv_two_adic_roots, lay.t[9]);
+    pb.store_r0_abs(lay.t[6]); // inv_root
+    pb.movi(0);
+    pb.store_r0_abs(lay.t[7]); // m = 0..step
+    pb.label("init_dp_m");
+    pb.load_abs(lay.t[4]);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[7]);
+    pb.beq(2, "init_dp_md");
+    // `dp_t[k][m + step] = dp_t[k][m] * root`:
+    pb.load_abs(lay.t[1]);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[7]);
+    pb.add_r(2);
+    pb.mov_from_r0(1);
+    pb.load_mem(0);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[5]);
+    pb.mul_r(2);
+    pb.store_r0_abs(lay.t[8]);
+    pb.load_abs(lay.t[1]);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[7]);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[4]);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[8]);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(0);
+    // `dp_it[k][m + step] = dp_it[k][m] * inv_root`:
+    pb.load_abs(lay.t[2]);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[7]);
+    pb.add_r(2);
+    pb.mov_from_r0(1);
+    pb.load_mem(0);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[6]);
+    pb.mul_r(2);
+    pb.store_r0_abs(lay.t[8]);
+    pb.load_abs(lay.t[2]);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[7]);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[4]);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[8]);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(0);
+    pb.load_abs(lay.t[7]);
+    pb.addi(1);
+    pb.store_r0_abs(lay.t[7]);
+    pb.jmp("init_dp_m");
+    pb.label("init_dp_md");
+    pb.load_abs(lay.t[4]);
+    pb.scale_r0(2, 0);
+    pb.store_r0_abs(lay.t[4]);
+    pb.load_abs(lay.t[3]);
+    pb.addi(1);
+    pb.store_r0_abs(lay.t[3]);
+    pb.jmp("init_dp_j");
+    pb.label("init_dp_jd");
+    pb.load_abs(lay.t[1]);
+    pb.addi(256);
+    pb.store_r0_abs(lay.t[1]);
+    pb.load_abs(lay.t[2]);
+    pb.addi(256);
+    pb.store_r0_abs(lay.t[2]);
+    pb.load_abs(lay.t[0]);
+    pb.addi(1);
+    pb.store_r0_abs(lay.t[0]);
+    pb.jmp("init_dp_k");
+    pb.label("init_dp_kd");
+
     // 1. Read public statement `(innerVkDigest64, claimDigest64)` via `OP_READ_PUB_IO(0..7)`:
     pb.emit_read_pub_digest64(0, lay.pub_inner_vk);
     pb.emit_read_pub_digest64(4, lay.pub_claim_dig);
@@ -5922,6 +7531,18 @@ fn push_digest16_scalars(out: &mut Vec<Val>, dig: &Digest64) {
     }
 }
 
+/// Emits 16 `u32` limbs in `(hi0, lo1, hi1, lo0)` pair order matching `emit_read_and_feed_u32_digest_from_e0`!
+fn push_digest16_u32pair_order(out: &mut Vec<Val>, dig: &Digest64) {
+    for p in 0..4usize {
+        let w0 = dig[2 * p];
+        let w1 = dig[2 * p + 1];
+        out.push(Val::from_u64(w0 >> 32));        // hi0 -> r1
+        out.push(Val::from_u64(w1 & 0xFFFF_FFFF)); // lo1 -> r2
+        out.push(Val::from_u64(w1 >> 32));        // hi1 -> r3
+        out.push(Val::from_u64(w0 & 0xFFFF_FFFF)); // lo0 -> r0
+    }
+}
+
 /// Validates `(sys, pb)` via `verify_v7_batch_ref` and encodes the exact `(wit_s, wit_e)`
 /// witness tapes consumed 1-to-1 by [`build_prog_verify_batch_v7`].
 pub fn encode_hop3_witness_tapes(
@@ -5931,6 +7552,11 @@ pub fn encode_hop3_witness_tapes(
 ) -> Result<(Vec<Val>, Vec<Ext5>), WireError> {
     if enforce_cdhz25_floor && !sys.params.meets_cdhz25_floor() {
         return Err(WireError::InvalidParams("v7 system violates CDHZ25 floor"));
+    }
+    if !check_v7_fixed_active_ok(sys, pb_proof) {
+        return Err(WireError::InvalidEnvelope(
+            "Hop 3 violates Admissible.fixedActiveOk (inactive preprocessed circuit)",
+        ));
     }
     verify_v7_batch_ref(sys, pb_proof)?;
 
@@ -6329,7 +7955,7 @@ pub fn encode_hop3_witness_tapes(
                     }
                     1 | 2 => {
                         wit_s.push(Val::from_u64(m.left_slot as u64));
-                        push_digest16_scalars(&mut wit_s, &m.sibling_digest);
+                        push_digest16_u32pair_order(&mut wit_s, &m.sibling_digest);
                     }
                     _ => unreachable!(),
                 }
@@ -6463,7 +8089,7 @@ pub fn encode_hop3_witness_tapes(
                     }
                     1 | 2 => {
                         wit_s.push(Val::from_u64(m.left_slot as u64));
-                        push_digest16_scalars(&mut wit_s, &m.sibling_digest);
+                        push_digest16_u32pair_order(&mut wit_s, &m.sibling_digest);
                     }
                     _ => unreachable!(),
                 }
@@ -6540,8 +8166,10 @@ impl Hop3V7AggrAir {
         pb_proof: &V7PinnedBatchProof,
         log_n: usize,
     ) -> Result<Vec<Vec<Val>>, WireError> {
-        if sys.vk_digest_64 != self.inner_vk_digest_64 {
-            return Err(WireError::InvalidEnvelope("Hop 3 innerVkDigest64 mismatch"));
+        if sys.vk_auth_digest_64() != self.inner_vk_digest_64 {
+            return Err(WireError::InvalidEnvelope(
+                "Hop 3 innerVkDigest64 (DOM_V7_VK_AUTH) mismatch",
+            ));
         }
         if pb_proof.claim_digest_64() != self.claim_digest_64 {
             return Err(WireError::InvalidEnvelope("Hop 3 claimDigest64 mismatch"));
@@ -6642,6 +8270,62 @@ impl AirSpec for Hop3V7AggrAir {
     }
 }
 
+/// Executes `PROG_VERIFY_BATCH_V7` in the `MicroVM` over `(sys, pb_proof)` and returns
+/// `(steps, needed_macro_rows, min_tier)` where `min_tier` is the smallest [`crate::wire::Hop3Tier`]
+/// (`Shard1 m=24` -> `Shards5 m=26` -> `Shards8 m=27`) whose compute macro-row capacity
+/// accommodates the verified trace.
+pub fn estimate_hop3_min_tier(
+    sys: &DecodedV7System,
+    pb_proof: &V7PinnedBatchProof,
+    enforce_cdhz25_floor: bool,
+) -> Result<(usize, usize, crate::wire::Hop3Tier), WireError> {
+    let compiled = build_prog_verify_batch_v7(enforce_cdhz25_floor);
+    let (wit_s, wit_e) = encode_hop3_witness_tapes(sys, pb_proof, enforce_cdhz25_floor)?;
+    let vk_dig = sys.vk_auth_digest_64();
+    let cl_dig = pb_proof.claim_digest_64();
+    let mut pub_io = BTreeMap::new();
+    for (base, dig) in [(0u64, &vk_dig), (4u64, &cl_dig)] {
+        for k in 0..4usize {
+            pub_io.insert(
+                base + k as u64,
+                [
+                    dig[2 * k] as u32,
+                    (dig[2 * k] >> 32) as u32,
+                    dig[2 * k + 1] as u32,
+                    (dig[2 * k + 1] >> 32) as u32,
+                ],
+            );
+        }
+    }
+    let trace = run_micro_vm(
+        &compiled.prog,
+        &pub_io,
+        &wit_s,
+        &wit_e,
+        compiled.mem_size,
+        (1 << 24) - 1,
+    )
+    .map_err(|_| WireError::Hop4ConstraintMismatch)?;
+    if trace.wit_scalars_consumed != wit_s.len() || trace.wit_ext5s_consumed != wit_e.len() {
+        return Err(WireError::Hop4ConstraintMismatch);
+    }
+    let steps = trace.steps.len();
+    let needed = crate::micro_vm::estimate_micro_vm_macro_rows(&compiled.prog, &trace);
+    let xor_rows = crate::gadgets::XOR_LUT_MACRO_ROWS;
+    let tier = if needed <= (1usize << (24 - 2)) - xor_rows {
+        crate::wire::Hop3Tier::Shard1
+    } else if needed <= (1usize << (26 - 2)) - xor_rows {
+        crate::wire::Hop3Tier::Shards5
+    } else if needed <= (1usize << (27 - 2)) - xor_rows {
+        crate::wire::Hop3Tier::Shards8
+    } else {
+        return Err(WireError::InvalidParams(
+            "Hop 3 trace exceeds Shards8 (m=27) compute macro-row capacity",
+        ));
+    };
+    Ok((steps, needed, tier))
+}
+
 /// Proves a real Protocol `v7` `(DecodedV7System, V7PinnedBatchProof)` through unforgeable
 /// `Hop 3` (`PROG_VERIFY_BATCH_V7`, transparent `F9 04`).
 pub fn prove_hop3_transparent(
@@ -6653,7 +8337,7 @@ pub fn prove_hop3_transparent(
     panel_cols: Option<usize>,
 ) -> Result<(Vec<u8>, Digest64, Hop4ProofStats, Hop3RomSpec), WireError> {
     let air = Hop3V7AggrAir::new(
-        sys.vk_digest_64,
+        sys.vk_auth_digest_64(),
         pb_proof.claim_digest_64(),
         enforce_cdhz25_floor,
     );
@@ -6674,4 +8358,219 @@ pub fn verify_hop3_transparent(
 ) -> Result<(Digest64, f64), WireError> {
     let air = Hop3V7AggrAir::new(*inner_vk_digest_64, *claim_digest_64, enforce_cdhz25_floor);
     verify_air_transparent(&air, hop3_params, proof)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compares the `4×256` byte-LUT `sub_h3_domain_point` & `sub_h3_domain_point_fwd` inside
+    /// `PROG_VERIFY_BATCH_V7` against naive `two_adic_root(h)^{bitrev(idx, h)}` across all
+    /// `h ∈ 0..=32` and random/edge `idx < 2^h`, AND verifies fail-closed rejection of `h = 33`
+    /// and `idx = 2^h`!
+    #[test]
+    fn domain_point_byte_lut_matches_naive_and_rejects_oob() {
+        let lay = Hop3RamLayout::new(false);
+        let build_harness = |with_inv: bool| -> Vec<MicroInstr> {
+            let mut pb = ProgramBuilder::new();
+            emit_stdlib_init(&mut pb);
+            // Initialize `TWO_ADIC_ROOTS`, `INV_TWO_ADIC_ROOTS`, `POW2_U64`, `dp_t`, `dp_it`
+            // via the exact same startup logic as `build_prog_verify_batch_v7`:
+            pb.movi_val(two_adic_root(32));
+            pb.store_r0_abs(lay.t[0]);
+            pb.movi_val(two_adic_root(32).inverse());
+            pb.store_r0_abs(lay.t[1]);
+            pb.movi(33);
+            pb.store_r0_abs(lay.t[2]);
+            pb.label("init_roots");
+            pb.load_abs(lay.t[2]);
+            pb.beq_imm(0, "init_roots_d");
+            pb.subi(1);
+            pb.store_r0_abs(lay.t[2]);
+            emit_store_r0_idx_from(&mut pb, lay.two_adic_roots, lay.t[2], lay.t[0]);
+            emit_store_r0_idx_from(&mut pb, lay.inv_two_adic_roots, lay.t[2], lay.t[1]);
+            pb.load_abs(lay.t[0]);
+            pb.mov_from_r0(2);
+            pb.mul_r(2);
+            pb.store_r0_abs(lay.t[0]);
+            pb.load_abs(lay.t[1]);
+            pb.mov_from_r0(2);
+            pb.mul_r(2);
+            pb.store_r0_abs(lay.t[1]);
+            pb.jmp("init_roots");
+            pb.label("init_roots_d");
+            pb.movi(1);
+            pb.store_r0_abs(lay.t[0]);
+            pb.movi(0);
+            pb.store_r0_abs(lay.t[2]);
+            pb.label("init_p2");
+            pb.load_abs(lay.t[2]);
+            pb.beq_imm(33, "init_p2_d");
+            emit_store_r0_idx_from(&mut pb, lay.pow2_u64, lay.t[2], lay.t[0]);
+            pb.load_abs(lay.t[0]);
+            pb.scale_r0(2, 0);
+            pb.store_r0_abs(lay.t[0]);
+            pb.load_abs(lay.t[2]);
+            pb.addi(1);
+            pb.store_r0_abs(lay.t[2]);
+            pb.jmp("init_p2");
+            pb.label("init_p2_d");
+            for (k, (&tbl_f, &tbl_i)) in lay.dp_t.iter().zip(&lay.dp_it).enumerate() {
+                pb.movi(1);
+                pb.store_r0_abs(tbl_f);
+                pb.store_r0_abs(tbl_i);
+                for bit in 0..8usize {
+                    let span = 1u64 << bit;
+                    let root_idx = (8 * k + bit + 1) as u64;
+                    pb.load_abs(lay.two_adic_roots + root_idx);
+                    pb.store_r0_abs(lay.t[0]);
+                    pb.load_abs(lay.inv_two_adic_roots + root_idx);
+                    pb.store_r0_abs(lay.t[1]);
+                    pb.movi(0);
+                    pb.store_r0_abs(lay.t[2]);
+                    let l_loop = format!("init_dp_k{k}_b{bit}");
+                    let l_done = format!("init_dp_k{k}_b{bit}_d");
+                    pb.label(&l_loop);
+                    pb.load_abs(lay.t[2]);
+                    pb.beq_imm(span, &l_done);
+                    emit_load_idx(&mut pb, tbl_f, lay.t[2]);
+                    pb.mov_from_r0(2);
+                    pb.load_abs(lay.t[0]);
+                    pb.mul_r(2);
+                    pb.store_r0_abs(lay.t[3]);
+                    pb.load_abs(lay.t[2]);
+                    pb.addi(span);
+                    pb.store_r0_abs(lay.t[4]);
+                    emit_store_r0_idx_from(&mut pb, tbl_f, lay.t[4], lay.t[3]);
+                    emit_load_idx(&mut pb, tbl_i, lay.t[2]);
+                    pb.mov_from_r0(2);
+                    pb.load_abs(lay.t[1]);
+                    pb.mul_r(2);
+                    pb.store_r0_abs(lay.t[3]);
+                    emit_store_r0_idx_from(&mut pb, tbl_i, lay.t[4], lay.t[3]);
+                    pb.load_abs(lay.t[2]);
+                    pb.addi(1);
+                    pb.store_r0_abs(lay.t[2]);
+                    pb.jmp(&l_loop);
+                    pb.label(&l_done);
+                }
+            }
+            // Read `(bits, idx, exp_fwd[, exp_inv])` from witness and check:
+            pb.read_wit_scalar();
+            pb.store_r0_abs(ram::ARG0);
+            pb.read_wit_scalar();
+            pb.store_r0_abs(ram::ARG1);
+            if with_inv {
+                pb.jal("sub_h3_domain_point");
+            } else {
+                pb.jal("sub_h3_domain_point_fwd");
+            }
+            pb.load_abs(ram::RET0);
+            pb.mov_from_r0(2);
+            pb.read_wit_scalar();
+            pb.bne(2, "fail");
+            if with_inv {
+                pb.load_abs(ram::RET1);
+                pb.mov_from_r0(2);
+                pb.read_wit_scalar();
+                pb.bne(2, "fail");
+            }
+            pb.movi(1);
+            pb.halt_accept();
+            emit_h3_subroutines(&mut pb, &lay, "fail");
+            emit_stdlib_subroutines_for_hop3(&mut pb, "fail");
+            pb.emit_fail_trap("fail");
+            pb.finish()
+        };
+
+        let prog_both = build_harness(true);
+        let prog_fwd = build_harness(false);
+        let pub_io = BTreeMap::new();
+        let naive_dp = |h: usize, idx: u64| -> (Val, Val) {
+            let rev = if h == 0 {
+                0u64
+            } else {
+                (idx as u32).reverse_bits() as u64 >> (32 - h)
+            };
+            let g = two_adic_root(h);
+            let fwd = g.exp_u64(rev);
+            (fwd, fwd.inverse())
+        };
+
+        // Deterministic PRNG covering ALL h in 0..=32 + edge values (0, 1, 2^h - 1) + random samples:
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next_u64 = || -> u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for h in 0..=32usize {
+            let max_idx = if h == 32 { u32::MAX as u64 } else { (1u64 << h) - 1 };
+            let mut cases = vec![0u64, max_idx];
+            if max_idx >= 1 {
+                cases.push(1);
+            }
+            for _ in 0..4 {
+                cases.push(next_u64() & max_idx);
+            }
+            for idx in cases {
+                let (exp_fwd, exp_inv) = naive_dp(h, idx);
+                run_micro_vm(
+                    &prog_both,
+                    &pub_io,
+                    &[Val::from_u64(h as u64), Val::from_u64(idx), exp_fwd, exp_inv],
+                    &[],
+                    lay.mem_size,
+                    200_000,
+                )
+                .unwrap_or_else(|e| panic!("sub_h3_domain_point(h={h}, idx={idx}) failed: {e}"));
+                run_micro_vm(
+                    &prog_fwd,
+                    &pub_io,
+                    &[Val::from_u64(h as u64), Val::from_u64(idx), exp_fwd],
+                    &[],
+                    lay.mem_size,
+                    200_000,
+                )
+                .unwrap_or_else(|e| panic!("sub_h3_domain_point_fwd(h={h}, idx={idx}) failed: {e}"));
+            }
+        }
+
+        // Fail-closed OOB checks: `h = 33`, `idx = 2^h` (for h = 0, 1, 17, 31), and `idx = 2^32` (for h = 32):
+        let oob_cases = [
+            (33u64, 0u64),
+            (0u64, 1u64),
+            (1u64, 2u64),
+            (17u64, 1u64 << 17),
+            (31u64, 1u64 << 31),
+            (32u64, 1u64 << 32),
+        ];
+        for (h, idx) in oob_cases {
+            assert!(
+                run_micro_vm(
+                    &prog_both,
+                    &pub_io,
+                    &[Val::from_u64(h), Val::from_u64(idx), Val::ONE, Val::ONE],
+                    &[],
+                    lay.mem_size,
+                    200_000,
+                )
+                .is_err(),
+                "sub_h3_domain_point MUST reject OOB (h={h}, idx={idx})"
+            );
+            assert!(
+                run_micro_vm(
+                    &prog_fwd,
+                    &pub_io,
+                    &[Val::from_u64(h), Val::from_u64(idx), Val::ONE],
+                    &[],
+                    lay.mem_size,
+                    200_000,
+                )
+                .is_err(),
+                "sub_h3_domain_point_fwd MUST reject OOB (h={h}, idx={idx})"
+            );
+        }
+    }
 }

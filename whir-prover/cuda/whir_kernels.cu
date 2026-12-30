@@ -1903,6 +1903,12 @@ int whir_cuda_gather_ext5_leaves_from_coeffs(
     const size_t n = static_cast<size_t>(1U) << log_m;
     const size_t leaves_per_q = n >> k;
     const uint32_t total_q = 1U << log_inv_rate;
+    const uint64_t total_leaves = static_cast<uint64_t>(total_q) * leaves_per_q;
+    for (size_t i = 0; i < num_indices; ++i) {
+        if (h_leaf_indices[i] >= total_leaves) {
+            return WHIR_ERR_INVALID_ARG;
+        }
+    }
     const size_t words_per_leaf = static_cast<size_t>(5U) * (static_cast<size_t>(1U) << k);
 
     DeviceBufGuard tw_lo, tw_hi, g_lo, g_hi, d_sub_lde;
@@ -1931,7 +1937,7 @@ int whir_cuda_gather_ext5_leaves_from_coeffs(
         size_t match_count = 0U;
         for (size_t i = 0; i < num_indices; ++i) {
             const uint64_t leaf_idx = h_leaf_indices[i];
-            if (static_cast<uint32_t>(leaf_idx / leaves_per_q) == q) {
+            if ((leaf_idx / leaves_per_q) == static_cast<uint64_t>(q)) {
                 h_local_idx[match_count] = leaf_idx - static_cast<uint64_t>(q) * leaves_per_q;
                 h_orig_pos[match_count] = i;
                 ++match_count;

@@ -1749,39 +1749,45 @@ impl ProgramBuilder {
         self.store_r0_abs(ram::CONST_THREE);
     }
 
-    /// Pushes link register `r3` onto the RAM call stack (clobbers `r0, r1, r2, E`).
+    /// Pushes link register `r3` onto the RAM call stack (clobbers `r0, r1, r2, r3, E`).
     pub fn emit_push_ra(&mut self) {
         self.mov_to_r0(3);
         self.mov_from_r0(2); // r2 = saved RA
-        self.load_abs(ram::SP);
+        self.set_reg(1, 0);
+        self.load_mem(ram::SP); // r0 = sp
+        self.mov_from_r0(3); // r3 = sp
+        self.addi(1);
+        self.ext5_from_r0();
+        self.store_mem(ram::SP); // SP = sp + 1 (r1 == 0!)
+        self.mov_to_r0(3);
         self.mov_from_r0(1); // r1 = sp
         self.mov_to_r0(2);
         self.ext5_from_r0(); // E = [RA, 0, 0, 0, 0]
         self.store_mem(0); // MEM[sp] = RA
-        self.mov_to_r0(1);
-        self.addi(1);
-        self.store_r0_abs(ram::SP);
     }
 
-    /// Pops return address from the RAM call stack into `r3` and returns (clobbers `r0, r1, r2, E`).
+    /// Pops return address from the RAM call stack into `r3` and returns (clobbers `r0, r1, E`).
     pub fn emit_pop_ra_and_ret(&mut self) {
-        self.load_abs(ram::SP);
+        self.set_reg(1, 0);
+        self.load_mem(ram::SP);
         self.subi(1);
-        self.mov_from_r0(2);
-        self.store_r0_abs(ram::SP);
-        self.mov_to_r0(2);
-        self.mov_from_r0(1);
-        self.load_mem(0);
-        self.mov_from_r0(3);
+        self.ext5_from_r0();
+        self.store_mem(ram::SP); // SP = sp - 1 (r0 STILL sp - 1!)
+        self.mov_from_r0(1); // r1 = sp - 1
+        self.load_mem(0); // r0 = MEM[sp - 1]
+        self.mov_from_r0(3); // r3 = RA
         self.ret();
     }
 
-    /// Allocates the next `h_cur` from `ram::B2_NEXT_H` (incrementing by `26`), returning it in `r0`.
+    /// Allocates the next `h_cur` from `ram::B2_NEXT_H` (incrementing by `26`), returning it in `r0`
+    /// (and leaving `r1 == 0`).
     pub fn emit_alloc_b2_h(&mut self) {
-        self.load_abs(ram::B2_NEXT_H);
+        self.set_reg(1, 0);
+        self.load_mem(ram::B2_NEXT_H);
         self.mov_from_r0(2); // save old h_cur in r2
         self.addi(26);
-        self.store_r0_abs(ram::B2_NEXT_H);
+        self.ext5_from_r0();
+        self.store_mem(ram::B2_NEXT_H);
         self.mov_to_r0(2);
     }
 
@@ -1947,32 +1953,27 @@ impl ProgramBuilder {
         is_first: bool,
         dp_imm_or_addr: Result<u64, u64>, // Ok(imm) or Err(addr)
     ) {
-        // 1. Load `dp` into `r3`
+        self.set_reg(1, 0);
         match dp_imm_or_addr {
             Ok(v) => self.set_reg(3, v),
             Err(a) => {
-                self.load_abs(a);
+                self.load_mem(a);
                 self.mov_from_r0(3);
             }
         }
-        // 2. Load `h_cur` into `E[0]` (saved in `SCRATCH5`) and `t_lo` into `r1`:
         match t_lo_imm_or_addr {
             Ok(t_v) => {
-                self.load_abs(h_addr); // r0 = h_cur
-                self.mov_from_r0(2); // r2 = h_cur
-                self.set_reg(1, t_v); // r1 = t_lo
-                self.mov_to_r0(2); // r0 = h_cur
-                self.ext5_from_r0(); // E[0] = h_cur
+                self.load_mem(h_addr); // E[0] = h_cur (r3 = dp)
+                self.set_reg(1, t_v); // r1 = t_lo (E[0] preserved!)
                 self.set_reg(2, u64::from(f0)); // r2 = f0
                 self.ext5_get_limb(0); // r0 = h_cur!
             }
             Err(t_a) => {
-                self.load_abs(h_addr);
-                self.mov_from_r0(2); // r2 = h_cur
-                self.load_abs(t_a); // r0 = t_lo (r2 = h_cur preserved!)
+                self.load_mem(t_a); // r0 = t_lo (r1 = 0, r3 = dp)
+                self.mov_from_r0(2); // r2 = t_lo
+                self.load_mem(h_addr); // E[0] = h_cur (r2 = t_lo, r3 = dp)
+                self.mov_to_r0(2);
                 self.mov_from_r0(1); // r1 = t_lo
-                self.mov_to_r0(2); // r0 = h_cur
-                self.ext5_from_r0(); // E[0] = h_cur
                 self.set_reg(2, u64::from(f0)); // r2 = f0
                 self.ext5_get_limb(0); // r0 = h_cur!
             }
@@ -1988,12 +1989,15 @@ impl ProgramBuilder {
         w0_addr: u64,
         w1_addr: u64,
     ) {
-        self.load_abs(w1_addr);
+        self.set_reg(1, 0);
+        self.load_mem(w1_addr);
         self.mov_from_r0(2); // r2 = w1
-        self.load_abs(pair_base_addr);
-        self.addi(pair_off);
+        self.load_mem(pair_base_addr);
+        if pair_off > 0 {
+            self.addi(pair_off);
+        }
         self.mov_from_r0(3); // r3 = pair_id
-        self.load_abs(w0_addr);
+        self.load_mem(w0_addr);
         self.mov_from_r0(1); // r1 = w0
         self.mov_to_r0(3); // r0 = pair_id (r1 = w0, r2 = w1!)
         self.b2_feed_val_pair();
@@ -2001,10 +2005,13 @@ impl ProgramBuilder {
 
     /// Zero-clobber `B2_FEED_STATE(pair_base = MEM[p_addr] + p_off, h_src = MEM[h_src_addr])`.
     pub fn emit_b2_feed_state_clean(&mut self, pair_base_addr: u64, pair_off: u64, h_src_addr: u64) {
-        self.load_abs(pair_base_addr);
-        self.addi(pair_off);
+        self.set_reg(1, 0);
+        self.load_mem(pair_base_addr);
+        if pair_off > 0 {
+            self.addi(pair_off);
+        }
         self.mov_from_r0(2); // r2 = pair_base
-        self.load_abs(h_src_addr);
+        self.load_mem(h_src_addr);
         self.mov_from_r0(1); // r1 = h_src
         self.mov_to_r0(2); // r0 = pair_base
         self.b2_feed_state();
@@ -2019,13 +2026,13 @@ impl ProgramBuilder {
         dst_h_addr: u64,
         is_v7: bool,
     ) {
-        self.emit_alloc_b2_h();
-        self.store_r0_abs(dst_h_addr);
-        self.load_abs(hr_addr);
-        self.mov_from_r0(2); // r2 = h_right
-        self.load_abs(dst_h_addr);
+        self.emit_alloc_b2_h(); // r0 = r2 = h_node, r1 == 0!
         self.mov_from_r0(3); // r3 = h_node
-        self.load_abs(hl_addr);
+        self.ext5_from_r0();
+        self.store_mem(dst_h_addr);
+        self.load_mem(hr_addr);
+        self.mov_from_r0(2); // r2 = h_right
+        self.load_mem(hl_addr);
         self.mov_from_r0(1); // r1 = h_left
         self.mov_to_r0(3); // r0 = h_node (r1 = h_left, r2 = h_right!)
         self.b2_merkle_node(is_v7);

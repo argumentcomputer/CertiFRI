@@ -55,10 +55,10 @@ def inv256Ext5 : GoldilocksExt5 := GoldilocksExt5.embed inv256Base
 /-- `(2^32)^{-1}` embedded in `GoldilocksExt5`. -/
 def inv2_32Ext5 : GoldilocksExt5 := GoldilocksExt5.embed inv2_32Base
 
-/-- Number of frozen `BLAKE2b-512` 16-byte `personal` domains in `DomH0Lut(32)` (`0..23`). -/
-def numBlake2bDomains : Nat := 24
+/-- Number of frozen `BLAKE2b-512` 16-byte `personal` domains in `DomH0Lut(32)` (`0..24`). -/
+def numBlake2bDomains : Nat := 25
 
-/-- Map `DomH0Lut` domain ID (`0..23`, matching `gadgets.rs::DOM_*`) to `Blake2bDomain`. -/
+/-- Map `DomH0Lut` domain ID (`0..24`, matching `gadgets.rs::DOM_*`) to `Blake2bDomain`. -/
 def blake2bDomainOfId : Nat → Blake2bDomain
   | 0  => .whirTranscriptInit
   | 1  => .whirAbsorb
@@ -84,6 +84,7 @@ def blake2bDomainOfId : Nat → Blake2bDomain
   | 21 => .v7ZkTranscriptAbsorbBatch
   | 22 => .v7ZkTranscriptSqueezeBatch
   | 23 => .v7ZkVerifyingKey
+  | 24 => .v7VkAuth
   | _  => .whirTranscriptInit
 
 /-- Exact RFC 7693 `BLAKE2b-512` initial chaining state `H0` (`8` `UInt64` words) for `domId`. -/

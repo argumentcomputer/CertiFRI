@@ -91,10 +91,11 @@ pub use cuda::{
     cuda_available, device_count, device_memory_info,
 };
 pub use field_ext5::{Digest64, Ext5, Val};
-pub use gadgets::{AirSpec, CoreChipAir, SignedBusTuple};
+pub use gadgets::{AirSpec, CoreChipAir, DOM_V7_VK_AUTH, SignedBusTuple};
 pub use hop3_v7_aggr_air::{
     CompiledHop3Program, Hop3RomSpec, Hop3V7AggrAir, build_prog_verify_batch_v7,
-    compute_hop3_vk_digest64, prove_hop3_transparent, v7_claim_digest64, verify_hop3_transparent,
+    compute_hop3_vk_digest64, estimate_hop3_min_tier, prove_hop3_transparent, v7_claim_digest64,
+    verify_hop3_transparent,
 };
 pub use hop4_air::{
     AirTransparentVerifyResult, AirZkMaskLayout, Hop4ProofStats, build_air_init_seed,
@@ -122,7 +123,8 @@ pub use micro_vm::{
 };
 pub use v7_wire::{
     DecodedV7System, V7BatchChallenger, V7FriParams, V7KeyCircuit, V7Lookup, V7Node,
-    V7PinnedBatchProof, decode_v7_key_bytes, decode_v7_pinned_batch_proof, encode_v7_key_bytes,
+    V7PinnedBatchProof, check_v7_fixed_active_ok, compute_v7_vk_auth_digest_64,
+    decode_v7_key_bytes, decode_v7_pinned_batch_proof, encode_v7_key_bytes, v7_vk_auth_preimage,
     verify_v7_batch_ref,
 };
 pub use transcript::WhirDomain;

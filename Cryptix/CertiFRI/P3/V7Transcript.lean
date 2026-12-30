@@ -37,6 +37,7 @@ inductive Blake2bDomain where
   | v7TranscriptAbsorbBatch
   | v7TranscriptSqueezeBatch
   | v7VerifyingKey
+  | v7VkAuth
   | v7ZkMerkleLeaf
   | v7ZkMerkleCompress
   | v7ZkTranscriptAbsorbSingle
@@ -67,6 +68,7 @@ def Blake2bDomain.personalBytes : Blake2bDomain → ByteArray
   | .v7TranscriptAbsorbBatch    => "ix/v7/fs/abs/bt".toUTF8
   | .v7TranscriptSqueezeBatch   => "ix/v7/fs/sqz/bt".toUTF8
   | .v7VerifyingKey             => "ix/v7/vk/digest".toUTF8
+  | .v7VkAuth                   => "ix/v7/vk/auth".toUTF8
   | .v7ZkMerkleLeaf             => "ix/v7zk/mrk/lf".toUTF8
   | .v7ZkMerkleCompress         => "ix/v7zk/mrk/nd".toUTF8
   | .v7ZkTranscriptAbsorbSingle  => "ix/v7zk/abs/sg".toUTF8

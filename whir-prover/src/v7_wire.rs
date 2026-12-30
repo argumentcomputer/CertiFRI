@@ -18,7 +18,7 @@ use crate::field_ext5::{
 };
 use crate::gadgets::{
     DOM_V7_ABS_BATCH, DOM_V7_MERKLE_COMPRESS, DOM_V7_MERKLE_LEAF, DOM_V7_SQZ_BATCH, DOM_V7_VK,
-    blake2b_domain_personal,
+    DOM_V7_VK_AUTH, blake2b_domain_personal,
 };
 use crate::wire::WireError;
 
@@ -220,6 +220,16 @@ impl DecodedV7System {
     #[inline]
     pub fn pinned_width(&self, ci: usize) -> usize {
         self.pinned_fixed_width(ci) + self.circuits[ci].main_width
+    }
+
+    /// Full `Hop 3` authenticated verifying-key digest under dedicated domain
+    /// `DOM_V7_VK_AUTH` (`"ix/v7/vk/auth\0\0\0"`), binding `vk_digest_64` together
+    /// with ALL FRI params, `stage_1_pinning`, `cap_height`, per-circuit
+    /// `(preprocessed_height, preprocessed_index, V7_NUM_PUBLICS)`, `has_prep`,
+    /// and `preprocessed_commit` (zero unbound VK witness bytes!).
+    #[inline]
+    pub fn vk_auth_digest_64(&self) -> Digest64 {
+        compute_v7_vk_auth_digest_64(self)
     }
 }
 
@@ -440,6 +450,68 @@ pub fn v7_vk_digest_preimage(circuits: &[V7KeyCircuit], user_max: &[usize]) -> V
 /// Computes canonical `vkDigest64` under `DOM_V7_VK`.
 pub fn compute_v7_vk_digest_64(circuits: &[V7KeyCircuit], user_max: &[usize]) -> Digest64 {
     hash_v7_domain(DOM_V7_VK, &v7_vk_digest_preimage(circuits, user_max))
+}
+
+/// Computes the exact `Hop 3` authenticated verifying-key preimage matching
+/// `Cryptix.CertiWHIR.Hop3Air.v7VkAuthPreimage` and `emit_phase1_system_vk` byte-for-byte:
+/// `vk_digest_64 (64 B) || u8(stage_1_pinning) || u64(cap_height) || u64(lb, lfp, mla, nq, cpow, qpow)
+///  || u64(n_circ) || [u64(prep_h) || u64(prep_idx_or_0xFFFF) || u64(20)]_{ci=0..n_circ}
+///  || u8(has_prep) || [prep_commit (64 B)]`.
+pub fn v7_vk_auth_preimage(sys: &DecodedV7System) -> Vec<u8> {
+    assert!(
+        sys.params.stage_1_pinning && sys.params.cap_height == 0,
+        "v7_vk_auth_preimage requires stage_1_pinning == true and cap_height == 0"
+    );
+    let mut out = Vec::with_capacity(192 + sys.circuits.len() * 24);
+    out.extend_from_slice(&digest64_to_bytes(&sys.vk_digest_64));
+    out.push(1u8);
+    for v in [
+        0usize,
+        sys.params.log_blowup,
+        sys.params.log_final_poly_len,
+        sys.params.max_log_arity,
+        sys.params.num_queries,
+        sys.params.commit_pow_bits,
+        sys.params.query_pow_bits,
+        sys.circuits.len(),
+    ] {
+        out.extend_from_slice(&(v as u64).to_le_bytes());
+    }
+    for (ci, c) in sys.circuits.iter().enumerate() {
+        out.extend_from_slice(&(c.preprocessed_height as u64).to_le_bytes());
+        let prep_idx = sys.preprocessed_indices[ci].map_or(0xFFFFu64, |idx| idx as u64);
+        out.extend_from_slice(&prep_idx.to_le_bytes());
+        out.extend_from_slice(&(V7_NUM_PUBLICS as u64).to_le_bytes());
+    }
+    match &sys.preprocessed_commit {
+        None => out.push(0u8),
+        Some(pc) => {
+            out.push(1u8);
+            out.extend_from_slice(&digest64_to_bytes(pc));
+        }
+    }
+    out
+}
+
+/// Computes the exact `Hop 3` authenticated verifying-key digest under dedicated
+/// domain `DOM_V7_VK_AUTH` (`"ix/v7/vk/auth\0\0\0"`).
+pub fn compute_v7_vk_auth_digest_64(sys: &DecodedV7System) -> Digest64 {
+    hash_v7_domain(DOM_V7_VK_AUTH, &v7_vk_auth_preimage(sys))
+}
+
+/// Enforces `Cryptix.CertiFRI.Stark.Admissible.fixedActiveOk`: every shard activates
+/// every circuit with a preprocessed trace (`preprocessed_indices[ci].is_some()` or
+/// `preprocessed_height != 0`).
+pub fn check_v7_fixed_active_ok(
+    sys: &DecodedV7System,
+    pb_proof: &V7PinnedBatchProof,
+) -> bool {
+    pb_proof.headers.iter().all(|h| {
+        sys.circuits.iter().enumerate().all(|(ci, c)| {
+            h.active.get(ci).copied().unwrap_or(false)
+                || (sys.preprocessed_indices[ci].is_none() && c.preprocessed_height == 0)
+        })
+    })
 }
 
 /// Encodes a Protocol `v7` verifying key in canonical dense layout-8 wire format matching

@@ -91,9 +91,7 @@ fn emit_stdlib_subroutines_filtered(
     }
     emit_sub_b2_streamer(pb);
     emit_sub_b2_hash_val_slice(pb);
-    if include_whir {
-        emit_sub_b2_hash_ext5_slice(pb);
-    }
+    emit_sub_b2_hash_ext5_slice(pb);
     emit_sub_challenger(pb, fail_label, include_whir, include_v7);
     if include_whir {
         emit_sub_whir_sumcheck_round(pb);
@@ -108,43 +106,41 @@ fn emit_stdlib_subroutines_filtered(
  * ============================================================================ */
 
 /// `sub_assert_u32_lt`: asserts `0 <= MEM[ARG0] < MEM[ARG1] < 2^32` (jumps to `fail_label` otherwise).
+/// Leaf subroutine (`r3 = RA` preserved; zero call-stack overhead).
 fn emit_sub_assert_u32_lt(pb: &mut ProgramBuilder, fail_label: &str) {
     pb.label("sub_assert_u32_lt");
-    pb.emit_push_ra();
-    // Check `a < 2^32`
-    pb.load_abs(ram::ARG0);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
     pb.split_u64(SPLIT_MODE_U32);
-    pb.mov_to_r0(1);
-    pb.bne_imm(0, fail_label);
-    // Check `b < 2^32`
-    pb.load_abs(ram::ARG1);
+    pb.movi(0);
+    pb.bne(1, fail_label); // hi32(a) == 0 -> fallthrough guarantees r1 == 0!
+    pb.load_mem(ram::ARG1);
     pb.split_u64(SPLIT_MODE_U32);
-    pb.mov_to_r0(1);
-    pb.bne_imm(0, fail_label);
-    // Check `(b - 1 - a) < 2^32`
-    pb.load_abs(ram::ARG0);
+    pb.movi(0);
+    pb.bne(1, fail_label); // hi32(b) == 0 -> fallthrough guarantees r1 == 0!
+    pb.load_mem(ram::ARG0);
     pb.mov_from_r0(2); // r2 = a
-    pb.load_abs(ram::ARG1); // r0 = b
+    pb.load_mem(ram::ARG1); // r0 = b
     pb.subi(1);
     pb.sub_r(2); // r0 = b - 1 - a
     pb.split_u64(SPLIT_MODE_U32);
-    pb.mov_to_r0(1);
-    pb.bne_imm(0, fail_label);
-    pb.emit_pop_ra_and_ret();
+    pb.movi(0);
+    pb.bne(1, fail_label); // hi32(b - 1 - a) == 0!
+    pb.ret();
 }
 
 /// `sub_ext5_inv`: inverts `E` (returning `E^{-1}` in `E` and `RET0`), verified via `E * inv == 1`.
+/// Leaf subroutine (`r3 = RA` preserved; zero call-stack overhead).
 fn emit_sub_ext5_inv(pb: &mut ProgramBuilder, fail_label: &str) {
     pb.label("sub_ext5_inv");
-    pb.store_abs(std_ram::S0);
-    pb.emit_push_ra();
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S0);
     pb.read_wit_ext5();
-    pb.store_abs(ram::RET0);
-    pb.ext5_mul_abs(std_ram::S0);
-    pb.ext5_sub_abs(ram::CONST_ONE);
+    pb.store_mem(ram::RET0);
+    pb.ext5_mul_mem(std_ram::S0);
+    pb.ext5_sub_mem(ram::CONST_ONE);
     pb.emit_assert_ext5_zero(fail_label);
-    pb.emit_pop_ra_and_ret();
-    // Caller loads result from `ram::RET0` (since `emit_pop_ra_and_ret` clobbers `E`).
+    pb.ret();
 }
 
 /// `sub_ext5_pow2`: computes `MEM[ARG0]^(2^MEM[ARG1])` into `ram::RET0`.
@@ -204,112 +200,88 @@ fn emit_sub_val_pow(pb: &mut ProgramBuilder) {
 }
 
 /// `sub_quint_mul`: computes exact multiplication in `Ext5[Y]/(Y^5 - 3)`!
+/// Fully unrolled 5×5 schoolbook with persistent `r1 = 0` (`~135` steps; zero call-stack overhead!).
 /// Inputs: `MEM[ARG0] = addr_a` (5 `Ext5` cells), `MEM[ARG1] = addr_b` (5 `Ext5` cells),
-/// `MEM[ARG2] = addr_out` (5 `Ext5` cells).
+/// `MEM[ARG2] = addr_out` (5 `Ext5` cells; may alias `addr_a` or `addr_b` because inputs
+/// are buffered into `std_ram::S0..S9` before any output cell is written).
 fn emit_sub_quint_mul(pb: &mut ProgramBuilder) {
     pb.label("sub_quint_mul");
-    pb.emit_push_ra();
-    // Zero `out[0..5]`
-    pb.movi(0);
-    pb.store_r0_abs(std_ram::S0); // k = 0
-    pb.label("sqm_zero_loop");
-    pb.load_abs(std_ram::S0);
-    pb.beq_imm(5, "sqm_zero_done");
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::ARG2);
-    pb.add_r(2);
-    pb.mov_from_r0(1);
-    pb.movi(0);
+    // Leaf subroutine: save `RA` in `S15` (zero stack overhead!).
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(3);
     pb.ext5_from_r0();
-    pb.store_mem(0);
-    pb.load_abs(std_ram::S0);
-    pb.addi(1);
-    pb.store_r0_abs(std_ram::S0);
-    pb.jmp("sqm_zero_loop");
-    pb.label("sqm_zero_done");
+    pb.store_mem(std_ram::S15);
 
-    // Double loop `i in 0..5`, `j in 0..5`:
-    pb.movi(0);
-    pb.store_r0_abs(std_ram::S0); // i = 0
-    pb.label("sqm_i_loop");
-    pb.load_abs(std_ram::S0);
-    pb.beq_imm(5, "sqm_done");
-    pb.movi(0);
-    pb.store_r0_abs(std_ram::S1); // j = 0
-    pb.label("sqm_j_loop");
-    pb.load_abs(std_ram::S1);
-    pb.beq_imm(5, "sqm_i_next");
-    // Load `a[i]` into `S2`
-    pb.load_abs(std_ram::S0);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::ARG0);
-    pb.add_r(2);
-    pb.mov_from_r0(1);
-    pb.load_mem(0);
-    pb.store_abs(std_ram::S2);
-    // Multiply by `b[j]` -> `S2`
-    pb.load_abs(std_ram::S1);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::ARG1);
-    pb.add_r(2);
-    pb.mov_from_r0(1);
-    pb.load_mem(0);
-    pb.ext5_mul_abs(std_ram::S2);
-    pb.store_abs(std_ram::S2);
-    // Compute `k = i + j`; if `k >= 5` (`k == 5,6,7,8`), subtract 5 and multiply `S2` by 3!
-    pb.load_abs(std_ram::S0);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S1);
-    pb.add_r(2);
-    pb.store_r0_abs(std_ram::S3); // k = i + j
-    pb.beq_imm(5, "sqm_wrap");
-    pb.beq_imm(6, "sqm_wrap");
-    pb.beq_imm(7, "sqm_wrap");
-    pb.beq_imm(8, "sqm_wrap");
-    pb.jmp("sqm_acc");
-    pb.label("sqm_wrap");
-    pb.load_abs(std_ram::S3);
-    pb.subi(5);
-    pb.store_r0_abs(std_ram::S3);
-    pb.load_abs(std_ram::S2);
-    pb.movi(3);
-    pb.ext5_mul_r0();
-    pb.store_abs(std_ram::S2);
-    pb.label("sqm_acc");
-    // `out[k] += S2`
-    pb.load_abs(std_ram::S3);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::ARG2);
-    pb.add_r(2);
-    pb.store_r0_abs(std_ram::S4); // addr_out + k
-    pb.mov_from_r0(1);
-    pb.load_mem(0);
-    pb.ext5_add_abs(std_ram::S2);
-    pb.store_abs(std_ram::S2);
-    pb.load_abs(std_ram::S4);
-    pb.mov_from_r0(1);
-    pb.load_abs(std_ram::S2);
-    // Note: `load_abs` clobbers `r1`! Reload `r1` cleanly via `r2`:
-    pb.store_abs(std_ram::S2);
-    pb.load_abs(std_ram::S4);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S2);
-    // Still need `r1 = r2` without clobbering `E`: use `E_cur` preserved by `OP_MOV_FROM_R0`!
-    pb.mov_to_r0(2);
-    pb.mov_from_r0(1); // E is preserved on s_CpuAlu!
-    pb.store_mem(0);
+    // Buffer `a[0..5]` into `S0..S4`:
+    pb.load_mem(ram::ARG0);
+    pb.mov_from_r0(3); // r3 = addr_a
+    for i in 0..5u64 {
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1);
+        pb.load_mem(i);
+        pb.set_reg(1, 0);
+        pb.store_mem(std_ram::S0 + i);
+    }
 
-    pb.load_abs(std_ram::S1);
-    pb.addi(1);
-    pb.store_r0_abs(std_ram::S1);
-    pb.jmp("sqm_j_loop");
-    pb.label("sqm_i_next");
-    pb.load_abs(std_ram::S0);
-    pb.addi(1);
-    pb.store_r0_abs(std_ram::S0);
-    pb.jmp("sqm_i_loop");
-    pb.label("sqm_done");
-    pb.emit_pop_ra_and_ret();
+    // Buffer `b[0..5]` into `S5..S9` (`r1` is ALREADY `0`!):
+    pb.load_mem(ram::ARG1);
+    pb.mov_from_r0(3); // r3 = addr_b
+    for j in 0..5u64 {
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1);
+        pb.load_mem(j);
+        pb.set_reg(1, 0);
+        pb.store_mem(std_ram::S5 + j);
+    }
+
+    // Load `addr_out` ONCE into `r3` (preserved across ALL `k = 0..5`!!):
+    pb.load_mem(ram::ARG2);
+    pb.mov_from_r0(3); // r3 = addr_out
+
+    // Compute `out[k] = Σ_{i+j=k} a[i]*b[j] + 3 * Σ_{i+j=k+5} a[i]*b[j]` for `k = 0..5`:
+    for k in 0..5u64 {
+        if k > 0 {
+            pb.set_reg(1, 0);
+        }
+        // Unwrapped terms `i = 0..=k`, `j = k - i` -> `S10` (`r1 == 0` throughout!):
+        for i in 0..=k {
+            let j = k - i;
+            pb.load_mem(std_ram::S0 + i);
+            pb.ext5_mul_mem(std_ram::S5 + j);
+            if i > 0 {
+                pb.ext5_add_mem(std_ram::S10);
+            }
+            if i < k || k < 4 {
+                pb.store_mem(std_ram::S10);
+            }
+        }
+        // Wrapped terms `i = k+1..5`, `j = k + 5 - i` -> `S11`, scaled ONCE by `3`:
+        if k < 4 {
+            for i in (k + 1)..5 {
+                let j = k + 5 - i;
+                pb.load_mem(std_ram::S0 + i);
+                pb.ext5_mul_mem(std_ram::S5 + j);
+                if i > k + 1 {
+                    pb.ext5_add_mem(std_ram::S11);
+                }
+                if i < 4 {
+                    pb.store_mem(std_ram::S11);
+                }
+            }
+            pb.movi(3);
+            pb.ext5_mul_r0();
+            pb.ext5_add_mem(std_ram::S10);
+        }
+        // `E` ALREADY holds `out[k]`! Store directly into `MEM[r3 + k]`:
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1); // r1 = addr_out (E preserved!)
+        pb.store_mem(k);
+    }
+
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S15);
+    pb.mov_from_r0(3);
+    pb.ret();
 }
 
 /* ============================================================================
@@ -453,29 +425,35 @@ fn emit_sub_b2_streamer(pb: &mut ProgramBuilder) {
     }
     pb.emit_pop_ra_and_ret();
 
-    // Helper `sub_b2_zero_blk`: zeroes `BLK_W[0..16]` and resets staging cursors.
+    // Helper `sub_b2_zero_blk`: zeroes `BLK_W[0..16]` and resets staging cursors (leaf: `r3 = RA`).
     pb.label("sub_b2_zero_blk");
-    pb.emit_push_ra();
     emit_zero_blk_w(pb);
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(ram::BLK_WORD_IDX);
-    pb.store_r0_abs(ram::BLK_BYTE_IN_WORD);
-    pb.store_r0_abs(ram::BLK_CUR_LO);
-    pb.store_r0_abs(ram::BLK_CUR_HI);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.store_mem(ram::BLK_TMP); // 0 => BLK_CUR_LO (`biw < 4`)
     pb.movi(1);
-    pb.store_r0_abs(ram::BLK_BYTE_MUL);
-    pb.emit_pop_ra_and_ret();
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.ret();
 
     // `sub_b2_init`: input `MEM[ARG0] = dom_id`.
     pb.label("sub_b2_init");
     pb.emit_push_ra();
     pb.jal("sub_b2_zero_blk");
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(ram::BLK_TOTAL_BYTES);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
     pb.movi(1);
-    pb.store_r0_abs(ram::BLK_IS_FIRST);
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(ram::BLK_DOM_OR_HPREV);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_IS_FIRST);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(ram::BLK_DOM_OR_HPREV);
     pb.emit_pop_ra_and_ret();
 
     // `sub_b2_flush_block`: input `MEM[B2_S0] = f0` (`0` or `1`).
@@ -483,18 +461,21 @@ fn emit_sub_b2_streamer(pb: &mut ProgramBuilder) {
     // `B2_COMPRESS_INIT`, then zeroes `BLK_W` only when `f0 == 0` (non-final block!).
     pb.label("sub_b2_flush_block");
     pb.emit_push_ra();
-    pb.emit_alloc_b2_h();
-    pb.store_r0_abs(ram::BLK_LAST_H);
+    pb.emit_alloc_b2_h(); // r0 = h_cur, r1 == 0!
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_LAST_H);
     pb.scale_r0(8, 0);
-    pb.store_r0_abs(ram::B2_S1); // pair_base = 8 * h_cur
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S1); // pair_base = 8 * h_cur
     pb.jal("sub_b2_feed_blk_w_8pairs");
 
     // Dispatch `B2_COMPRESS_INIT(is_first = BLK_IS_FIRST, f0 = B2_S0)`
-    pb.load_abs(ram::BLK_IS_FIRST);
-    pb.beq_imm(0, "b2_fl_cont");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_IS_FIRST);
+    pb.beq(1, "b2_fl_cont");
     // `is_first == 1`: check `f0`
-    pb.load_abs(ram::B2_S0);
-    pb.beq_imm(0, "b2_fl_first_f0");
+    pb.load_mem(ram::B2_S0);
+    pb.beq(1, "b2_fl_first_f0");
     pb.emit_b2_compress_init_clean(
         ram::BLK_LAST_H,
         Err(ram::BLK_TOTAL_BYTES),
@@ -513,8 +494,8 @@ fn emit_sub_b2_streamer(pb: &mut ProgramBuilder) {
     );
     pb.jmp("b2_fl_after_comp");
     pb.label("b2_fl_cont");
-    pb.load_abs(ram::B2_S0);
-    pb.beq_imm(0, "b2_fl_cont_f0");
+    pb.load_mem(ram::B2_S0);
+    pb.beq(1, "b2_fl_cont_f0");
     pb.emit_b2_compress_init_clean(
         ram::BLK_LAST_H,
         Err(ram::BLK_TOTAL_BYTES),
@@ -532,250 +513,712 @@ fn emit_sub_b2_streamer(pb: &mut ProgramBuilder) {
         Err(ram::BLK_DOM_OR_HPREV),
     );
     pb.label("b2_fl_after_comp");
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(ram::BLK_IS_FIRST);
-    pb.load_abs(ram::BLK_LAST_H);
-    pb.store_r0_abs(ram::BLK_DOM_OR_HPREV);
-    pb.load_abs(ram::B2_S0);
-    pb.bne_imm(0, "b2_fl_skip_zero");
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_IS_FIRST);
+    pb.load_mem(ram::BLK_LAST_H);
+    pb.store_mem(ram::BLK_DOM_OR_HPREV);
+    pb.load_mem(ram::B2_S0);
+    pb.bne(1, "b2_fl_skip_zero");
     pb.jal("sub_b2_zero_blk");
     pb.label("b2_fl_skip_zero");
     pb.emit_pop_ra_and_ret();
 
     // `sub_b2_push_byte`: input `MEM[ARG0] = byte` (`0..255`).
+    // Leaf fast path (`r3 = RA` preserved, `r1 = 0`, branchless `BLK_TMP` lo/hi select; ~38 instrs!).
     pb.label("sub_b2_push_byte");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2);
+    pb.movi(16);
+    pb.bne(2, "b2_pb_noflush");
+    // Slow flush path (1 in 128 bytes): save `RA` and `ARG0` across `sub_b2_flush_block`.
     pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(std_ram::S15); // save byte across potential flush
-    // Lazy flush if `BLK_WORD_IDX == 16`!
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.bne_imm(16, "b2_pb_noflush");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(std_ram::S15);
     pb.movi(0);
-    pb.store_r0_abs(ram::B2_S0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S0);
     pb.jal("sub_b2_flush_block");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S15);
+    pb.store_mem(ram::ARG0);
+    pb.load_mem(ram::SP);
+    pb.subi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::SP);
+    pb.mov_from_r0(1);
+    pb.load_mem(0);
+    pb.mov_from_r0(3); // r3 = restored RA!
+    pb.set_reg(1, 0);
+
     pb.label("b2_pb_noflush");
-    // `contrib = byte * BLK_BYTE_MUL` -> `S14`
-    pb.load_abs(ram::BLK_BYTE_MUL);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S15);
+    // Invariant: `r1 == 0`, `r3 == RA`, `MEM[ARG0] == byte`!
+    pb.load_mem(ram::ARG0);
+    pb.mov_from_r0(2); // r2 = byte
+    pb.load_mem(ram::BLK_BYTE_MUL);
     pb.mul_r(2);
-    pb.store_r0_abs(std_ram::S14);
-    // Add to `BLK_CUR_LO` if `byte_in_word < 4` (`0,1,2,3`), else `BLK_CUR_HI`:
-    pb.load_abs(ram::BLK_BYTE_IN_WORD);
-    pb.beq_imm(0, "b2_pb_lo");
-    pb.beq_imm(1, "b2_pb_lo");
-    pb.beq_imm(2, "b2_pb_lo");
-    pb.beq_imm(3, "b2_pb_lo");
-    // hi:
-    pb.load_abs(std_ram::S14);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::BLK_CUR_HI);
+    pb.mov_from_r0(2); // r2 = contrib
+    // Branchless add to `BLK_CUR_LO` (`BLK_TMP == 0`) or `BLK_CUR_HI` (`BLK_TMP == 1`):
+    pb.load_mem(ram::BLK_TMP);
+    pb.mov_from_r0(1);
+    pb.load_mem(ram::BLK_CUR_LO);
     pb.add_r(2);
-    pb.store_r0_abs(ram::BLK_CUR_HI);
-    pb.jmp("b2_pb_adv");
-    pb.label("b2_pb_lo");
-    pb.load_abs(std_ram::S14);
-    pb.mov_from_r0(2);
-    pb.load_abs(ram::BLK_CUR_LO);
-    pb.add_r(2);
-    pb.store_r0_abs(ram::BLK_CUR_LO);
-    pb.label("b2_pb_adv");
-    // `total_bytes += 1`, `byte_in_word += 1`, `byte_mul *= 256`
-    pb.load_abs(ram::BLK_TOTAL_BYTES);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
     pb.addi(1);
-    pb.store_r0_abs(ram::BLK_TOTAL_BYTES);
-    pb.load_abs(ram::BLK_BYTE_IN_WORD);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.load_mem(ram::BLK_BYTE_IN_WORD);
     pb.addi(1);
-    pb.store_r0_abs(ram::BLK_BYTE_IN_WORD);
-    pb.beq_imm(4, "b2_pb_reset_mul");
-    pb.beq_imm(8, "b2_pb_commit_word");
-    // `byte_mul *= 256` (`scale_r0` is `u8`, so multiply by `r2 = 256`)
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.mov_from_r0(2); // r2 = new biw (1..=8)
+    pb.movi(4);
+    pb.beq(2, "b2_pb_reset_mul");
+    pb.movi(8);
+    pb.beq(2, "b2_pb_commit_word");
     pb.set_reg(2, 256);
-    pb.load_abs(ram::BLK_BYTE_MUL);
+    pb.load_mem(ram::BLK_BYTE_MUL);
     pb.mul_r(2);
-    pb.store_r0_abs(ram::BLK_BYTE_MUL);
-    pb.jmp("b2_pb_done");
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.ret();
+
     pb.label("b2_pb_reset_mul");
     pb.movi(1);
-    pb.store_r0_abs(ram::BLK_BYTE_MUL);
-    pb.jmp("b2_pb_done");
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.store_mem(ram::BLK_TMP); // switch to `BLK_CUR_HI`!
+    pb.ret();
+
     pb.label("b2_pb_commit_word");
-    // Store `[BLK_CUR_LO, BLK_CUR_HI, 0,0,0]` into `BLK_W[BLK_WORD_IDX]`!
-    pb.load_abs(ram::BLK_CUR_HI);
-    pb.ext5_from_r0(); // [hi]
-    pb.store_abs(std_ram::S14);
-    pb.load_abs(ram::BLK_CUR_LO);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S14);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.mov_from_r0(2); // r2 = lo
+    pb.load_mem(ram::BLK_CUR_HI); // E = [hi] (r2 preserved!)
     pb.mov_to_r0(2);
-    pb.ext5_mul_x_add_r0(); // [lo, hi]
-    pb.store_abs(std_ram::S14);
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.addi(ram::BLK_W);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S14);
+    pb.ext5_mul_x_add_r0(); // E = [lo, hi]
+    pb.store_mem(std_ram::S14); // r1 == 0!
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2); // r2 = old widx
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.store_mem(ram::BLK_TMP);
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.load_mem(std_ram::S14); // E = [lo, hi] (r2 = old widx!)
     pb.mov_to_r0(2);
     pb.mov_from_r0(1);
-    pb.store_mem(0);
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.addi(1);
-    pb.store_r0_abs(ram::BLK_WORD_IDX);
-    pb.movi(0);
-    pb.store_r0_abs(ram::BLK_BYTE_IN_WORD);
-    pb.store_r0_abs(ram::BLK_CUR_LO);
-    pb.store_r0_abs(ram::BLK_CUR_HI);
-    pb.movi(1);
-    pb.store_r0_abs(ram::BLK_BYTE_MUL);
-    pb.label("b2_pb_done");
-    pb.emit_pop_ra_and_ret();
+    pb.store_mem(ram::BLK_W);
+    pb.ret();
 
     // `sub_b2_push_u32_word`: input `MEM[ARG0] = [lo32, hi32, 0, 0, 0]`.
-    // Fast-paths when `BLK_BYTE_IN_WORD == 0` or `== 4`; exact 8-byte unaligned fallback otherwise!
+    // Leaf fast path (21 instrs!) when `BLK_BYTE_IN_WORD == 0 && BLK_WORD_IDX < 16`.
     pb.label("sub_b2_push_u32_word");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_BYTE_IN_WORD);
+    pb.bne(1, "b2_puw_slow");
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2); // r2 = widx
+    pb.movi(16);
+    pb.beq(2, "b2_puw_slow");
+    pb.mov_to_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(8);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.load_mem(ram::ARG0); // E = [lo32, hi32]
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1); // r1 = old widx
+    pb.store_mem(ram::BLK_W);
+    pb.ret();
+
+    pb.label("b2_puw_slow");
     pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_abs(std_ram::S13); // save [lo32, hi32]
-    pb.load_abs(ram::BLK_BYTE_IN_WORD);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(std_ram::S13); // save [lo32, hi32]
+    pb.load_mem(ram::BLK_BYTE_IN_WORD);
     pb.beq_imm(4, "b2_puw_align4");
     pb.bne_imm(0, "b2_puw_unaligned");
-    // 8-byte aligned fast path!
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.bne_imm(16, "b2_puw_noflush");
+    // `biw == 0 && widx == 16`: flush then store at `BLK_W[0]`!
     pb.movi(0);
-    pb.store_r0_abs(ram::B2_S0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S0);
     pb.jal("sub_b2_flush_block");
-    pb.label("b2_puw_noflush");
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.addi(ram::BLK_W);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S13);
-    pb.mov_to_r0(2);
-    pb.mov_from_r0(1);
-    pb.store_mem(0);
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.addi(1);
-    pb.store_r0_abs(ram::BLK_WORD_IDX);
-    pb.load_abs(ram::BLK_TOTAL_BYTES);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S13);
+    pb.store_mem(ram::BLK_W);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
     pb.addi(8);
-    pb.store_r0_abs(ram::BLK_TOTAL_BYTES);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
     pb.jmp("b2_puw_done");
 
     // 4-byte aligned fast path (`BLK_BYTE_IN_WORD == 4`, e.g., after 52 B WHIR seed header!):
     pb.label("b2_puw_align4");
-    pb.load_abs(std_ram::S13);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.mov_from_r0(2); // r2 = cur_lo
+    pb.load_mem(std_ram::S13);
     pb.ext5_get_limb(0); // lo32 becomes hi32 of current word
     pb.ext5_from_r0();
-    pb.store_abs(std_ram::S14);
-    pb.load_abs(ram::BLK_CUR_LO);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S14);
     pb.mov_to_r0(2);
     pb.ext5_mul_x_add_r0(); // [BLK_CUR_LO, lo32]
-    pb.store_abs(std_ram::S14);
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.addi(ram::BLK_W);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S14);
+    pb.store_mem(std_ram::S14);
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2); // r2 = widx
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.load_mem(std_ram::S14);
     pb.mov_to_r0(2);
     pb.mov_from_r0(1);
-    pb.store_mem(0);
-    pb.load_abs(ram::BLK_WORD_IDX);
-    pb.addi(1);
-    pb.store_r0_abs(ram::BLK_WORD_IDX);
-    pb.load_abs(ram::BLK_TOTAL_BYTES);
-    pb.addi(4);
-    pb.store_r0_abs(ram::BLK_TOTAL_BYTES);
-    pb.load_abs(ram::BLK_WORD_IDX);
+    pb.store_mem(ram::BLK_W);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_WORD_IDX);
     pb.bne_imm(16, "b2_puw_a4_noflush");
     pb.movi(0);
-    pb.store_r0_abs(ram::B2_S0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::B2_S0);
     pb.jal("sub_b2_flush_block");
     pb.label("b2_puw_a4_noflush");
-    pb.load_abs(std_ram::S13);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S13);
     pb.ext5_get_limb(1); // hi32 becomes BLK_CUR_LO of next word
-    pb.store_r0_abs(ram::BLK_CUR_LO);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
     pb.movi(0);
-    pb.store_r0_abs(ram::BLK_CUR_HI);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_HI);
     pb.movi(4);
-    pb.store_r0_abs(ram::BLK_BYTE_IN_WORD);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
     pb.movi(1);
-    pb.store_r0_abs(ram::BLK_BYTE_MUL);
-    pb.load_abs(ram::BLK_TOTAL_BYTES);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.store_mem(ram::BLK_TMP); // biw == 4 => BLK_CUR_HI!
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
     pb.addi(4);
-    pb.store_r0_abs(ram::BLK_TOTAL_BYTES);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
     pb.jmp("b2_puw_done");
 
     // Unaligned fallback: push 4 bytes of `lo32`, then 4 bytes of `hi32`:
     pb.label("b2_puw_unaligned");
-    pb.load_abs(std_ram::S13);
-    pb.ext5_get_limb(0);
-    pb.store_r0_abs(std_ram::S12);
-    for _ in 0..4 {
-        pb.load_abs(std_ram::S12);
-        pb.split_u64(SPLIT_MODE_BYTE); // r0=b, r1=q
-        pb.mov_from_r0(2); // r2 = b
-        pb.mov_to_r0(1);
-        pb.store_r0_abs(std_ram::S12);
-        pb.mov_to_r0(2);
-        pb.store_r0_abs(ram::ARG0);
-        pb.jal("sub_b2_push_byte");
-    }
-    pb.load_abs(std_ram::S13);
-    pb.ext5_get_limb(1);
-    pb.store_r0_abs(std_ram::S12);
-    for _ in 0..4 {
-        pb.load_abs(std_ram::S12);
+    for limb in 0..2u8 {
+        pb.set_reg(1, 0);
+        pb.load_mem(std_ram::S13);
+        pb.ext5_get_limb(limb);
         pb.split_u64(SPLIT_MODE_BYTE);
-        pb.mov_from_r0(2);
-        pb.mov_to_r0(1);
-        pb.store_r0_abs(std_ram::S12);
-        pb.mov_to_r0(2);
-        pb.store_r0_abs(ram::ARG0);
-        pb.jal("sub_b2_push_byte");
+        pb.ext5_from_r0();
+        for _ in 0..3 {
+            pb.mov_to_r0(1);
+            pb.split_u64(SPLIT_MODE_BYTE);
+            pb.ext5_mul_x_add_r0();
+        }
+        pb.set_reg(1, 0);
+        pb.store_mem(std_ram::S12); // [b3, b2, b1, b0, 0]
+        for k in (0..4u8).rev() {
+            pb.set_reg(1, 0);
+            pb.load_mem(std_ram::S12);
+            pb.ext5_get_limb(k);
+            pb.ext5_from_r0();
+            pb.store_mem(ram::ARG0);
+            pb.jal("sub_b2_push_byte");
+        }
     }
     pb.label("b2_puw_done");
     pb.emit_pop_ra_and_ret();
 
     // `sub_b2_push_val`: input `MEM[ARG0] = val` (canonical `< p`).
+    // Leaf tail-call into `sub_b2_push_u32_word` (`r3 = RA` preserved!).
     pb.label("sub_b2_push_val");
-    pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.split_u64(SPLIT_MODE_U32); // r0 = lo32, r1 = hi32
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_U32); // r0 = lo32, r1 = hi32 (`r3` preserved!)
     pb.mov_from_r0(2); // r2 = lo32
     pb.mov_to_r0(1);
     pb.ext5_from_r0(); // [hi32]
     pb.mov_to_r0(2);
     pb.ext5_mul_x_add_r0(); // [lo32, hi32]
-    pb.store_abs(ram::ARG0);
-    pb.jal("sub_b2_push_u32_word");
-    pb.emit_pop_ra_and_ret();
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::ARG0);
+    pb.jmp("sub_b2_push_u32_word");
 
     // `sub_b2_push_u32_le`: input `MEM[ARG0] = val` (`< 2^32`), pushes 4 LE bytes.
+    // Leaf fast paths for ALL 8 alignments (`biw = 0..7` when no block flush is needed; ~18-40 instrs!).
     pb.label("sub_b2_push_u32_le");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_BYTE_IN_WORD);
+    pb.mov_from_r0(2);
+    pb.beq(1, "b2_pu32_biw0");
+    pb.movi(4);
+    pb.beq(2, "b2_pu32_biw4");
+    pb.movi(1);
+    pb.beq(2, "b2_pu32_biw1");
+    pb.movi(2);
+    pb.beq(2, "b2_pu32_biw2");
+    pb.movi(3);
+    pb.beq(2, "b2_pu32_biw3");
+    // `biw in {5, 6, 7}`: take fast path iff `widx < 15` (so `widx++` stays `< 16`, preserving lazy-flush invariant!).
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(1); // tmp r1 = widx
+    pb.movi(15);
+    pb.beq(1, "b2_pu32_unaligned");
+    pb.movi(16);
+    pb.beq(1, "b2_pu32_unaligned");
+    pb.set_reg(1, 0);
+    pb.movi(5);
+    pb.beq(2, "b2_pu32_biw5");
+    pb.movi(6);
+    pb.beq(2, "b2_pu32_biw6");
+    pb.movi(7);
+    pb.beq(2, "b2_pu32_biw7");
+    pb.jmp("b2_pu32_unaligned");
+
+    pb.label("b2_pu32_biw0");
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2);
+    pb.movi(16);
+    pb.beq(2, "b2_pu32_unaligned");
+    pb.load_mem(ram::ARG0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.movi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.store_mem(ram::BLK_TMP);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.ret();
+
+    // `biw == 1`: `LO += 256 * (b0 + 256*(b1 + 256*b2))`, `HI = b3`, `biw = 5`, `mul = 256`:
+    pb.label("b2_pu32_biw1");
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b0, r1=q0
+    pb.ext5_from_r0(); // [b0]
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b1, r1=q1
+    pb.ext5_mul_x_add_r0(); // [b1, b0]
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b2, r1=b3
+    pb.mov_from_r0(2); // r2 = b2
+    pb.mov_to_r0(1);
+    pb.ext5_mul_x_add_r0(); // [b3, b1, b0]
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // [b2, b3, b1, b0]
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S14); // [b2, b3, b1, b0]
+    // Compute `256 * (b0 + 256*(b1 + 256*b2))`:
+    pb.set_reg(2, 256);
+    pb.ext5_get_limb(0); // b2
+    pb.mul_r(2);
+    pb.mov_from_r0(1);
+    pb.ext5_get_limb(2); // b1
+    pb.add_r(1);
+    pb.mul_r(2);
+    pb.mov_from_r0(1);
+    pb.ext5_get_limb(3); // b0
+    pb.add_r(1);
+    pb.mul_r(2); // 256 * (b0 + 256*b1 + 65536*b2)
+    pb.mov_from_r0(2);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.add_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.load_mem(std_ram::S14);
+    pb.ext5_get_limb(1); // b3
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.movi(5);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TMP);
+    pb.movi(256);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.ret();
+
+    // `biw == 2`: `LO += 65536 * (b0 + 256*b1)`, `HI = q1`, `biw = 6`, `mul = 65536`:
+    pb.label("b2_pu32_biw2");
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b0, r1=q0
+    pb.mov_from_r0(2); // r2 = b0
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b1, r1=q1
+    pb.ext5_from_r0(); // [b1]
+    pb.mov_to_r0(1);
+    pb.ext5_mul_x_add_r0(); // [q1, b1]
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S14); // S14 = [q1, b1] (`r2 = b0` preserved!)
+    pb.ext5_get_limb(1); // b1
+    pb.set_reg(1, 256); // wait: preserve r2=b0!
+    // Use `r1 = 256` temporarily (note `set_reg` clobbers `r0`, so load `b1` AFTER!):
+    pb.ext5_get_limb(1);
+    pb.mul_r(1); // 256 * b1
+    pb.add_r(2); // b0 + 256 * b1
+    pb.mov_from_r0(2);
+    pb.movi(65536);
+    pb.mul_r(2); // 65536 * (b0 + 256*b1)
+    pb.mov_from_r0(2);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.add_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.load_mem(std_ram::S14);
+    pb.ext5_get_limb(0); // q1
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.movi(6);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TMP);
+    pb.movi(65536);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.ret();
+
+    // `biw == 3`: `LO += 16777216 * b0`, `HI = q0`, `biw = 7`, `mul = 16777216`:
+    pb.label("b2_pu32_biw3");
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b0, r1=q0
+    pb.mov_from_r0(2); // r2 = b0
+    pb.mov_to_r0(1);
+    pb.ext5_from_r0(); // E = [q0]
+    pb.set_reg(1, 0);
+    pb.store_mem(ram::BLK_CUR_HI); // HI = q0!
+    pb.movi(16_777_216);
+    pb.mul_r(2);
+    pb.mov_from_r0(2);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.add_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.movi(7);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TMP);
+    pb.movi(16_777_216);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.ret();
+
+    pb.label("b2_pu32_biw4");
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.mov_from_r0(2); // r2 = cur_lo
+    pb.load_mem(ram::ARG0); // r0 = hi32
+    pb.ext5_from_r0();
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // E = [cur_lo, hi32]
+    pb.store_mem(std_ram::S14);
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2); // r2 = old widx
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.store_mem(ram::BLK_TMP);
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.load_mem(std_ram::S14);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(ram::BLK_W);
+    pb.ret();
+
+    // `biw == 5` (`widx < 15`): commit `[LO, HI + 256*(b0 + 256*(b1 + 256*b2))]`, next `LO = b3`, `biw = 1`, `mul = 256`:
+    pb.label("b2_pu32_biw5");
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_BYTE);
+    pb.ext5_from_r0();
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BYTE);
+    pb.ext5_mul_x_add_r0();
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BYTE);
+    pb.mov_from_r0(2);
+    pb.mov_to_r0(1);
+    pb.ext5_mul_x_add_r0();
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // [b2, b3, b1, b0]
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S14);
+    pb.set_reg(2, 256);
+    pb.ext5_get_limb(0);
+    pb.mul_r(2);
+    pb.mov_from_r0(1);
+    pb.ext5_get_limb(2);
+    pb.add_r(1);
+    pb.mul_r(2);
+    pb.mov_from_r0(1);
+    pb.ext5_get_limb(3);
+    pb.add_r(1);
+    pb.mul_r(2);
+    pb.mov_from_r0(2);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_CUR_HI);
+    pb.add_r(2);
+    pb.ext5_from_r0(); // E = [HI_new]
+    pb.store_mem(std_ram::S13);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.mov_from_r0(2);
+    pb.load_mem(std_ram::S13);
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0(); // E = [LO, HI_new]
+    pb.store_mem(std_ram::S13);
+    pb.load_mem(std_ram::S14);
+    pb.ext5_get_limb(1); // b3
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.store_mem(ram::BLK_TMP);
+    pb.movi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.movi(256);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.jmp("b2_pu32_commit_hi");
+
+    // `biw == 6` (`widx < 15`): commit `[LO, HI + 65536*(b0 + 256*b1)]`, next `LO = q1`, `biw = 2`, `mul = 65536`:
+    pb.label("b2_pu32_biw6");
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_BYTE);
+    pb.mov_from_r0(2); // b0
+    pb.mov_to_r0(1);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b1, r1=q1
+    pb.ext5_from_r0();
+    pb.mov_to_r0(1);
+    pb.ext5_mul_x_add_r0(); // [q1, b1]
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S14);
+    pb.set_reg(1, 256);
+    pb.ext5_get_limb(1);
+    pb.mul_r(1);
+    pb.add_r(2);
+    pb.mov_from_r0(2);
+    pb.movi(65536);
+    pb.mul_r(2);
+    pb.mov_from_r0(2);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_CUR_HI);
+    pb.add_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S13);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.mov_from_r0(2);
+    pb.load_mem(std_ram::S13);
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0();
+    pb.store_mem(std_ram::S13);
+    pb.load_mem(std_ram::S14);
+    pb.ext5_get_limb(0); // q1
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.store_mem(ram::BLK_TMP);
+    pb.movi(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.movi(65536);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+    pb.jmp("b2_pu32_commit_hi");
+
+    // `biw == 7` (`widx < 15`): commit `[LO, HI + 16777216*b0]`, next `LO = q0`, `biw = 3`, `mul = 16777216`:
+    pb.label("b2_pu32_biw7");
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0=b0, r1=q0
+    pb.mov_from_r0(2); // b0
+    pb.mov_to_r0(1);
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S14); // [q0]
+    pb.movi(16_777_216);
+    pb.mul_r(2);
+    pb.mov_from_r0(2);
+    pb.load_mem(ram::BLK_CUR_HI);
+    pb.add_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S13);
+    pb.load_mem(ram::BLK_CUR_LO);
+    pb.mov_from_r0(2);
+    pb.load_mem(std_ram::S13);
+    pb.mov_to_r0(2);
+    pb.ext5_mul_x_add_r0();
+    pb.store_mem(std_ram::S13);
+    pb.load_mem(std_ram::S14);
+    pb.store_mem(ram::BLK_CUR_LO);
+    pb.movi(0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_CUR_HI);
+    pb.store_mem(ram::BLK_TMP);
+    pb.movi(3);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_IN_WORD);
+    pb.movi(16_777_216);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_BYTE_MUL);
+
+    pb.label("b2_pu32_commit_hi");
+    // Shared commit epilogue for `biw in {5, 6, 7}` (`r1 == 0`, `S13 = [LO, HI_new]`, `r3 = RA`):
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(4);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.load_mem(std_ram::S13);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.store_mem(ram::BLK_W);
+    pb.ret();
+
+    pb.label("b2_pu32_unaligned");
     pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(std_ram::S12);
-    for _ in 0..4 {
-        pb.load_abs(std_ram::S12);
-        pb.split_u64(SPLIT_MODE_BYTE);
-        pb.mov_from_r0(2);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.split_u64(SPLIT_MODE_BYTE);
+    pb.ext5_from_r0();
+    for _ in 0..3 {
         pb.mov_to_r0(1);
-        pb.store_r0_abs(std_ram::S12);
-        pb.mov_to_r0(2);
-        pb.store_r0_abs(ram::ARG0);
+        pb.split_u64(SPLIT_MODE_BYTE);
+        pb.ext5_mul_x_add_r0();
+    }
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S12); // [b3, b2, b1, b0, 0]
+    for k in (0..4u8).rev() {
+        pb.set_reg(1, 0);
+        pb.load_mem(std_ram::S12);
+        pb.ext5_get_limb(k);
+        pb.ext5_from_r0();
+        pb.store_mem(ram::ARG0);
         pb.jal("sub_b2_push_byte");
     }
     pb.emit_pop_ra_and_ret();
 
     // `sub_b2_push_ext5`: input `MEM[ARG0] = ext5` (5 limbs), pushes 40 LE bytes.
+    // Leaf fast path when `biw == 0 && widx <= 11` (`r3 = old_widx`, `RA` in `S12` -> `~75` instrs!).
     pb.label("sub_b2_push_ext5");
-    pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_abs(std_ram::S11);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::BLK_BYTE_IN_WORD);
+    pb.bne(1, "b2_pe5_slow");
+    pb.load_mem(ram::BLK_WORD_IDX);
+    pb.mov_from_r0(2); // r2 = widx
+    for v in 12..=16u64 {
+        pb.movi(v);
+        pb.beq(2, "b2_pe5_slow");
+    }
+    // Fast path (`r1 == 0`, `r2 = old_widx <= 11`, save `RA` in `S12`, put `old_widx` in `r3`!):
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S12); // save RA
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(3); // r3 = old_widx (preserved across split_u64!)
+    pb.addi(5);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_WORD_IDX);
+    pb.load_mem(ram::BLK_TOTAL_BYTES);
+    pb.addi(40);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::BLK_TOTAL_BYTES);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(std_ram::S11);
     for limb in 0..5u8 {
-        pb.load_abs(std_ram::S11);
+        if limb > 0 {
+            pb.set_reg(1, 0);
+            pb.load_mem(std_ram::S11);
+        }
         pb.ext5_get_limb(limb);
-        pb.store_r0_abs(ram::ARG0);
+        pb.split_u64(SPLIT_MODE_U32); // r0 = lo32, r1 = hi32 (`r3 = old_widx` preserved!)
+        pb.mov_from_r0(2);
+        pb.mov_to_r0(1);
+        pb.ext5_from_r0();
+        pb.mov_to_r0(2);
+        pb.ext5_mul_x_add_r0(); // E = [lo32, hi32]
+        pb.mov_to_r0(3);
+        pb.mov_from_r0(1); // r1 = old_widx (E preserved!)
+        pb.store_mem(ram::BLK_W + limb as u64);
+    }
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S12);
+    pb.mov_from_r0(3); // restore RA
+    pb.ret();
+
+    pb.label("b2_pe5_slow");
+    pb.emit_push_ra();
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(std_ram::S11);
+    for limb in 0..5u8 {
+        pb.set_reg(1, 0);
+        pb.load_mem(std_ram::S11);
+        pb.ext5_get_limb(limb);
+        pb.ext5_from_r0();
+        pb.store_mem(ram::ARG0);
         pb.jal("sub_b2_push_val");
     }
     pb.emit_pop_ra_and_ret();
@@ -892,150 +1335,193 @@ fn emit_sub_b2_streamer(pb: &mut ProgramBuilder) {
 /// Output: `RET0 = h_digest`.
 fn emit_sub_b2_hash_val_slice(pb: &mut ProgramBuilder) {
     pb.label("sub_b2_hash_val_slice");
-    pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(std_ram::S0); // dom_or_hprev
-    pb.load_abs(ram::ARG1);
-    pb.store_r0_abs(std_ram::S1); // cur_ptr
-    pb.load_abs(ram::ARG2);
-    pb.store_r0_abs(std_ram::S2); // rem_vals
+    // Leaf subroutine (`r3 = RA` saved in `S15`; zero stack overhead!).
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S15);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(std_ram::S0); // dom_or_hprev
+    pb.load_mem(ram::ARG1);
+    pb.store_mem(std_ram::S1); // cur_ptr
+    pb.load_mem(ram::ARG2);
+    pb.store_mem(std_ram::S2); // rem_vals
     pb.movi(1);
-    pb.store_r0_abs(std_ram::S3); // is_first = 1
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S3); // is_first = 1
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S4); // t_lo = 0
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4); // t_lo = 0
 
     pb.label("b2_hvs_blk");
-    pb.emit_alloc_b2_h();
-    pb.store_r0_abs(std_ram::S5); // h_cur
+    pb.emit_alloc_b2_h(); // r0 = h_cur, r1 == 0!
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S5); // h_cur
     pb.scale_r0(8, 0);
-    pb.store_r0_abs(std_ram::S6); // pair_base = 8 * h_cur
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S6); // pair_base = 8 * h_cur
 
     // Fast path when `rem_vals >= 16` (`(rem_vals - 16) < 2^32`, i.e. `hi32 == 0`):
-    // unrolled 8× `OP_B2_FEED_VAL_PAIR` with zero per-word branches (4× faster on WHIR leaves!).
-    pb.load_abs(std_ram::S2);
+    // unrolled 8× `OP_B2_FEED_VAL_PAIR` keeping `r3 = pair_id` (12 instrs/pair!).
+    pb.load_mem(std_ram::S2);
     pb.subi(16);
     pb.split_u64(SPLIT_MODE_U32);
-    pb.mov_to_r0(1);
-    pb.bne_imm(0, "b2_hvs_partial");
-    pb.load_abs(std_ram::S2);
+    pb.movi(0);
+    pb.bne(1, "b2_hvs_partial");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S2);
     pb.subi(16);
-    pb.store_r0_abs(std_ram::S2);
-    pb.load_abs(std_ram::S4);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2);
+    pb.load_mem(std_ram::S4);
     pb.addi(128);
-    pb.store_r0_abs(std_ram::S4);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4);
+    pb.load_mem(std_ram::S6);
+    pb.mov_from_r0(3); // r3 = pair_id
     for p in 0..8u64 {
-        pb.load_abs(std_ram::S6); // r0 = pair_base
         if p > 0 {
-            pb.addi(p);
+            pb.set_reg(1, 0);
         }
-        pb.mov_from_r0(3); // r3 = pair_id
-        pb.load_abs(std_ram::S1); // r0 = cur_ptr (r3 preserved)
+        pb.load_mem(std_ram::S1); // r0 = cur_ptr (`r3 = pair_id` preserved!)
         pb.mov_from_r0(1); // r1 = cur_ptr
-        pb.load_mem(2 * p + 1); // r0 = w1 (r1, r3 preserved)
+        pb.load_mem(2 * p + 1); // r0 = w1
         pb.mov_from_r0(2); // r2 = w1
-        pb.load_mem(2 * p); // r0 = w0 (r2 = w1, r3 = pair_id preserved)
+        pb.load_mem(2 * p); // r0 = w0
         pb.mov_from_r0(1); // r1 = w0
         pb.mov_to_r0(3); // r0 = pair_id (r1 = w0, r2 = w1!)
         pb.b2_feed_val_pair();
+        if p < 7 {
+            pb.addi(1); // `r0` is STILL `pair_id`!
+            pb.mov_from_r0(3);
+        }
     }
-    pb.load_abs(std_ram::S1);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S1);
     pb.addi(16);
-    pb.store_r0_abs(std_ram::S1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S1);
     pb.jmp("b2_hvs_comp");
 
     pb.label("b2_hvs_partial");
     // Feed 8 `Val` pairs (`p = 0..8`), advancing `cur_ptr`, decrementing `rem_vals`, adding `t_lo += 8` per word.
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S7); // p = 0..8
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S7); // p = 0..8
     pb.label("b2_hvs_pair");
-    pb.load_abs(std_ram::S7);
-    pb.beq_imm(8, "b2_hvs_comp");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S7);
+    pb.mov_from_r0(2);
+    pb.movi(8);
+    pb.beq(2, "b2_hvs_comp");
 
     // Read `w0` (or 0 if rem == 0):
-    pb.load_abs(std_ram::S2);
-    pb.beq_imm(0, "b2_hvs_w0_zero");
+    pb.load_mem(std_ram::S2);
+    pb.beq(1, "b2_hvs_w0_zero");
     pb.subi(1);
-    pb.store_r0_abs(std_ram::S2);
-    pb.load_abs(std_ram::S4);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2);
+    pb.load_mem(std_ram::S4);
     pb.addi(8);
-    pb.store_r0_abs(std_ram::S4);
-    pb.load_abs(std_ram::S1);
-    pb.mov_from_r0(1);
-    pb.load_mem(0);
-    pb.store_r0_abs(std_ram::S8); // w0
-    pb.load_abs(std_ram::S1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4);
+    pb.load_mem(std_ram::S1);
+    pb.mov_from_r0(3); // r3 = cur_ptr
     pb.addi(1);
-    pb.store_r0_abs(std_ram::S1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S1);
+    pb.mov_to_r0(3);
+    pb.mov_from_r0(1);
+    pb.load_mem(0); // r0 = *old_cur_ptr
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S8); // w0
     pb.jmp("b2_hvs_w1");
     pb.label("b2_hvs_w0_zero");
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S8);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S8);
 
-    // Read `w1` (or 0 if rem == 0):
+    // Read `w1` (or 0 if rem == 0) (`r1 == 0` on both paths!):
     pb.label("b2_hvs_w1");
-    pb.load_abs(std_ram::S2);
-    pb.beq_imm(0, "b2_hvs_w1_zero");
+    pb.load_mem(std_ram::S2);
+    pb.beq(1, "b2_hvs_w1_zero");
     pb.subi(1);
-    pb.store_r0_abs(std_ram::S2);
-    pb.load_abs(std_ram::S4);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2);
+    pb.load_mem(std_ram::S4);
     pb.addi(8);
-    pb.store_r0_abs(std_ram::S4);
-    pb.load_abs(std_ram::S1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4);
+    pb.load_mem(std_ram::S1);
+    pb.mov_from_r0(3);
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S1);
+    pb.mov_to_r0(3);
     pb.mov_from_r0(1);
     pb.load_mem(0);
-    pb.store_r0_abs(std_ram::S9); // w1
-    pb.load_abs(std_ram::S1);
-    pb.addi(1);
-    pb.store_r0_abs(std_ram::S1);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S9); // w1
     pb.jmp("b2_hvs_feed");
     pb.label("b2_hvs_w1_zero");
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S9);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S9);
 
     pb.label("b2_hvs_feed");
-    // `pair_id = S6 + S7`, `w0 = S8`, `w1 = S9`:
-    pb.load_abs(std_ram::S6);
-    pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S7);
-    pb.add_r(2);
-    pb.store_r0_abs(std_ram::S10);
-    pb.emit_b2_feed_val_pair_clean(std_ram::S10, 0, std_ram::S8, std_ram::S9);
-
-    pb.load_abs(std_ram::S7);
+    // `r1 == 0`: `pair_id = S6 + S7`, `w0 = S8`, `w1 = S9`, `S7++`:
+    pb.load_mem(std_ram::S7);
+    pb.mov_from_r0(2); // r2 = p
     pb.addi(1);
-    pb.store_r0_abs(std_ram::S7);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S7);
+    pb.load_mem(std_ram::S6);
+    pb.add_r(2);
+    pb.mov_from_r0(3); // r3 = pair_id
+    pb.load_mem(std_ram::S9);
+    pb.mov_from_r0(2); // r2 = w1
+    pb.load_mem(std_ram::S8);
+    pb.mov_from_r0(1); // r1 = w0
+    pb.mov_to_r0(3); // r0 = pair_id
+    pb.b2_feed_val_pair();
     pb.jmp("b2_hvs_pair");
 
-    // Compress block: `is_last = (rem_vals == 0)`!
+    // Compress block: `is_last = (rem_vals == 0)` (`r1 == 0` on both paths!):
     pb.label("b2_hvs_comp");
-    pb.load_abs(std_ram::S2);
-    pb.beq_imm(0, "b2_hvs_last");
+    pb.load_mem(std_ram::S2);
+    pb.beq(1, "b2_hvs_last");
     // Not last (`f0 = 0`):
-    pb.load_abs(std_ram::S3);
-    pb.beq_imm(0, "b2_hvs_mid_cont");
+    pb.load_mem(std_ram::S3);
+    pb.beq(1, "b2_hvs_mid_cont");
     pb.emit_b2_compress_init_clean(std_ram::S5, Err(std_ram::S4), false, true, Err(std_ram::S0));
     pb.jmp("b2_hvs_next_blk");
     pb.label("b2_hvs_mid_cont");
     pb.emit_b2_compress_init_clean(std_ram::S5, Err(std_ram::S4), false, false, Err(std_ram::S0));
     pb.label("b2_hvs_next_blk");
+    pb.set_reg(1, 0);
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S3);
-    pb.load_abs(std_ram::S5);
-    pb.store_r0_abs(std_ram::S0);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S3);
+    pb.load_mem(std_ram::S5);
+    pb.store_mem(std_ram::S0);
     pb.jmp("b2_hvs_blk");
 
     // Last (`f0 = 1`):
     pb.label("b2_hvs_last");
-    pb.load_abs(std_ram::S3);
-    pb.beq_imm(0, "b2_hvs_last_cont");
+    pb.load_mem(std_ram::S3);
+    pb.beq(1, "b2_hvs_last_cont");
     pb.emit_b2_compress_init_clean(std_ram::S5, Err(std_ram::S4), true, true, Err(std_ram::S0));
     pb.jmp("b2_hvs_done");
     pb.label("b2_hvs_last_cont");
     pb.emit_b2_compress_init_clean(std_ram::S5, Err(std_ram::S4), true, false, Err(std_ram::S0));
     pb.label("b2_hvs_done");
-    pb.load_abs(std_ram::S5);
-    pb.store_r0_abs(ram::RET0);
-    pb.emit_pop_ra_and_ret();
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S5);
+    pb.store_mem(ram::RET0);
+    pb.load_mem(std_ram::S15);
+    pb.mov_from_r0(3);
+    pb.ret();
 }
 
 /// Fast-path `Ext5`-slice `BLAKE2b-512` hasher using `OP_B2_FEED_VAL_PAIR` directly (zero `SPLIT_U64`!).
@@ -1044,60 +1530,66 @@ fn emit_sub_b2_hash_val_slice(pb: &mut ProgramBuilder) {
 /// Output: `RET0 = h_digest`.
 fn emit_sub_b2_hash_ext5_slice(pb: &mut ProgramBuilder) {
     pb.label("sub_b2_hash_ext5_slice");
-    pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.store_r0_abs(std_ram::S0); // dom_or_hprev
-    pb.load_abs(ram::ARG1);
-    pb.store_r0_abs(std_ram::S1); // cur_ptr
-    pb.load_abs(ram::ARG2);
-    pb.store_r0_abs(std_ram::S2); // rem_elems
+    // Leaf subroutine (`r3 = RA` saved in `S15`; zero stack overhead!).
+    pb.set_reg(1, 0);
+    pb.mov_to_r0(3);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S15);
+    pb.load_mem(ram::ARG0);
+    pb.store_mem(std_ram::S0); // dom_or_hprev
+    pb.load_mem(ram::ARG1);
+    pb.store_mem(std_ram::S1); // cur_ptr
+    pb.load_mem(ram::ARG2);
+    pb.store_mem(std_ram::S2); // rem_elems
     pb.movi(1);
-    pb.store_r0_abs(std_ram::S3); // is_first = 1
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S3); // is_first = 1
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S4); // t_lo = 0
-    pb.store_r0_abs(std_ram::S5); // buf_len = 0
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4); // t_lo = 0
+    pb.store_mem(std_ram::S5); // buf_len = 0
 
     pb.label("b2_hes_blk");
-    // Refill 20-Val buffer `BLK_W[0..20]` while `buf_len < 16` AND `rem_elems > 0`:
+    // Refill 20-Val buffer `BLK_W[0..20]` while `buf_len < 16` AND `rem_elems > 0`
+    // (zero `SPLIT_U64` — `buf_len` is strictly in `0..=19`!):
     pb.label("b2_hes_refill");
-    pb.load_abs(std_ram::S2);
-    pb.beq_imm(0, "b2_hes_refill_done");
-    pb.load_abs(std_ram::S5);
-    pb.subi(16);
-    pb.split_u64(SPLIT_MODE_U32);
-    pb.mov_to_r0(1);
-    pb.beq_imm(0, "b2_hes_refill_done"); // buf_len >= 16!
-    // Unpack next `Ext5` at `*S1` into `BLK_W[buf_len .. buf_len + 5]` (2 limbs per S9 reload!):
     pb.set_reg(1, 0);
-    pb.load_mem(std_ram::S1);
-    pb.mov_from_r0(2); // r2 = cur_ptr
-    pb.mov_from_r0(1);
-    pb.load_mem(0); // E = *cur_ptr
-    pb.set_reg(1, 0);
-    pb.store_mem(std_ram::S9);
-    pb.mov_to_r0(2);
-    pb.addi(1);
-    pb.ext5_from_r0();
-    pb.store_mem(std_ram::S1);
     pb.load_mem(std_ram::S2);
-    pb.subi(1);
-    pb.ext5_from_r0();
-    pb.store_mem(std_ram::S2);
+    pb.beq(1, "b2_hes_refill_done");
     pb.load_mem(std_ram::S5);
-    pb.mov_from_r0(2); // r2 = buf_len
+    pb.mov_from_r0(2);
+    for v in 16..=20u64 {
+        pb.movi(v);
+        pb.beq(2, "b2_hes_full"); // buf_len >= 16 -> jump straight to full block!
+    }
+    // Unpack next `Ext5` at `*S1` into `BLK_W[buf_len .. buf_len + 5]` (`r1 == 0`, `r2 = old_buf_len`!):
+    pb.mov_to_r0(2);
     pb.addi(5);
     pb.ext5_from_r0();
     pb.store_mem(std_ram::S5);
     pb.mov_to_r0(2);
     pb.addi(ram::BLK_W);
-    pb.store_r0_abs(std_ram::S10); // dst_ptr = BLK_W + old_buf_len
-    // Pair (0, 1):
-    pb.set_reg(1, 0);
-    pb.load_mem(std_ram::S9);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S10); // dst_ptr = BLK_W + old_buf_len
+    pb.load_mem(std_ram::S2);
+    pb.subi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2);
+    pb.load_mem(std_ram::S1);
+    pb.mov_from_r0(2); // r2 = cur_ptr
+    pb.addi(1);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S1);
+    pb.mov_to_r0(2);
+    pb.mov_from_r0(1);
+    pb.load_mem(0); // E = *old_cur_ptr!
+    // Unpack limbs `0, 1` immediately WITHOUT reloading `S9`!
     pb.ext5_get_limb(0);
     pb.mov_from_r0(2);
     pb.ext5_get_limb(1);
     pb.mov_from_r0(3);
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S9); // save E for limbs 2, 3, 4
     pb.load_mem(std_ram::S10);
     pb.mov_from_r0(1);
     pb.mov_to_r0(2);
@@ -1134,16 +1626,17 @@ fn emit_sub_b2_hash_ext5_slice(pb: &mut ProgramBuilder) {
     pb.jmp("b2_hes_refill");
 
     pb.label("b2_hes_refill_done");
-    // Check if `buf_len >= 16`:
-    pb.load_abs(std_ram::S5);
-    pb.subi(16);
-    pb.split_u64(SPLIT_MODE_U32);
-    pb.mov_to_r0(1);
-    pb.beq_imm(0, "b2_hes_full");
+    // `rem_elems == 0`, `r1 == 0`: check if `buf_len in {16..=20}`:
+    pb.load_mem(std_ram::S5);
+    pb.mov_from_r0(2);
+    for v in 16..=20u64 {
+        pb.movi(v);
+        pb.beq(2, "b2_hes_full");
+    }
 
     // Partial/final block (`buf_len < 16`, so `rem_elems == 0`): zero `BLK_W[buf_len..16]` in register loop!
     pb.set_reg(3, 16);
-    pb.load_abs(std_ram::S5);
+    pb.load_mem(std_ram::S5);
     pb.mov_from_r0(2); // r2 = idx
     pb.movi(0);
     pb.ext5_from_r0(); // E = 0 preserved across loop!
@@ -1158,56 +1651,68 @@ fn emit_sub_b2_hash_ext5_slice(pb: &mut ProgramBuilder) {
     pb.mov_from_r0(2);
     pb.jmp("b2_hes_zpad");
     pb.label("b2_hes_zpad_done");
-    pb.load_abs(std_ram::S5);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S5);
     pb.scale_r0(8, 0);
     pb.mov_from_r0(2);
-    pb.load_abs(std_ram::S4);
+    pb.load_mem(std_ram::S4);
     pb.add_r(2);
-    pb.store_r0_abs(std_ram::S4);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4);
     pb.movi(1);
-    pb.store_r0_abs(std_ram::S8); // is_last = 1
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S8); // is_last = 1
     pb.jmp("b2_hes_emit");
 
     // Full block (`buf_len >= 16`): `t_lo += 128`, `is_last = (buf_len == 16 && rem_elems == 0)`:
     pb.label("b2_hes_full");
-    pb.load_abs(std_ram::S4);
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S4);
     pb.addi(128);
-    pb.store_r0_abs(std_ram::S4);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S4);
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S8); // is_last = 0
-    pb.load_abs(std_ram::S5);
-    pb.bne_imm(16, "b2_hes_emit");
-    pb.load_abs(std_ram::S2);
-    pb.bne_imm(0, "b2_hes_emit");
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S8); // is_last = 0
+    pb.load_mem(std_ram::S5);
+    pb.mov_from_r0(2);
+    pb.movi(16);
+    pb.bne(2, "b2_hes_emit");
+    pb.load_mem(std_ram::S2);
+    pb.bne(1, "b2_hes_emit");
     pb.movi(1);
-    pb.store_r0_abs(std_ram::S8); // is_last = 1
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S8); // is_last = 1
 
     pb.label("b2_hes_emit");
-    pb.emit_alloc_b2_h();
-    pb.store_r0_abs(std_ram::S6); // h_cur
+    pb.emit_alloc_b2_h(); // r0 = h_cur, r1 == 0!
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S6); // h_cur
     pb.scale_r0(8, 0);
-    pb.store_r0_abs(std_ram::S7); // pair_base = 8 * h_cur
-    // Unrolled 8× `OP_B2_FEED_VAL_PAIR(S7 + p, BLK_W[2*p], BLK_W[2*p+1])` (80 steps/block!):
+    pb.mov_from_r0(3); // r3 = pair_id
+    // Unrolled 8× `OP_B2_FEED_VAL_PAIR(r3++, BLK_W[2*p], BLK_W[2*p+1])` (68 steps/block!):
     for p in 0..8u64 {
-        pb.set_reg(1, 0);
+        if p > 0 {
+            pb.set_reg(1, 0);
+        }
         pb.load_mem(ram::BLK_W + 2 * p + 1); // r0 = w1
         pb.mov_from_r0(2); // r2 = w1
-        pb.load_mem(std_ram::S7); // r0 = pair_base
-        if p > 0 {
-            pb.addi(p);
-        }
-        pb.mov_from_r0(3); // r3 = pair_id
         pb.load_mem(ram::BLK_W + 2 * p); // r0 = w0
         pb.mov_from_r0(1); // r1 = w0
         pb.mov_to_r0(3); // r0 = pair_id (r1 = w0, r2 = w1!)
         pb.b2_feed_val_pair();
+        if p < 7 {
+            pb.addi(1);
+            pb.mov_from_r0(3);
+        }
     }
 
-    pb.load_abs(std_ram::S8);
-    pb.bne_imm(0, "b2_hes_comp_last");
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S8);
+    pb.bne(1, "b2_hes_comp_last");
     // Non-final (`f0 = 0`):
-    pb.load_abs(std_ram::S3);
-    pb.beq_imm(0, "b2_hes_mid_cont");
+    pb.load_mem(std_ram::S3);
+    pb.beq(1, "b2_hes_mid_cont");
     pb.emit_b2_compress_init_clean(std_ram::S6, Err(std_ram::S4), false, true, Err(std_ram::S0));
     pb.jmp("b2_hes_shift");
     pb.label("b2_hes_mid_cont");
@@ -1219,27 +1724,32 @@ fn emit_sub_b2_hash_ext5_slice(pb: &mut ProgramBuilder) {
         pb.load_mem(ram::BLK_W + 16 + j);
         pb.store_mem(ram::BLK_W + j);
     }
-    pb.load_abs(std_ram::S5);
+    pb.load_mem(std_ram::S5);
     pb.subi(16);
-    pb.store_r0_abs(std_ram::S5);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S5);
     pb.movi(0);
-    pb.store_r0_abs(std_ram::S3); // is_first = 0
-    pb.load_abs(std_ram::S6);
-    pb.store_r0_abs(std_ram::S0); // dom_or_hprev = h_cur
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S3); // is_first = 0
+    pb.load_mem(std_ram::S6);
+    pb.store_mem(std_ram::S0); // dom_or_hprev = h_cur
     pb.jmp("b2_hes_blk");
 
     // Final (`f0 = 1`):
     pb.label("b2_hes_comp_last");
-    pb.load_abs(std_ram::S3);
-    pb.beq_imm(0, "b2_hes_last_cont");
+    pb.load_mem(std_ram::S3);
+    pb.beq(1, "b2_hes_last_cont");
     pb.emit_b2_compress_init_clean(std_ram::S6, Err(std_ram::S4), true, true, Err(std_ram::S0));
     pb.jmp("b2_hes_done");
     pb.label("b2_hes_last_cont");
     pb.emit_b2_compress_init_clean(std_ram::S6, Err(std_ram::S4), true, false, Err(std_ram::S0));
     pb.label("b2_hes_done");
-    pb.load_abs(std_ram::S6);
-    pb.store_r0_abs(ram::RET0);
-    pb.emit_pop_ra_and_ret();
+    pb.set_reg(1, 0);
+    pb.load_mem(std_ram::S6);
+    pb.store_mem(ram::RET0);
+    pb.load_mem(std_ram::S15);
+    pb.mov_from_r0(3);
+    pb.ret();
 }
 
 /* ============================================================================
@@ -1580,24 +2090,40 @@ fn emit_sub_challenger(
         pb.emit_pop_ra_and_ret();
 
         // `sub_v7ch_observe_val`: input `ARG0 = val`.
+        // Leaf tail-call into `sub_b2_push_val` whenever `CH_DIRTY != 0`!
         pb.label("sub_v7ch_observe_val");
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::CH_DIRTY);
+        pb.beq(1, "v7ch_ov_slow");
+        pb.jmp("sub_b2_push_val");
+        pb.label("v7ch_ov_slow");
         pb.emit_push_ra();
-        pb.load_abs(ram::ARG0);
-        pb.store_r0_abs(ram::CH_S0);
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::ARG0);
+        pb.store_mem(ram::CH_S0);
         pb.jal("sub_v7ch_begin");
-        pb.load_abs(ram::CH_S0);
-        pb.store_r0_abs(ram::ARG0);
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::CH_S0);
+        pb.store_mem(ram::ARG0);
         pb.jal("sub_b2_push_val");
         pb.emit_pop_ra_and_ret();
 
         // `sub_v7ch_observe_ext5`: input `ARG0 = ext5`.
+        // Leaf tail-call into `sub_b2_push_ext5` whenever `CH_DIRTY != 0`!
         pb.label("sub_v7ch_observe_ext5");
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::CH_DIRTY);
+        pb.beq(1, "v7ch_oe_slow");
+        pb.jmp("sub_b2_push_ext5");
+        pb.label("v7ch_oe_slow");
         pb.emit_push_ra();
-        pb.load_abs(ram::ARG0);
-        pb.store_abs(ram::CH_S0);
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::ARG0);
+        pb.store_mem(ram::CH_S0);
         pb.jal("sub_v7ch_begin");
-        pb.load_abs(ram::CH_S0);
-        pb.store_abs(ram::ARG0);
+        pb.set_reg(1, 0);
+        pb.load_mem(ram::CH_S0);
+        pb.store_mem(ram::ARG0);
         pb.jal("sub_b2_push_ext5");
         pb.emit_pop_ra_and_ret();
 
@@ -1749,42 +2275,97 @@ fn emit_sub_challenger(
     pb.emit_pop_ra_and_ret();
 
     // `sub_ch_sample_bits`: input `MEM[ARG0] = bits` (`0..=32`) -> returns `w & ((1<<bits)-1)` in `ram::RET0`.
+    // Uses `SPLIT_U64(BYTE)` while `rem_bits >= 8`, then `SPLIT_U64(BIT)` for the `0..7` tail (5× faster!).
     pb.label("sub_ch_sample_bits");
     pb.emit_push_ra();
-    pb.load_abs(ram::ARG0);
-    pb.bne_imm(0, "ch_sbits_nonzero");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::ARG0);
+    pb.bne(1, "ch_sbits_nonzero");
     pb.movi(0);
-    pb.store_r0_abs(ram::RET0);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::RET0);
     pb.jmp("ch_sbits_done");
     pb.label("ch_sbits_nonzero");
-    pb.store_r0_abs(ram::STD_S5); // rem_bits (preserved across squeeze_block!)
+    pb.store_mem(ram::STD_S5); // rem_bits (preserved across squeeze_block!)
     pb.jal("sub_ch_sample_u64");
-    pb.load_abs(ram::RET0);
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::RET0);
     pb.ext5_get_limb(0);
-    pb.store_r0_abs(std_ram::S1); // cur = lo32
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S1); // cur = lo32
+    pb.load_mem(ram::STD_S5);
+    pb.mov_from_r0(2);
+    pb.movi(32);
+    pb.bne(2, "ch_sbits_init");
+    pb.load_mem(std_ram::S1);
+    pb.store_mem(ram::RET0);
+    pb.jmp("ch_sbits_done");
+    pb.label("ch_sbits_init");
     pb.movi(0);
-    pb.store_r0_abs(ram::RET0); // acc = 0
+    pb.ext5_from_r0();
+    pb.store_mem(ram::RET0); // acc = 0
     pb.movi(1);
-    pb.store_r0_abs(std_ram::S2); // pow2 = 1
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2); // pow2 = 1
+    // Byte loop (`rem_bits >= 8`):
+    pb.label("ch_sbits_bloop");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::STD_S5);
+    pb.subi(8);
+    pb.split_u64(SPLIT_MODE_U32);
+    pb.movi(0);
+    pb.bne(1, "ch_sbits_loop");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::STD_S5);
+    pb.subi(8);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::STD_S5);
+    pb.load_mem(std_ram::S1);
+    pb.split_u64(SPLIT_MODE_BYTE); // r0 = byte, r1 = cur >> 8
+    pb.mov_from_r0(2); // r2 = byte
+    pb.mov_to_r0(1);
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S1);
+    pb.load_mem(std_ram::S2);
+    pb.mul_r(2); // byte * pow2
+    pb.mov_from_r0(2);
+    pb.load_mem(ram::RET0);
+    pb.add_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::RET0);
+    pb.set_reg(2, 256);
+    pb.load_mem(std_ram::S2);
+    pb.mul_r(2);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2);
+    pb.jmp("ch_sbits_bloop");
+    // Bit tail (`0..7` remaining bits):
     pb.label("ch_sbits_loop");
-    pb.load_abs(ram::STD_S5);
-    pb.beq_imm(0, "ch_sbits_done");
+    pb.set_reg(1, 0);
+    pb.load_mem(ram::STD_S5);
+    pb.beq(1, "ch_sbits_done");
     pb.subi(1);
-    pb.store_r0_abs(ram::STD_S5);
-    pb.load_abs(std_ram::S1);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::STD_S5);
+    pb.load_mem(std_ram::S1);
     pb.split_u64(SPLIT_MODE_BIT); // r0 = bit, r1 = cur >> 1
     pb.mov_from_r0(2); // r2 = bit
     pb.mov_to_r0(1);
-    pb.store_r0_abs(std_ram::S1);
-    pb.load_abs(std_ram::S2); // r0 = pow2
-    pb.mul_r(2); // r0 = bit * pow2
+    pb.ext5_from_r0();
+    pb.set_reg(1, 0);
+    pb.store_mem(std_ram::S1);
+    pb.load_mem(std_ram::S2);
+    pb.mul_r(2);
     pb.mov_from_r0(2);
-    pb.load_abs(ram::RET0);
+    pb.load_mem(ram::RET0);
     pb.add_r(2);
-    pb.store_r0_abs(ram::RET0);
-    pb.load_abs(std_ram::S2);
+    pb.ext5_from_r0();
+    pb.store_mem(ram::RET0);
+    pb.load_mem(std_ram::S2);
     pb.scale_r0(2, 0);
-    pb.store_r0_abs(std_ram::S2);
+    pb.ext5_from_r0();
+    pb.store_mem(std_ram::S2);
     pb.jmp("ch_sbits_loop");
     pb.label("ch_sbits_done");
     pb.emit_pop_ra_and_ret();

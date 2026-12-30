@@ -5322,15 +5322,18 @@ pub(crate) fn quotient_eval_regenerated(
     // when headroom permits so regenerated sources run 1 IDFT instead of 4-8!
     let mut coeff_holds: Vec<recompute::ShiftedCoeffsHold> = Vec::new();
     if next_step > 1 {
-        let block_reserve = quotient_regenerated_block_bytes(&[main, stage2])
+        let active_sources: Vec<QuotientBlockSource<'_>> =
+            [preprocessed, Some(main), Some(stage2)].into_iter().flatten().collect();
+        let block_reserve = quotient_regenerated_block_bytes(&active_sources)
             .saturating_add(
                 quotient_size
                     .saturating_mul(ext_degree)
                     .saturating_mul(size_of::<Goldilocks>()),
             )
             .saturating_add(quotient_plan.scratch_bytes())
+            .saturating_add(4usize << 30)
             .saturating_add(minimum_free_bytes());
-        for src in [preprocessed, Some(main), Some(stage2)].into_iter().flatten() {
+        for src in active_sources {
             if let QuotientBlockSource::Regenerated(r) = src {
                 let (free, _) = device_memory_info(dft.device_id);
                 if let Some(hold) = r.hold_shifted_coeffs(free.saturating_sub(block_reserve)) {
@@ -8514,6 +8517,30 @@ pub(crate) fn host_spill_headroom(device_id: i32, needed_bytes: usize) -> bool {
     let safety_floor = (total / 3).max(64usize << 30);
     let usable = avail.saturating_sub(safety_floor);
     needed_bytes <= usable && needed_bytes <= total / 2
+}
+
+/// Best-effort purge of host allocator arenas (`mi_collect(true)` if mimalloc
+/// is linked + `malloc_trim(0)` on glibc Linux) at heavy phase boundaries so
+/// freed multi-GiB trace/panel slabs return to the OS before the next phase.
+pub(crate) fn trim_host_heaps() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        use std::ffi::{c_char, c_void};
+        use std::sync::{Mutex, PoisonError};
+        unsafe extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        static TRIM_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TRIM_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mi_collect = unsafe { dlsym(std::ptr::null_mut(), c"mi_collect".as_ptr()) };
+        if !mi_collect.is_null() {
+            // SAFETY: `mi_collect` has C signature `void mi_collect(bool force)`.
+            let collect: unsafe extern "C" fn(bool) = unsafe { std::mem::transmute(mi_collect) };
+            unsafe { collect(true) };
+        }
+        let _ = unsafe { malloc_trim(0) };
+    }
 }
 
 pub(crate) fn memory_diagnostics_enabled() -> bool {

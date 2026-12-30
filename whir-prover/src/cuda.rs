@@ -2110,7 +2110,6 @@ impl CudaContext {
         let len = cn[0].len();
         assert_eq!(len, 1usize << r_cur.len());
         let mut d_vecs = GpuBuf::<RawExt5>::alloc(self.device, 9 * len)?;
-        let d_vecs_tmp = GpuBuf::<RawExt5>::alloc(self.device, 9 * (len / 2))?;
 
         let raw_r: Vec<RawExt5> = r_cur.iter().copied().map(ext5_to_raw).collect();
         check_cuda(
@@ -2124,6 +2123,11 @@ impl CudaContext {
             },
             "whir_cuda_eq_table(gkr_4ary)",
         )?;
+
+        // Allocate `d_vecs_tmp` AFTER `whir_cuda_eq_table` releases its transient
+        // device scratch buffer so peak VRAM stays ~5.1 GiB lower on `m = 27`
+        // (especially in single-process `Hop 2.5 -> Hop 3` pipelines).
+        let d_vecs_tmp = GpuBuf::<RawExt5>::alloc(self.device, 9 * (len / 2))?;
 
         for (c, (n_col, d_col)) in cn.iter().zip(cd.iter()).enumerate() {
             let raw_n: Vec<RawExt5> = n_col.par_iter().copied().map(ext5_to_raw).collect();

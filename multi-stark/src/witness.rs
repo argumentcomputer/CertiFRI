@@ -24,6 +24,13 @@ pub trait TraceGenerator<F: Field>: Send + Sync {
         None
     }
 
+    /// Optional zero-copy [`Arc`] handle to an underlying immutable host matrix
+    /// so host-backed `RecomputeLde` commits can share multi-GiB matrices
+    /// without cloning them into a second host allocation.
+    fn as_host_matrix_arc(&self) -> Option<Arc<RowMajorMatrix<F>>> {
+        None
+    }
+
     /// Fill a device tile synchronously on its owning device and calling stream.
     #[cfg(feature = "cuda")]
     fn write_device_rows(&self, output: crate::cuda::DeviceTraceView<'_>) -> Result<(), String>;

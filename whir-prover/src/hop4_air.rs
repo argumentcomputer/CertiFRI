@@ -528,20 +528,27 @@ fn prove_gkr_logup_4ary_transparent<A: AirSpec>(
             }
             #[cfg(feature = "cuda")]
             let gpu_res = if let Some(ctx) = cuda_ctx.filter(|_| len >= 2 * crate::cuda::GPU_SUMCHECK_MIN_PAIRS) {
-                let mut st = ctx
-                    .init_gkr_4ary_state(&r_cur, &cn, &cd)
-                    .expect("CUDA init_gkr_4ary_state failed");
-                let mut u_l = Vec::with_capacity(l);
-                for _ in 0..l {
-                    let evals = st.eval_round(lam).expect("CUDA gkr_4ary eval_round failed");
-                    let coeffs = interpolate_small_nodes(&evals);
-                    let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
-                    claim = next_claim;
-                    u_l.push(alpha);
-                    st.fold_lsb(alpha).expect("CUDA gkr_4ary fold_lsb failed");
+                match ctx.init_gkr_4ary_state(&r_cur, &cn, &cd) {
+                    Ok(mut st) => {
+                        let mut u_l = Vec::with_capacity(l);
+                        for _ in 0..l {
+                            let evals = st.eval_round(lam).expect("CUDA gkr_4ary eval_round failed");
+                            let coeffs = interpolate_small_nodes(&evals);
+                            let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, writer, ch);
+                            claim = next_claim;
+                            u_l.push(alpha);
+                            st.fold_lsb(alpha).expect("CUDA gkr_4ary fold_lsb failed");
+                        }
+                        let (_eq_v, on, od) = st.finish_scalars().expect("CUDA gkr_4ary finish failed");
+                        Some((u_l, on.to_vec(), od.to_vec()))
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[whir-cuda] gkr_4ary layer len={len} VRAM tight ({e}); falling back to CPU for this layer"
+                        );
+                        None
+                    }
                 }
-                let (_eq_v, on, od) = st.finish_scalars().expect("CUDA gkr_4ary finish failed");
-                Some((u_l, on.to_vec(), od.to_vec()))
             } else {
                 None
             };

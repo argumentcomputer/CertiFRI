@@ -70,26 +70,26 @@ pub const HOP4A_VK_DIGEST_DOMAIN: &[u8; 19] = b"ix/whir/hop4avk/v2\0";
 /// Pinned production `Hop 4` direct `Shard1` (`m_3=24, b0=8`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
 pub const HOP4_DIRECT_SHARD1_PHASE_LUT_LEN: usize = 2_000;
 pub const HOP4_DIRECT_SHARD1_DAG_LEN: usize = 3_488;
-pub const HOP4_DIRECT_SHARD1_MEM_SIZE: usize = 6_988;
-pub const HOP4_DIRECT_SHARD1_DAG_DIGEST64_HEX: &str = "4b18282ed3d43b302c51e14ded97f613a6454cfa99870d5463dbd5eaa1447afeabe2b6b5695a8dea2e3c34e005239370db4f3b9599df0a7505445592bc79ef9c";
+pub const HOP4_DIRECT_SHARD1_MEM_SIZE: usize = 7_564;
+pub const HOP4_DIRECT_SHARD1_DAG_DIGEST64_HEX: &str = "c7bf0ec4ab3c69c2dace04eb745c1421ccb3ee80334cefd3c0f115e22c54d302c2ee159e69ee90e8fa8c53c5713ed66a049bab01de4fa670ff001b6fbe369456";
 
 /// Pinned production `Hop 4` direct `Shards5` (`m_3=26, b0=5`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
 pub const HOP4_DIRECT_SHARDS5_PHASE_LUT_LEN: usize = 2_000;
-pub const HOP4_DIRECT_SHARDS5_DAG_LEN: usize = 3_512;
-pub const HOP4_DIRECT_SHARDS5_MEM_SIZE: usize = 8_524;
-pub const HOP4_DIRECT_SHARDS5_DAG_DIGEST64_HEX: &str = "23b3959e827d68dee0fddaf327fd5a2d73a8918e099d86689b473520d6d6205830109fd360028fc4696f0761b631703ff6739a0e4dddee70a26b449ab85f9b18";
+pub const HOP4_DIRECT_SHARDS5_DAG_LEN: usize = 3_520;
+pub const HOP4_DIRECT_SHARDS5_MEM_SIZE: usize = 9_100;
+pub const HOP4_DIRECT_SHARDS5_DAG_DIGEST64_HEX: &str = "1c23d4f1ddd4d24d9a81dd13f5d31f09170348f880720cdc482252953ace9dddb177a96c03454e10d7a2ae750b3bf42fece63f77a0aa53fb648f88fb7ff01ea6";
 
 /// Pinned production `Hop 4` direct `Shards8` (`m_3=27, b0=5`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
 pub const HOP4_DIRECT_SHARDS8_PHASE_LUT_LEN: usize = 2_000;
-pub const HOP4_DIRECT_SHARDS8_DAG_LEN: usize = 3_528;
-pub const HOP4_DIRECT_SHARDS8_MEM_SIZE: usize = 8_524;
-pub const HOP4_DIRECT_SHARDS8_DAG_DIGEST64_HEX: &str = "ec60bdfa2749385da6c0716b7c51efafa86d3651ba606c00d499c3fc1cde3ac5d3f2754a67a73fe5ef859aa99978059861f674e5faab18c347418873f1cad2b7";
+pub const HOP4_DIRECT_SHARDS8_DAG_LEN: usize = 3_536;
+pub const HOP4_DIRECT_SHARDS8_MEM_SIZE: usize = 9_100;
+pub const HOP4_DIRECT_SHARDS8_DAG_DIGEST64_HEX: &str = "19d30106482f53304dfeead60953676300dd042a5d6ab0eb0638ac8447e109fa3d2c9cc5b6c84826225571f858e34bc4fb89b61b1731b5c379e86933a8b74161";
 
 /// Pinned production `Hop 4b` bridged (`Shards8` -> `Hop 4a m=24 v7-J`) `WhirVerAir` metadata & `innerDagDigest64` (`§8.7`).
 pub const HOP4B_BRIDGED_SHARDS8_V7J_PHASE_LUT_LEN: usize = 2_006;
-pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_LEN: usize = 8_688;
-pub const HOP4B_BRIDGED_SHARDS8_V7J_MEM_SIZE: usize = 6_988;
-pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_DIGEST64_HEX: &str = "1048549a53d0afe0ddc3b2bcb89c4225ceea08e2727de3035b532c9bb413dee96a679274d762ef649feb312b9ac6b32fe91ba12fe2d9cab870b1aee94495d870";
+pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_LEN: usize = 8_696;
+pub const HOP4B_BRIDGED_SHARDS8_V7J_MEM_SIZE: usize = 7_564;
+pub const HOP4B_BRIDGED_SHARDS8_V7J_DAG_DIGEST64_HEX: &str = "e69fe7c6aeb46a43d2934ada36b5668a238002794881f9b3de2375339d8b54891fa099cc2de7f82ad73f744da01ec2b5aba3f91813b9deb35d1812eaaf7f37b2";
 
 /// Computes canonical `hop4aVkDigest64 = WHIR_TX_INIT(b"ix/whir/hop4avk/v2\0" ||
 /// hop4a_params.encode_seed_header(F9 04, 0) || innerVkDigest64 || hop3VkDigest64)`.
@@ -348,8 +348,10 @@ mod h4m {
     pub(super) const GLUED_Y: u64 = GLUED_COEFF + MAX_GLUED;
     pub(super) const GLUED_START: u64 = GLUED_Y + MAX_GLUED;
 
-    // WHIR round buffers (`<= 160` queries, `<= 512` residual):
-    pub(super) const MAX_QUERIES: u64 = 160;
+    // WHIR round buffers (`< 256` matches `SPLIT_MODE_BYTE` range check in
+    // `whir_u_loop` & `whir_map_loop`, eliminating `T0 in [160, 255]` aliasing
+    // into `LEAF_FV` / `LEAF_Y` / `NODES` — P0-2 fix `#1476`!; `<= 512` residual):
+    pub(super) const MAX_QUERIES: u64 = 256;
     pub(super) const MAX_RESIDUAL: u64 = 512;
     pub(super) const RESIDUAL: u64 = GLUED_START + MAX_GLUED;
     pub(super) const QUERIES: u64 = RESIDUAL + MAX_RESIDUAL;
@@ -360,7 +362,7 @@ mod h4m {
     pub(super) const LEAF_Y: u64 = LEAF_FV + MAX_QUERIES;
 
     // Pruned Merkle DAG nodes (`NODES` placed at end of RAM!):
-    pub(super) const NODES: u64 = LEAF_Y + MAX_QUERIES; // 4340
+    pub(super) const NODES: u64 = LEAF_Y + MAX_QUERIES; // 5004
 }
 
 /* ============================================================================
@@ -867,6 +869,24 @@ pub fn build_hop4_whir_ver(
     assert!(
         inner_params.final_log_len <= 9,
         "WhirVerAir expects fln <= 9 (<= 512 residual)"
+    );
+    assert!(
+        inner_params.queries.iter().all(|&q| (q as u64) < h4m::MAX_QUERIES),
+        "WhirVerAir expects every round query count < MAX_QUERIES ({})",
+        h4m::MAX_QUERIES
+    );
+    let total_glued_slots: u64 = 1u64
+        + inner_params.ood_samples as u64
+        + inner_params
+            .queries
+            .iter()
+            .take(inner_params.queries.len().saturating_sub(1))
+            .map(|&q| q as u64 + inner_params.ood_samples as u64)
+            .sum::<u64>();
+    assert!(
+        total_glued_slots <= h4m::MAX_GLUED,
+        "WhirVerAir glued claim slots ({total_glued_slots}) exceed MAX_GLUED ({})",
+        h4m::MAX_GLUED
     );
 
     let m_in = inner_params.log_n;
@@ -3917,6 +3937,7 @@ pub fn prove_hop4_bridged_zk_seeded(
     let cols_4a = air_4a.build_witness_trace(hop3_proof, hop4a_params.log_n)?;
     let (hop4a_proof, _root_4a, _stats_4a) =
         prove_air_transparent(&air_4a, hop4a_params, &cols_4a, backend, panel_cols);
+    drop(cols_4a);
     #[cfg(test)]
     verify_air_transparent(&air_4a, hop4a_params, &hop4a_proof)
         .expect("Hop 4a proof must verify before Hop 4b");

@@ -8168,27 +8168,39 @@ static int coset_lde_create(
     const size_t input_bytes=input_elements*sizeof(uint64_t);
     const bool prof = s1_profile_enabled();
     uint64_t t0 = prof ? monotonic_ns() : 0;
+    bool in_place_no_trace = false;
     status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->values),
                                     output_elements * sizeof(uint64_t));
     if (status == cudaSuccess) {
         status = cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&lde->trace_values),
                                         input_elements * sizeof(uint64_t));
+        if (status == cudaErrorMemoryAllocation && added_bits == 0 && writer == nullptr) {
+            // In-place 1x coset LDE fallback when double-buffering `trace_values` + `values`
+            // exceeds device VRAM (e.g. wide Hop 2.5 circuits): `multi_stark_sppark_coset_lde`
+            // processes disjoint column panels through scratch, so `trace == values` is exact.
+            (void)cudaGetLastError();
+            lde->trace_values = nullptr;
+            lde->trace_height = 0;
+            in_place_no_trace = true;
+            status = cudaSuccess;
+        }
     }
-    if (status == cudaSuccess) lde->trace_height = height;
+    if (status == cudaSuccess && !in_place_no_trace) lde->trace_height = height;
     if (prof) {
         const uint64_t t1 = monotonic_ns();
         s1_prof_add(0, t1 - t0);
         t0 = t1;
     }
 
+    uint64_t* upload_dst = in_place_no_trace ? lde->values : lde->trace_values;
     if (status == cudaSuccess) {
         if (writer) {
             status = static_cast<cudaError_t>(
-                writer(context, device_id, lde->trace_values, 0, height));
+                writer(context, device_id, upload_dst, 0, height));
         } else if (input_bytes >= (size_t(256) << 10)) {
-            status = staged_upload(lde->trace_values, input, input_bytes);
+            status = staged_upload(upload_dst, input, input_bytes);
         } else {
-            status = cudaMemcpyAsync(lde->trace_values, input,
+            status = cudaMemcpyAsync(upload_dst, input,
                                      input_bytes,
                                      cudaMemcpyHostToDevice,
                                      cudaStreamPerThread);
@@ -8200,7 +8212,7 @@ static int coset_lde_create(
         t0 = t1;
     }
     if (status == cudaSuccess)
-        status = coset_lde(device_id, lde->trace_values, lde->values, height, width, extended_height, plan);
+        status = coset_lde(device_id, upload_dst, lde->values, height, width, extended_height, plan);
     if (prof) {
         const uint64_t t1 = monotonic_ns();
         s1_prof_add(3, t1 - t0);
@@ -8991,13 +9003,21 @@ extern "C" int multi_stark_cuda_lde_copy_to_host(int device_id,
         return static_cast<int>(status);
     }
     const ResidentLde* lde = static_cast<const ResidentLde*>(handle);
+    const uint64_t* src = lde->values;
+    if (src == nullptr) {
+        if (lde->trace_values == nullptr || lde->trace_col_stride != 0 ||
+            lde->trace_height != lde->height) {
+            return static_cast<int>(cudaErrorInvalidValue);
+        }
+        src = lde->trace_values;
+    }
     const size_t bytes = lde->height * lde->width * sizeof(uint64_t);
     if (bytes >= (size_t(8) << 20)) {
-        return static_cast<int>(staged_download(output, lde->values, bytes));
+        return static_cast<int>(staged_download(output, src, bytes));
     }
     HostRegistration registered_output(
         output, bytes);
-    status = cudaMemcpy(output, lde->values,
+    status = cudaMemcpy(output, src,
                         bytes,
                         cudaMemcpyDeviceToHost);
     return static_cast<int>(status);
@@ -16591,6 +16611,9 @@ extern "C" int multi_stark_cuda_trace_to_shifted_coeffs_in_place(
         !plan_matches(plan, source->trace_height, source->width, source->trace_height)) {
         return static_cast<int>(cudaErrorInvalidValue);
     }
+    if (source->trace_col_stride != 0) {
+        return static_cast<int>(cudaErrorInvalidValue);
+    }
     cudaError_t status = cudaSetDevice(device_id);
     if (status != cudaSuccess) return static_cast<int>(status);
     const uint64_t* powers = nullptr;
@@ -16599,8 +16622,7 @@ extern "C" int multi_stark_cuda_trace_to_shifted_coeffs_in_place(
         const size_t height = source->trace_height;
         const size_t bytes = height * source->width * sizeof(uint64_t);
         uint64_t* cm_buf = nullptr;
-        if (source->trace_col_stride == 0 &&
-            cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&cm_buf), bytes) ==
+        if (cuda_malloc_retry_trim(device_id, reinterpret_cast<void**>(&cm_buf), bytes) ==
                 cudaSuccess) {
             status = static_cast<cudaError_t>(multi_stark_sppark_idft_shift_colmajor(
                 device_id, source->trace_values, cm_buf, plan, powers));

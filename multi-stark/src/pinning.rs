@@ -315,7 +315,7 @@ where
     /// not zero, and for every height it is outside the trace domain and
     /// outside the coset the PCS commits the trace's columns on (the trace
     /// domain's disjoint coset of the blown-up size).
-    pub(crate) fn pinning_point_ok(
+    pub fn pinning_point_ok(
         &self,
         point: SC::Challenge,
         log_degrees: impl IntoIterator<Item = usize>,

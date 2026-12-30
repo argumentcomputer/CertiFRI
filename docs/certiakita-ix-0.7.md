@@ -662,21 +662,28 @@ further. Generate and independently validate missing rows such as 20
 before claiming a continuous range. A verified scalar fixture alone
 does not establish upstream proof replay.
 
-### Gate 4 commitment benchmark
+### Gate 4 prover benchmark
 
-The [CUDA prototype](../akita-gpu/README.md) exercises A, B, F1 and F2 for
-the pinned 14-variable row. On an RTX PRO 6000 Blackwell Server Edition,
-51 warm samples gave a median 0.156090 ms per commitment including copies,
-or 0.305371 ms for eight. Setup and allocation cost 14.652 ms separately
-on the single-table run. The independent integer oracle matched all 13,968
-output coefficients across three test cases. Rust matched all three
-commitments. Memcheck and racecheck found no errors or hazards.
+The [Blackwell benchmark](../akita-gpu/README.md) now retains opening state
+and generates complete fp128 proofs. CUDA computes A, B, F1 and F2, dense
+and recursive witness folds, direct range sum-checks and large lane
+reductions. The pinned Rust implementation handles the rest of the proof,
+including Fiat–Shamir and verification. CPU and hybrid outputs matched
+byte for byte on deterministic tables at 14, 20, 24, 26 and 28 variables.
 
-The GPU benchmark returns 256 public bytes. The Rust backend also returns
-private state for opening. Measure the cost of retaining those intermediates
-and generating openings before estimating end-to-end savings. The measured
-row is smaller than the proposed Ix traces. The verified code path remains
-independent of CUDA.
+At 28 variables the upstream BLAKE2b-512 transcript produced a 75,490-byte
+PCS opening. On the same host the median time to commit and open was
+1.069 s with CUDA and 2.634 s with CPU only, over five warm runs after
+setup and source import. This used the upstream quickstart session tag.
+The 20-variable test uses the separately pinned
+`fp128_dense_recursive` schedule. Its 178,980-byte opening exceeds the
+entire Ix byte budget. The missing 20-variable standalone dense row is
+still open. WHIR's `m` and the Akita table's variable count are independent.
+
+These sizes cover a single synthetic PCS opening. An Ix measurement must
+include the actual verifier trace, all claims, reduction messages and
+outer framing. The CUDA kernels have no Lean correctness proof and are
+outside the verifier dependency graph.
 
 ### Gate 5 scope
 

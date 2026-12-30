@@ -70,10 +70,12 @@ Full upstream verification, binding and knowledge soundness remain open.
 See the [proof map](docs/certiakita-plan.md), [Ix 0.7 routes](docs/certiakita-ix-0.7.md)
 and [requirements for QROM certification](docs/certiakita-qrom.md).
 
-The [optional CUDA benchmark](akita-gpu/README.md) computes the public
-commitment for the same 14-variable row. It checks four stages against
-an independent integer implementation and checks the final payload
-against Rust. The timings exclude opening generation. The GPU code is
+The [optional CUDA benchmark](akita-gpu/README.md) generates complete
+single-polynomial fp128 commitments and openings at 14, 20, 24, 26 and
+28 variables. It checks proof bytes against the pinned Rust prover and
+uses its stock verifier for both Keccak and BLAKE2b-512. The 20-variable
+row uses the recursive catalog and exceeds 100,000 bytes.
+CUDA accelerates the prover only and remains
 outside the Lean proof and verifier dependencies.
 
 The table binds its least significant bit first. In this small example

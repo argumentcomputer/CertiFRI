@@ -1,6 +1,189 @@
-# Akita fp128 commitment benchmark
+# Akita fp128 prover benchmarks
 
-This standalone prototype computes the 256-byte commitment payload for
+The hybrid prover commits to one dense polynomial, retains the private
+opening state and generates a complete Akita opening. It supports the pinned
+14, 20, 24, 26 and 28 variable schedules. The driver compares against a
+separate CPU build of Akita `3bb2915cf2d9064ce027b0d491f6df9517d7f5a6`.
+The unmodified Rust verifier checks the proof, then rejects a changed
+evaluation and a one-bit change to the proof.
+
+These are public synthetic inputs. The benchmark has no side-channel
+guarantee. The CUDA code is outside the Lean proof and verifier. There is
+no Ix envelope, zkML computation or WHIR privacy layer in this measurement.
+
+## Commitment and opening results
+
+One host used an RTX PRO 6000 Blackwell Server Edition, driver 620.70.10,
+CUDA 13.5, a Xeon Platinum 8559C and 16 Rayon threads. Rust 1.99.1 built
+both executables with the release profile. The table uses the default
+upstream Keccak transcript. Times are milliseconds. Each row gives the
+median of five warm samples after one cold run for each executable.
+The cold column records that first hybrid run, including CUDA initialization.
+Each total is the median of the per-run sums of commitment and opening.
+
+| nv | Input | Proof bytes | CPU total | CUDA commit | Hybrid open | Hybrid total | Speedup | Cold hybrid |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 14 | 256 KiB | 68,826 | 90.210 | 2.956 | 81.781 | 84.737 | 1.06× | 352.003 |
+| 20 | 16 MiB | 178,961 | 89.035 | 5.985 | 68.303 | 74.177 | 1.20× | 225.801 |
+| 24 | 256 MiB | 73,514 | 391.362 | 42.547 | 214.056 | 257.415 | 1.52× | 479.416 |
+| 26 | 1 GiB | 75,044 | 893.664 | 145.016 | 297.334 | 442.914 | 2.02× | 668.917 |
+| 28 | 4 GiB | 75,563 | 2,614.727 | 550.583 | 519.183 | 1,069.427 | 2.44× | 1,324.283 |
+
+The same experiment with the **upstream BLAKE2b-512** transcript kept
+the commitments identical. The proof digests and lengths changed.
+
+| nv | Proof bytes | CPU total | CUDA commit | Hybrid open | Hybrid total | Speedup | Cold hybrid |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 14 | 68,787 | 88.612 | 3.012 | 84.189 | 87.249 | 1.02× | 350.439 |
+| 20 | 178,980 | 89.431 | 6.155 | 69.072 | 75.333 | 1.19× | 227.999 |
+| 24 | 73,540 | 390.887 | 41.400 | 216.013 | 257.014 | 1.52× | 469.094 |
+| 26 | 75,027 | 856.111 | 146.117 | 299.401 | 445.093 | 1.92× | 679.159 |
+| 28 | 75,490 | 2,634.289 | 557.663 | 510.902 | 1,068.565 | 2.47× | 1,343.529 |
+
+**The 20-variable row is recursive.** It comes from
+`fp128_dense_recursive.aks`. All other rows use `fp128_dense.aks`, which
+has no 20-variable single-polynomial row at this pin. The 20-variable
+opening alone exceeds 100,000 bytes. Every commitment payload is 256
+bytes. The proof column counts `proof.bin` alone.
+
+The timers include device allocations, transfers, CPU work inside
+`commit` and `batched_prove`, and a fresh transcript per opening. Setup,
+input generation, the independent multilinear evaluation, import,
+claim construction, file I/O and verification are separate. At 28
+variables the Keccak hybrid process spent 22 ms on setup and 4,701 ms on
+generating, evaluating and importing the synthetic table once. Median
+verification took 8.9 ms. For a single cold proof the CPU was faster at
+14, 20 and 24 variables.
+
+## Reproduce the full prover
+
+Use Linux x86-64, Python 3, C++17, GNU Make, a CUDA toolkit with support
+for the selected GPU, and the Rust toolchain and dependencies pinned by
+Akita. Run the following in this directory with `AKITA` pointing at the Rust
+repository. Use an idle device. The largest input needs multiple GiB of
+host and device memory. Start with `--nv 14 20` for a smaller run.
+
+```sh
+set -eu
+here="$PWD"
+pin=3bb2915cf2d9064ce027b0d491f6df9517d7f5a6
+work=$(mktemp -d)
+make scaled ARCH=sm_120
+nvidia-smi
+make test-scaled
+for variant in cpu gpu
+do
+    mkdir "$work/$variant"
+    git -C "$AKITA" archive "$pin" | tar -x -C "$work/$variant"
+done
+python3 install.py --cpu-only "$work/cpu"
+python3 install.py "$work/gpu"
+(cd "$work/cpu" && cargo build --locked --release -p akita-pcs --example scaled)
+(cd "$work/gpu" && AKITA_CUDA_LIB_DIR="$here/build" \
+    cargo build --locked --release -p akita-pcs --example scaled)
+export LD_LIBRARY_PATH="$here/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export RAYON_NUM_THREADS=16
+ulimit -s 262144
+cd "$work/gpu"
+python3 "$here/bench.py" --cpu "$work/cpu/target/release/examples/scaled" \
+    --gpu "$work/gpu/target/release/examples/scaled" --output "$work/results" \
+    --samples 5 --check
+```
+
+To test upstream BLAKE2b-512, use the same archives and rebuild both
+examples with the alternate Cargo feature. The runner selects a second
+set of known proof digests. This is the upstream transcript with the
+quickstart session tag. Ix-specific domain separation is still pending.
+
+```sh
+(cd "$work/cpu" && cargo build --locked --release -p akita-pcs --example scaled \
+    --no-default-features --features parallel,transcript-blake2b)
+(cd "$work/gpu" && AKITA_CUDA_LIB_DIR="$here/build" \
+    cargo build --locked --release -p akita-pcs --example scaled \
+    --no-default-features --features parallel,transcript-blake2b)
+cd "$work/gpu"
+python3 "$here/bench.py" --cpu "$work/cpu/target/release/examples/scaled" \
+    --gpu "$work/gpu/target/release/examples/scaled" --output "$work/blake2b" \
+    --transcript blake2b --samples 5 --check
+```
+
+`install.py` refuses a checkout and checks the two schedule digests.
+The CPU archive gets only [the example](scaled.rs). In the GPU archive,
+the installers check the hashes of the upstream files they edit and
+attach the adapters to the CPU backend. The verifier, transcript, schedule
+selection and wire codec keep their original implementation. When using
+different build and device hosts, link against a copy of
+`build/libakita_cuda.so` and use that same library on the device host.
+The runner needs the binaries, the library and the two catalogs under
+`artifacts/schedules/` relative to its working directory.
+
+[The runner](bench.py) requires a new output directory. For every sample
+it compares `row.bin`, `group.bin`, `payload.bin`, `value.bin` and
+`proof.bin` to the CPU run. It checks a pinned proof hash and the number
+of calls to each CUDA stage. The 20-variable BLAKE2b fixture exercises
+three attempts at the last fold, giving five calls overall. The Keccak
+fixture uses three calls overall. Per-size subdirectories hold the raw logs,
+artifacts and `timings.json`. The separate `--check` run compares the
+private handle, all folded witnesses, range messages, final range
+evaluations and fused lane results against the CPU code. It is excluded
+from the timings. Private witness tables are never written to disk.
+
+Direct invocation is `scaled NV OUTPUT_DIR [commit|open] [RUNS]`.
+Run from the archive root. One run writes directly to an empty output
+directory. Multiple runs create numbered subdirectories. The quickstart
+uses evaluations `i+1`. Larger tests use fixed SplitMix64 outputs for
+both halves of each field element. The opening point is `(2,3,…,nv+1)`
+in binding order. The driver independently evaluates the table by folding
+adjacent values in the field before importing it.
+
+## GPU coverage and memory
+
+* [gpu.cu](gpu.cu) computes A, B, F1 and F2 with two NTT primes and
+  six 22-bit matrix limbs. The largest unreduced limb sum is bounded
+  by `2^22 × 2^15 × (2^22 − 1) < 2^59`, within the signed CRT interval.
+  Each tile covers at most `2^26` digits. Rust retains the inner rows,
+  binary compression witnesses and quotient lifts for the opening.
+* [fold.cu](fold.cu) applies sparse negacyclic challenges to dense and
+  recursive witnesses. The immutable source owns the A digit planes
+  on device until its first fold consumes them. A clone starts with
+  an empty cache. For lower memory use, `bench.py --stream` re-uploads
+  the input in tiles. At 28 variables it removes the 4 GiB retained
+  allocation. The first fold took 452 ms streamed and 21 ms cached.
+  Three warm streamed runs gave a median of 1,502 ms to commit and open.
+* [sumcheck.cu](sumcheck.cu) unpacks signed digits on device and keeps
+  the range image resident through every round of a direct base-4 or
+  base-8 leaf. It also folds and reduces the fused relation and norm
+  lane messages for witnesses with at least 4,096 entries. Rust supplies
+  the equality factors, derives each challenge, reconstructs omitted
+  coefficients and runs the other sum-check paths and terminal checks.
+  At 28 variables the driver used seven GPU folds, three direct range
+  sessions and 21 lane reductions.
+
+For isolated comparisons use the driver directly. Set any of
+`AKITA_GPU_COMMIT`, `AKITA_GPU_FOLD`, `AKITA_GPU_SUMCHECK` to `0` for the
+CPU path of that stage. Use `AKITA_GPU_RETAIN=0` to stream, or
+`AKITA_GPU_CHECK=1` to enable intermediate comparisons. A CUDA execution
+error fails the proof attempt.
+
+The tests exercise 5,000 host arithmetic cases, 12 device geometries
+including a 16+1 vector tile, 79,680 independently accumulated fold
+coefficients, eight complete range sessions and 20 lane examples.
+The Python oracle deliberately triggers two invalid-input diagnostics.
+On Blackwell, the full 14-variable Keccak run passed CUDA memcheck with
+no leaks. The BLAKE2b-512 run at that size passed racecheck with no hazards.
+For additional diagnostics run from this directory on an idle device.
+
+```sh
+compute-sanitizer --tool memcheck --error-exitcode 3 build/commitment_test
+compute-sanitizer --tool memcheck --error-exitcode 3 build/fold_test
+compute-sanitizer --tool racecheck --error-exitcode 3 build/fold_test
+compute-sanitizer --tool memcheck --error-exitcode 3 python3 test_sumcheck.py build/libakita_cuda.so
+compute-sanitizer --tool racecheck --error-exitcode 3 python3 test_sumcheck.py build/libakita_cuda.so
+```
+
+## Original 14-variable commitment microbenchmark
+
+The separate [quickstart](quickstart.cu) computes the 256-byte commitment payload for
 the single-polynomial `fp128_dense` quickstart at 14 variables. It follows
 [the Lean implementation](../Cryptix/CertiAkita/Fp128.lean) and Rust Akita
 `3bb2915cf2d9064ce027b0d491f6df9517d7f5a6`. The schedule row is
@@ -12,7 +195,7 @@ timed run. This code handles public benchmark inputs. It has no production
 prover integration, side-channel guarantee, opening generator or Lean proof
 of GPU correctness.
 
-## Reproduce
+### Reproduce the quickstart
 
 Run from this directory with Python 3, GNU Make, C++17, OpenMP and CUDA.
 The CPU target builds independently of CUDA. Both executables take the
@@ -54,7 +237,7 @@ cp rust_commit.rs "$work/crates/akita-pcs/examples/rust_commit.rs"
   --example rust_commit -- "$corpus" 51)
 ```
 
-## Correctness checks
+### Quickstart correctness checks
 
 `prepare.py` expands the public SHAKE256 stream and checks the seed,
 schedule, setup samples and quickstart payload against the
@@ -83,7 +266,7 @@ two folds using `2^128 ≡ 0x6a23801f (mod q)` recover the fp128 residue.
 | F1 | 1 | 32 | 2,048 | 1 |
 | F2 | 1 | 16 | 256 | 1 |
 
-## Observed timings
+### Quickstart timings
 
 One CPU host used an Intel Xeon 6975P-C and GCC 15.2. The GPU host used
 an RTX PRO 6000 Blackwell Server Edition, CUDA 13.5, driver 620.70.10.

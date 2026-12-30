@@ -93,7 +93,7 @@ fn sample_point(len: usize, seed: u64) -> Vec<Ext5> {
 
 #[test]
 fn domain_tags_pairwise_distinct_and_disjoint_from_v7() {
-    let existing_v7: [&[u8; 16]; 14] = [
+    let existing_v7: [&[u8; 16]; 15] = [
         b"ix/v7/merkle/lf\0",
         b"ix/v7/merkle/nd\0",
         b"ix/v7/fs/abs/sg\0",
@@ -108,14 +108,16 @@ fn domain_tags_pairwise_distinct_and_disjoint_from_v7() {
         b"ix/v7zk/abs/bt\0\0",
         b"ix/v7zk/sqz/bt\0\0",
         b"ix/v7zk/vk/digs\0",
+        b"ix/v7/vk/auth\0\0\0",
     ];
     let mut seen: HashSet<[u8; 16]> = existing_v7.into_iter().copied().collect();
-    assert_eq!(seen.len(), 14);
+    assert_eq!(seen.len(), 15);
     for d in WhirDomain::ALL {
         let p = d.personal();
         assert!(seen.insert(p), "duplicate domain tag {:?}", p);
     }
-    assert_eq!(seen.len(), 24);
+    assert_eq!(seen.len(), 25);
+    assert_eq!(whir_prover::gadgets::NUM_BLAKE2B_DOMAINS, 25);
 }
 
 #[test]
@@ -1899,10 +1901,13 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
         ]);
     }
     let s0_range = RowMajorMatrix::new(range_counts.iter().map(|&c| Val::from_u64(c)).collect(), 1);
-    let s0_wit = SystemWitness::from_stage_1(vec![s0_range, RowMajorMatrix::new(s0_add, 4)], &system);
-    // Shard 1 deactivates Circuit 0 (empty 0-row matrix!) so its range lookups balance via Shard 0!
+    let s0_wit = SystemWitness::from_stage_1(vec![s0_range, RowMajorMatrix::new(s0_add.clone(), 4)], &system);
+    // Shard 1 activates Circuit 0 with zero pull multiplicities so `Admissible.fixedActiveOk` holds!
     let s1_wit = SystemWitness::from_stage_1(
-        vec![RowMajorMatrix::new(vec![], 1), RowMajorMatrix::new(s1_add, 4)],
+        vec![
+            RowMajorMatrix::new(vec![Val::ZERO; 16], 1),
+            RowMajorMatrix::new(s1_add.clone(), 4),
+        ],
         &system,
     );
 
@@ -1947,7 +1952,11 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
     verify_v7_batch_ref(&decoded_sys, &decoded_proof)
         .expect("pure-Rust v7 reference verifier must accept genuine multi-stark batch proof");
 
-    let inner_vk = decoded_sys.vk_digest_64;
+    let inner_vk = decoded_sys.vk_auth_digest_64();
+    assert_ne!(
+        inner_vk, decoded_sys.vk_digest_64,
+        "DOM_V7_VK_AUTH digest must be domain-separated from raw v7_vk_digest_64"
+    );
     let claim_digest = decoded_proof.claim_digest_64();
 
     // 3. Measure & verify `Hop 3` (`PROG_VERIFY_BATCH_V7`) in Micro-VM + prove transparent `F9 04`!
@@ -2026,6 +2035,207 @@ fn real_multi_stark_batch_proof_hop3_hop4_e2e() {
     let (h3_vr, _) = verify_hop3_transparent(&inner_vk, &claim_digest, &hop3_params, false, &hop3_proof)
         .expect("Hop 3 verify_hop3_transparent failed");
     assert_eq!(h3_vr, hop3_root0);
+
+    // Negative control A (`DOM_V7_VK_AUTH` `prep_commit` forgery resistance):
+    // Build a second `multi-stark` system with the EXACT SAME circuit DAGs (`vk_digest_64`
+    // identical!) but a 1-bit-flipped preprocessed table (`ByteRangeTable` row 0 = 1 instead
+    // of 0), prove a valid `multi-stark` proof under the forged `prep_commit'`, and assert:
+    // 1. `forged_sys.vk_digest_64 == decoded_sys.vk_digest_64` (raw circuit DAG hash collides!),
+    // 2. `forged_sys.vk_auth_digest_64() != inner_vk` (`DOM_V7_VK_AUTH` distinguishes them!),
+    // 3. `Hop 3` MicroVM with genuine `inner_vk` on `PUB_IO(0..3)` REJECTS the forged witness tape!
+    {
+        let mut forged_prep: Vec<Val> = (0..16u64).map(Val::from_u64).collect();
+        forged_prep[0] = Val::from_u64(1); // 1-bit flip in preprocessed table!
+        let forged_circ0 = CircuitInputs::<Val> {
+            main_width: 1,
+            preprocessed: Some(RowMajorMatrix::new(forged_prep, 1)),
+            constraints: vec![],
+            ext_constraints: vec![],
+            lookups: vec![Lookup::pull(
+                Expr::main(0),
+                vec![Expr::constant(Val::ONE), Expr::preprocessed(0)],
+            )],
+            lookup_group_size: 1,
+        };
+        let forged_circ1 = CircuitInputs::<Val> {
+            main_width: 4,
+            preprocessed: None,
+            constraints: vec![
+                Expr::main(0) + Expr::main(1) - Expr::main(2),
+                Expr::main(3) * (Expr::main(3) - Expr::constant(Val::ONE)),
+            ],
+            ext_constraints: vec![],
+            lookups: vec![
+                Lookup::push(
+                    Expr::constant(Val::ONE),
+                    vec![Expr::constant(Val::ONE), Expr::main(0)],
+                ),
+                Lookup::push(
+                    Expr::constant(Val::ONE),
+                    vec![Expr::constant(Val::ONE), Expr::main(1)],
+                ),
+                Lookup::pull(
+                    Expr::main(3),
+                    vec![
+                        Expr::constant(Val::from_u64(2)),
+                        Expr::main(0),
+                        Expr::main(1),
+                        Expr::main(2),
+                    ],
+                ),
+            ],
+            lookup_group_size: 2,
+        };
+        let forged_cfg = GoldilocksBlake2b512V7Config::new(
+            CommitmentParameters {
+                log_blowup: 2,
+                cap_height: 0,
+            },
+            FriParameters {
+                log_final_poly_len: 1,
+                max_log_arity: 2,
+                num_queries: 2,
+                commit_proof_of_work_bits: 0,
+                query_proof_of_work_bits: 4,
+            },
+        );
+        let (forged_sys_ms, forged_pk) = System::new(forged_cfg, [forged_circ0, forged_circ1]);
+        let forged_vk_bytes = multi_stark_v7_system_to_layout8_bytes(&forged_sys_ms);
+        let forged_sys = decode_v7_key_bytes(&forged_vk_bytes, false).unwrap();
+        assert_eq!(
+            forged_sys.vk_digest_64, decoded_sys.vk_digest_64,
+            "identical circuit DAGs share v7_vk_digest_64"
+        );
+        assert_ne!(
+            forged_sys.preprocessed_commit, decoded_sys.preprocessed_commit,
+            "modified preprocessed table must change prep_commit"
+        );
+        assert_ne!(
+            forged_sys.vk_auth_digest_64(),
+            inner_vk,
+            "DOM_V7_VK_AUTH MUST change when prep_commit changes"
+        );
+        // Prove a valid proof under the forged table (using only values >= 1 so lookup balances!)
+        let mut f_counts = [0u64; 16];
+        let mut f_add = Vec::with_capacity(8 * 4);
+        for r in 0..8usize {
+            let (a, b, act) = if r == 0 { (2u64, 3u64, 1u64) } else { (1, 4, 0) };
+            f_counts[a as usize] += 1;
+            f_counts[b as usize] += 1;
+            f_add.extend_from_slice(&[
+                Val::from_u64(a),
+                Val::from_u64(b),
+                Val::from_u64(a + b),
+                Val::from_u64(act),
+            ]);
+        }
+        let f_range = RowMajorMatrix::new(f_counts.iter().map(|&c| Val::from_u64(c)).collect(), 1);
+        let f_wit = SystemWitness::from_stage_1(vec![f_range, RowMajorMatrix::new(f_add, 4)], &forged_sys_ms);
+        let f_bp = forged_sys_ms.prove_batch(
+            &forged_pk,
+            vec![ShardInput {
+                claims: vec![vec![
+                    Val::from_u64(2),
+                    Val::from_u64(2),
+                    Val::from_u64(3),
+                    Val::from_u64(5),
+                ]],
+                witness: f_wit,
+            }],
+            vec![],
+        );
+        let f_pb = decode_v7_pinned_batch_proof(&f_bp.to_bytes().unwrap()).unwrap();
+        let (f_wit_s, f_wit_e) = encode_hop3_witness_tapes(&forged_sys, &f_pb, false).unwrap();
+        let f_claim = f_pb.claim_digest_64();
+        let mut forged_pub_io = BTreeMap::new();
+        // Bind GENUINE `inner_vk` on `PUB_IO(0..3)` while supplying FORGED `prep_commit'` tape!
+        for (base, dig) in [(0u64, &inner_vk), (4u64, &f_claim)] {
+            for k in 0..4u64 {
+                let w0 = dig[2 * k as usize];
+                let w1 = dig[2 * k as usize + 1];
+                forged_pub_io.insert(base + k, [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32]);
+            }
+        }
+        assert!(
+            run_micro_vm(
+                &compiled_h3.prog,
+                &forged_pub_io,
+                &f_wit_s,
+                &f_wit_e,
+                compiled_h3.mem_size,
+                1 << 22,
+            )
+            .is_err(),
+            "Hop 3 MicroVM MUST reject forged prep_commit' under genuine inner_vk (Option 1A P0 fix)!"
+        );
+    }
+
+    // Negative control B (`Admissible.fixedActiveOk`):
+    // Deactivating preprocessed Circuit 0 in Shard 1 (`[false, true]`) still passes raw
+    // `multi-stark` / `verify_v7_batch_ref`, but MUST be REJECTED by BOTH
+    // `encode_hop3_witness_tapes` AND the `Hop 3` MicroVM (`p2_act_zero`)!
+    {
+        let s0_range_b = RowMajorMatrix::new(range_counts.iter().map(|&c| Val::from_u64(c)).collect(), 1);
+        let s0_wit_b = SystemWitness::from_stage_1(vec![s0_range_b, RowMajorMatrix::new(s0_add, 4)], &system);
+        let s1_wit_b = SystemWitness::from_stage_1(
+            vec![RowMajorMatrix::new(vec![], 1), RowMajorMatrix::new(s1_add, 4)],
+            &system,
+        );
+        let bad_bp = system.prove_batch(
+            &pk,
+            vec![
+                ShardInput {
+                    claims: vec![vec![
+                        Val::from_u64(2),
+                        Val::from_u64(2),
+                        Val::from_u64(3),
+                        Val::from_u64(5),
+                    ]],
+                    witness: s0_wit_b,
+                },
+                ShardInput {
+                    claims: vec![],
+                    witness: s1_wit_b,
+                },
+            ],
+            vec![BatchMessage::push(vec![
+                Val::from_u64(2),
+                Val::from_u64(4),
+                Val::from_u64(6),
+                Val::from_u64(10),
+            ])],
+        );
+        let bad_pb = decode_v7_pinned_batch_proof(&bad_bp.to_bytes().unwrap()).unwrap();
+        verify_v7_batch_ref(&decoded_sys, &bad_pb)
+            .expect("raw verify_v7_batch_ref permits inactive preprocessed circuit");
+        assert!(
+            encode_hop3_witness_tapes(&decoded_sys, &bad_pb, false).is_err(),
+            "encode_hop3_witness_tapes MUST enforce Admissible.fixedActiveOk"
+        );
+        // Also flip `active[1][0]` directly in the genuine witness scalar tape and verify the
+        // `Hop 3` MicroVM itself traps at `p2_act_zero`!
+        let mut tampered_wit_s = h3_wit_s.clone();
+        // Find Phase 2 (`n_shards = 2`) by slicing right after `prep_commit` (last 16 limbs of Phase 1):
+        // Phase 2 starts with `[n_shards=2, active[0][0]=1, active[0][1]=1, s1_com0 (16), ld0, ld1, ...]`;
+        // flipping `active[0][0]` (`1 -> 0`) directly exercises `p2_act_zero` on Circuit 0 (`prep_h = 16 > 0`)!
+        let p2_off = h3_wit_s
+            .windows(3)
+            .position(|w| w == [Val::from_u64(2), Val::ONE, Val::ONE])
+            .expect("locate Phase 2 n_shards=2 active=[1,1]");
+        tampered_wit_s[p2_off + 1] = Val::ZERO; // active[0][0] = 0 for preprocessed Circuit 0!
+        assert!(
+            run_micro_vm(
+                &compiled_h3.prog,
+                &h3_pub_io,
+                &tampered_wit_s,
+                &h3_wit_e,
+                compiled_h3.mem_size,
+                1 << 22,
+            )
+            .is_err(),
+            "Hop 3 MicroVM MUST trap when active[s][ci] = 0 for a preprocessed circuit (fixedActiveOk)!"
+        );
+    }
 
     // Negative controls at `Hop 3`:
     let mut bad_claim = claim_digest;

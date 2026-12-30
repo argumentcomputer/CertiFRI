@@ -48,13 +48,13 @@ theorem blake2bDomain_personalBytes_size_le_16 (d : Blake2bDomain) :
     d.personalBytes.size ≤ 16 := by
   cases d <;> decide
 
-/-- Enumeration of all 25 `Blake2bDomain` variants for fast `List.Nodup` checking. -/
+/-- Enumeration of all 26 `Blake2bDomain` variants for fast `List.Nodup` checking. -/
 def allBlake2bDomains : List Blake2bDomain :=
   [.plain,
    .v7MerkleLeaf, .v7MerkleCompress,
    .v7TranscriptAbsorbSingle, .v7TranscriptSqueezeSingle,
    .v7TranscriptAbsorbBatch, .v7TranscriptSqueezeBatch,
-   .v7VerifyingKey,
+   .v7VerifyingKey, .v7VkAuth,
    .v7ZkMerkleLeaf, .v7ZkMerkleCompress,
    .v7ZkTranscriptAbsorbSingle, .v7ZkTranscriptSqueezeSingle,
    .v7ZkTranscriptAbsorbBatch, .v7ZkTranscriptSqueezeBatch,
@@ -152,9 +152,10 @@ def Blake2bDomain.isMerkle : Blake2bDomain → Bool
   | .v7ZkMerkleCompress => true
   | _ => false
 
-/-- Predicate for verifying-key digest domains (`v7` and `v7-zk`). -/
+/-- Predicate for verifying-key digest domains (`v7`, `v7VkAuth`, and `v7-zk`). -/
 def Blake2bDomain.isVerifyingKey : Blake2bDomain → Bool
   | .v7VerifyingKey
+  | .v7VkAuth
   | .v7ZkVerifyingKey => true
   | _ => false
 
@@ -166,7 +167,8 @@ def Blake2bDomain.isV7 : Blake2bDomain → Bool
   | .v7TranscriptSqueezeSingle
   | .v7TranscriptAbsorbBatch
   | .v7TranscriptSqueezeBatch
-  | .v7VerifyingKey => true
+  | .v7VerifyingKey
+  | .v7VkAuth => true
   | _ => false
 
 /-- Predicate for ZK Protocol `v7-zk` domains. -/

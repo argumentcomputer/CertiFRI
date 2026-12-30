@@ -1,5 +1,6 @@
 import Cryptix.CertiWHIR.Hop4Air
 import Cryptix.CertiFRI.Stark.Pinned
+import Cryptix.CertiFRI.Stark.Admissible
 import Cryptix.CertiFRI.P3.Wire
 import Cryptix.Merkle.Blake2b8Way
 
@@ -68,23 +69,43 @@ def digest64OfHex (hex : String) : Digest64 :=
     (16 * hi + lo).toUInt8
   (readDigest64At bs 0).getD default
 
-/-- Pinned `aggregation-v7` `*-vk64` digest (`Blake2bDomain.v7VerifyingKey`,
-from `ix-0.6/tools/formal-aiur.keys`). -/
+/-- Pinned Option 1A (`Blake2bDomain.v7VkAuth`) `aggregation-v7` authenticated VK digest
+(from `ix-0.6/tools/formal-aiur.keys` `aggregation-v7-vk-auth64`). -/
 def pinnedAggregationV7Vk64 : Digest64 :=
   digest64OfHex
-    "c9aca6259c10e98f0bdc9384710bf63ee4b69bbd76301785dbcb74f51d9a5754b9a82f811d63caf6fe2d428a0cbc291b04fc44fa0fe90b11a4b5b413ac6af14c"
+    "1e4e9748467de8e08baff5fea11e3ab2a9038a409777b055202fcb1a53739217c84c332add297e4fd596121727eb5e20d47681c5202af17d585cb2fc2ef23c4e"
 
-/-- Pinned `aggregation-v7-a` (`ix-aggr-v7-a-w2`) `*-vk64` digest
-(from `ix-0.6/tools/formal-aiur.keys`). -/
+/-- Pinned Option 1A (`Blake2bDomain.v7VkAuth`) `aggregation-v7-a` authenticated VK digest
+(from `ix-0.6/tools/formal-aiur.keys` `aggregation-v7-a-vk-auth64`). -/
 def pinnedAggregationV7AVk64 : Digest64 :=
   digest64OfHex
-    "59d5ea6b6985ffc03af6d6af8bc8919dc3ce41a5b0a4f28f55d63832cf01efd9f35fbb6a49b5b569ff9c4c5bea00417868651da5f3697da09a3f1b6ac9f79080"
+    "349ee93e1db0f1b31cce495f28b463ee9f4a845a5d47dfcd07f01188ab8e65b20c9b72d3ff79aefa8a7292a010ec6b99ff72af78d318364c064724c8d72e22e9"
 
-/-- Pinned `aggregation-v7-c` (`ix-aggr-v7-c-w2`) `*-vk64` digest
-(from `ix-0.6/tools/formal-aiur.keys`). -/
+/-- Pinned Option 1A (`Blake2bDomain.v7VkAuth`) `hop25-tiling2-v7-a` (`FixedHopV7Full`
+narrow-tiling shrinker for `aggregation-v7-a`) authenticated VK digest
+(from `ix-0.6/tools/formal-aiur.keys` `hop25-tiling2-v7-a-vk64`). -/
+def pinnedHop25Tiling2V7AVk64 : Digest64 :=
+  digest64OfHex
+    "73178818f77af25faa353ff21620bff6c8e1cb728df0c232f1dde746cc1ada6fb313472051e04352337c22df4faa858663cbb3be833f20bc0f825da6f19837c3"
+
+/-- Pinned Option 1A (`Blake2bDomain.v7VkAuth`) `aggregation-v7-c` authenticated VK digest
+(from `ix-0.6/tools/formal-aiur.keys` `aggregation-v7-c-vk-auth64`). -/
 def pinnedAggregationV7CVk64 : Digest64 :=
   digest64OfHex
-    "bb5ea18beda5e2dee4c7f4a5486d6829dceb367b4d69f0f66adc2903cdfe1c5bc240cc11442f4a83b6d2c0d438e0b5f5da945c48a306ec2d02c31b769d7e1cbe"
+    "e3b8063c8e78497fd16109232192df21ba66b9aa5c36f04e207e2c3aa92dfbf521a56047d3c328ffe2d2968d290a3df0e4ba5f110d05c3f5f635011579bf4c31"
+
+/-- Pinned Option 1A (`Blake2bDomain.v7VkAuth`) `hop25-tiling2-v7-c` (`FixedHopV7Full`
+narrow-tiling shrinker for `aggregation-v7-c`) authenticated VK digest
+(from `ix-0.6/tools/formal-aiur.keys` `hop25-tiling2-v7-c-vk64`). -/
+def pinnedHop25Tiling2V7CVk64 : Digest64 :=
+  digest64OfHex
+    "aa498ac37b9ad9e36ab8cb83306b1c587dd520c0f663f24ad40116e86eda9626f53be16264fff9253ca71d1be0658e8120e0c5d0d97f88255851ea136958c32d"
+
+/-- Optional Option 1A (`Blake2bDomain.v7VkAuth`) `aggregation-v7-c` authenticated VK slot. -/
+def pinnedAggregationV7CVk64? : Option Digest64 := some pinnedAggregationV7CVk64
+
+/-- Optional Option 1A (`Blake2bDomain.v7VkAuth`) `hop25-tiling2-v7-c` authenticated VK slot. -/
+def pinnedHop25Tiling2V7CVk64? : Option Digest64 := some pinnedHop25Tiling2V7CVk64
 
 /-- Pinned Pure `v7` verifying-key descriptor compiled into `Hop 3`. -/
 structure FixedV7VkSpec where
@@ -93,17 +114,26 @@ structure FixedV7VkSpec where
   maxShards  : Nat := hop3MaxShards
   deriving DecidableEq, Repr, Inhabited
 
-/-- The three production pinned `aggregation-v7` verifying keys (`whir-d2-interface-spec.md` §3.1). -/
+/-- The frozen Option 1A (`DOM_V7_VK_AUTH`) pinned verifying keys admitted by `Hop 3`,
+parameterized to admit `aggregation-v7-c` and `hop25-tiling2-v7-c` cleanly once populated. -/
 def pinnedAggregationVkSpecs : List FixedV7VkSpec :=
-  [ { name := "aggregation-v7",   vkDigest64 := pinnedAggregationV7Vk64 },
-    { name := "aggregation-v7-a", vkDigest64 := pinnedAggregationV7AVk64 },
-    { name := "aggregation-v7-c", vkDigest64 := pinnedAggregationV7CVk64 } ]
+  [ { name := "aggregation-v7",      vkDigest64 := pinnedAggregationV7Vk64 },
+    { name := "aggregation-v7-a",    vkDigest64 := pinnedAggregationV7AVk64 },
+    { name := "hop25-tiling2-v7-a",  vkDigest64 := pinnedHop25Tiling2V7AVk64, maxShards := 1 } ] ++
+  (match pinnedAggregationV7CVk64? with
+   | some d => [{ name := "aggregation-v7-c", vkDigest64 := d }]
+   | none   => []) ++
+  (match pinnedHop25Tiling2V7CVk64? with
+   | some d => [{ name := "hop25-tiling2-v7-c", vkDigest64 := d, maxShards := 1 }]
+   | none   => [])
 
-/-- Returns `true` iff `vkDigest64` is one of the 3 frozen pinned `aggregation-v7{,-a,-c}` VKs. -/
+/-- Returns `true` iff `vkDigest64` is one of the frozen Option 1A (`DOM_V7_VK_AUTH`) pinned VKs. -/
 def isPinnedAggregationVk (vkDigest64 : Digest64) : Bool :=
   vkDigest64 == pinnedAggregationV7Vk64 ||
   vkDigest64 == pinnedAggregationV7AVk64 ||
-  vkDigest64 == pinnedAggregationV7CVk64
+  vkDigest64 == pinnedHop25Tiling2V7AVk64 ||
+  (pinnedAggregationV7CVk64?.map (fun d => vkDigest64 == d)).getD false ||
+  (pinnedHop25Tiling2V7CVk64?.map (fun d => vkDigest64 == d)).getD false
 
 /-! ## 2. `Hop 3` Public Statement Binding & `S ≤ 8` Shard Algebraic Constraints (§3.2) -/
 
@@ -232,18 +262,21 @@ def v7PowWitnessesCanonical {P : Type} (fri : FriParams)
     (fri.queryPowBits != 0 || p.openingProof.queryPowWitness == 0)
 
 /-- Exact Pure-Lean `S ≤ 8`-shard `BatchVerifierV7` acceptance predicate over
-`Cryptix.CertiFRI.Stark.verifyBatchPinned` with `v7InputMmcs` / `v7FriMmcs`
-(matching `PureVerifierV7.verifyProtocolV7Bytes` for `1 ≤ S ≤ 8` and strict `CDHZ25` floor!). -/
+`Cryptix.CertiFRI.Stark.verifyBatchPinned` with `v7InputMmcs` / `v7FriMmcs`,
+enforcing `Admissible.fixedActiveOk` and strict `CDHZ25` floor. Note that
+`v7BatchInit` absorbs `v7VkDigest64` (matching `multi-stark` / `PureVerifierV7`),
+while `Hop 3`'s public statement authenticates `v7VkAuthDigest64` (`DOM_V7_VK_AUTH`). -/
 def verifyBatchV7Core (sys : System Goldilocks Digest64)
-    (innerVkDigest64 claimDigest64 : Digest64)
+    (v7VkDigest64Val claimDigest64 : Digest64)
     (pb : PinnedBatchProof Goldilocks GoldilocksExt5 Digest64
       v7InputMmcs.MultiProof v7FriMmcs.MultiProof) : Bool :=
   let shards := pb.batch.preamble.headers.size
   let multiArity := decide (1 < sys.fri.maxLogArity)
   let seed := v7BatchSeedBytes 0 sys.fri
-  let init := v7BatchInit seed innerVkDigest64
+  let init := v7BatchInit seed v7VkDigest64Val
   meetsCdhz25FloorHop3 0 sys.fri &&
   decide (0 < shards && shards ≤ hop3MaxShards) &&
+  Admissible.fixedActiveOk sys pb.batch.preamble &&
   (v7ClaimDigest64 (v7BatchClaims pb) == claimDigest64) &&
   v7PowWitnessesCanonical sys.fri pb &&
   verifyBatchPinned multiArity v7InputMmcs v7FriMmcs v7BatchChallenger init sys pb
@@ -280,7 +313,7 @@ def v7SourceCode : Source → Nat
 matching `MultiStark/Modules/V7/PureVerifierV7.lean:199-227` byte-for-byte. -/
 def v7VkDigestPreimage (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta) : ByteArray :=
   open Cryptix.CertiFRI.P3.Wire in
-  let v7NumPublics := 32
+  let v7NumPublics := 20
   let bytes : List UInt8 :=
     encU64 5 ++ encU8 1 ++ encU64 3 ++ encU64 sys.circuits.size
       ++ (sys.circuits.toList.zipIdx.flatMap fun (c, i) =>
@@ -312,17 +345,56 @@ def v7VkDigestPreimage (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMe
 def v7VkDigest64 (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta) : Digest64 :=
   Blake2bDomain.v7VerifyingKey.hashBytes (v7VkDigestPreimage sys vkMeta)
 
+/-- Exact Option 1A `Hop 3` authenticated verifying-key preimage from a `System` and its
+precomputed `v7VkDigest64`, binding `v7VkDigest64`, `stage_1_pinning = 1`, `cap_height = 0`,
+ALL FRI params `(lb, lfp, mla, nq, cpow, qpow)`, `n_circ`, per-circuit
+`(preprocessedHeight, preprocessedIndex_or_0xFFFF, v7NumPublics = 20)`, `has_prep`, and
+optional `preprocessedCommit` (`64 B`). Matches Rust `v7_wire::v7_vk_auth_preimage` and
+`hop3_v7_aggr_air::emit_phase1_system_vk` byte-for-byte! -/
+def v7VkAuthPreimageOf (sys : System Goldilocks Digest64) (vkDig64 : Digest64) : ByteArray :=
+  open Cryptix.CertiFRI.P3.Wire in
+  let v7NumPublics := 20
+  let headerBytes : List UInt8 :=
+    vkDig64.toBytes.data.toList ++
+    encU8 1 ++
+    encU64 0 ++
+    encU64 sys.fri.logBlowup ++
+    encU64 sys.fri.logFinalPolyLen ++
+    encU64 sys.fri.maxLogArity ++
+    encU64 sys.fri.numQueries ++
+    encU64 sys.fri.commitPowBits ++
+    encU64 sys.fri.queryPowBits ++
+    encU64 sys.circuits.size ++
+    (sys.circuits.toList.zipIdx.flatMap fun (c, i) =>
+      let prepIdx := match sys.preprocessedIndices.getD i none with
+        | some idx => idx
+        | none     => 0xFFFF
+      encU64 c.preprocessedHeight ++ encU64 prepIdx ++ encU64 v7NumPublics) ++
+    (match sys.preprocessedCommit with
+     | none    => encU8 0
+     | some pc => encU8 1 ++ pc.toBytes.data.toList)
+  ⟨headerBytes.toArray⟩
+
+/-- Exact Option 1A `BLAKE2b-512("ix/v7/vk/auth\0\0\0", v7VkAuthPreimageOf sys vkDig64)` digest. -/
+def v7VkAuthDigest64Of (sys : System Goldilocks Digest64) (vkDig64 : Digest64) : Digest64 :=
+  Blake2bDomain.v7VkAuth.hashBytes (v7VkAuthPreimageOf sys vkDig64)
+
+/-- Exact Option 1A `Hop 3` authenticated verifying-key digest over `(sys, vkMeta)`. -/
+def v7VkAuthDigest64 (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta) : Digest64 :=
+  v7VkAuthDigest64Of sys (v7VkDigest64 sys vkMeta)
+
 /-! ### Pinned §8.7 Production `Hop 3` `PROG_VERIFY_BATCH_V7` (`cdhz25 = true`) Configuration -/
 
 /-- Exact §8.7 pinned `progRomDigest64` for the production Rust `CoreChipAir` v2
-`PROG_VERIFY_BATCH_V7` (`cdhz25 = true`, `rom_len = 23672`, `mem = 51432`, verified by
-`whir-prover::option_d2_production_rom_digests_deterministic`, closing Helium QC P0-2 & P1-3):
-`672221b77ef6b27f178c1a807307cd256c06340367a2da7d0670a60858ad0a70d191af11b56dd6cd92f2daaa28b6f0477a637386f7b6cd495ddfb6a2a150412f`. -/
+`PROG_VERIFY_BATCH_V7` (`cdhz25 = true`, `rom_len = 24600`, `mem = 36662`, verified by
+`whir-prover::option_d2_production_rom_digests_deterministic`, closing Helium QC P0-2 & P1-3,
+Option 1A `DOM_V7_VK_AUTH` + `fixedActiveOk`, and Full-`Mathlib` `Hop 2.5` `< 2^24 - 1` steps):
+`a8545fa5b928458914695ec65b405af91c1fc3984729b7a50c3711bb6639e99a4d871bbf328c33fc4ebc6b9bb20ac2c74c7efb325553d183f817839c3e4ce5a3`. -/
 def pinnedHop3Cdhz25RomDigest64 : Digest64 :=
   Cryptix.CertiWHIR.WhirVerTables.hop3Cdhz25ProgRomDigest64
 
 /-- Pinned §8.7 production `CoreProgramConfig` for `Hop 3` (`PROG_VERIFY_BATCH_V7`, `cdhz25 = true`,
-`romLen = 23672`, `memSize = 51432`). No toy/skeleton ROM is ever admitted in production APIs. -/
+`romLen = 24600`, `memSize = 36662`). No toy/skeleton ROM is ever admitted in production APIs. -/
 def hop3Cdhz25ProdConfig : CoreProgramConfig :=
   { progRomDigest64 := pinnedHop3Cdhz25RomDigest64
     romLen := Cryptix.CertiWHIR.WhirVerTables.hop3Cdhz25RomLen
@@ -355,7 +427,7 @@ def verifyBoundHop3TransparentForProgWith (H : WhirHashOracle) (cfg : CoreProgra
   run.isSome
 
 /-- Production transparent `Hop 3` verifier pinned to §8.7 `hop3Cdhz25ProdConfig`
-(`PROG_VERIFY_BATCH_V7`, `romLen = 23672`, `memSize = 51432`, `romDigest64 = 672221b7…`). -/
+(`PROG_VERIFY_BATCH_V7`, `romLen = 24600`, `memSize = 36662`, `romDigest64 = a8545fa5…`). -/
 def verifyBoundHop3TransparentWith (H : WhirHashOracle) (p : WhirParams)
     (innerVkDigest64 claimDigest64 : Digest64)
     (innerEnvelope : ByteArray) : Bool :=

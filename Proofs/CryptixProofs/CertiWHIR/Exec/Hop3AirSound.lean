@@ -24,10 +24,10 @@ Zero-`sorry`, zero-`native_decide`, zero-`bv_decide` Lean 4 soundness proofs for
 4. **Compositional `Hop 3` → `BatchVerifierV7` Soundness (Honest Boundary):**
    - `hop3_air_implies_batch_v7_accept`: composes unconditional `CoreChipAir` v2 DAG-flow → Micro-VM
      simulation (`microVm_air_sound`) with an explicit program-refinement hypothesis `hProgSound`
-     for the guest program `prog` (`PROG_VERIFY_BATCH_V7`, `romDigest64 = 672221b7…`), extracting
+     for the guest program `prog` (`PROG_VERIFY_BATCH_V7`, `romDigest64 = a8545fa5…`), extracting
      `v7VkDigest64`, `meetsCdhz25FloorHop3`, `1 ≤ S ≤ 8`, `v7ClaimDigest64`, `verifyBatchPinned`,
      and `verifyBatchV7Core`. (Full verifier-accept → `CoreChipAirV2Trace` extraction and concrete
-     23,672-instruction `PROG_VERIFY_BATCH_V7` bytecode refinement remain explicit assumptions.)
+     24,600-instruction `PROG_VERIFY_BATCH_V7` bytecode refinement remain explicit assumptions.)
 -/
 
 set_option autoImplicit false
@@ -46,25 +46,36 @@ open scoped BigOperators
 /-! ## 1. Pinned Verifying-Key, §8.7 `Hop 3` Config, & `CDHZ25` Floor Soundness -/
 
 set_option maxRecDepth 4096 in
-/-- The 3 pinned `aggregation-v7{,-a,-c}` verifying-key digests (`ix-0.6/tools/formal-aiur.keys`)
-are pairwise distinct. -/
+/-- All 5 active Option 1A (`DOM_V7_VK_AUTH`) pinned verifying-key digests (`aggregation-v7`,
+`aggregation-v7-a`, `hop25-tiling2-v7-a`, `aggregation-v7-c`, `hop25-tiling2-v7-c`
+from `ix-0.6/tools/formal-aiur.keys`) are pairwise distinct. -/
 theorem pinnedAggregationV7_pairwise_distinct :
     pinnedAggregationV7Vk64 ≠ pinnedAggregationV7AVk64 ∧
+    pinnedAggregationV7Vk64 ≠ pinnedHop25Tiling2V7AVk64 ∧
     pinnedAggregationV7Vk64 ≠ pinnedAggregationV7CVk64 ∧
-    pinnedAggregationV7AVk64 ≠ pinnedAggregationV7CVk64 := by
-  refine ⟨?_, ?_, ?_⟩ <;> (intro h; exact absurd (congrArg Digest64.w0 h) (by decide))
+    pinnedAggregationV7Vk64 ≠ pinnedHop25Tiling2V7CVk64 ∧
+    pinnedAggregationV7AVk64 ≠ pinnedHop25Tiling2V7AVk64 ∧
+    pinnedAggregationV7AVk64 ≠ pinnedAggregationV7CVk64 ∧
+    pinnedAggregationV7AVk64 ≠ pinnedHop25Tiling2V7CVk64 ∧
+    pinnedHop25Tiling2V7AVk64 ≠ pinnedAggregationV7CVk64 ∧
+    pinnedHop25Tiling2V7AVk64 ≠ pinnedHop25Tiling2V7CVk64 ∧
+    pinnedAggregationV7CVk64 ≠ pinnedHop25Tiling2V7CVk64 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    (intro h; exact absurd (congrArg Digest64.w0 h) (by decide))
 
 /-- Exact characterization of `isPinnedAggregationVk`. -/
 theorem isPinnedAggregationVk_iff (d : Digest64) :
     isPinnedAggregationVk d = true ↔
       d = pinnedAggregationV7Vk64 ∨
       d = pinnedAggregationV7AVk64 ∨
-      d = pinnedAggregationV7CVk64 := by
-  unfold isPinnedAggregationVk
-  simp only [Bool.or_eq_true, beq_iff_eq, or_assoc]
+      d = pinnedHop25Tiling2V7AVk64 ∨
+      d = pinnedAggregationV7CVk64 ∨
+      d = pinnedHop25Tiling2V7CVk64 := by
+  unfold isPinnedAggregationVk pinnedAggregationV7CVk64? pinnedHop25Tiling2V7CVk64?
+  simp only [Option.map_some, Option.getD_some, Bool.or_eq_true, beq_iff_eq, or_assoc]
 
 /-- The §8.7 pinned production `Hop 3` `PROG_VERIFY_BATCH_V7` (`cdhz25 = true`) configuration
-has valid geometry (`8 ∣ 23672`, `23672 < 0xFFFF`, `1 ≤ 51432 ≤ 65536`). -/
+has valid geometry (`8 ∣ 24600`, `24600 < 0xFFFF`, `1 ≤ 36662 ≤ 65536`). -/
 theorem hop3Cdhz25ProdConfig_valid : hop3Cdhz25ProdConfig.isValid = true := by
   decide
 
@@ -306,8 +317,8 @@ theorem verifyBoundHop3TransparentForProgWith_binds_root0_and_whir (H : WhirHash
       simp_all
 
 /-- Production §8.7 specialization of `verifyBoundHop3TransparentForProgWith_binds_root0_and_whir`,
-pinned to `hop3Cdhz25ProdConfig` (`PROG_VERIFY_BATCH_V7`, `romLen = 23672`, `memSize = 51432`,
-`romDigest64 = 672221b7…`). -/
+pinned to `hop3Cdhz25ProdConfig` (`PROG_VERIFY_BATCH_V7`, `romLen = 24600`, `memSize = 36662`,
+`romDigest64 = a8545fa5…`). -/
 theorem verifyBoundHop3TransparentWith_binds_root0_and_whir (H : WhirHashOracle) (p : WhirParams)
     (innerVk claim : Digest64) (env : ByteArray)
     (h : verifyBoundHop3TransparentWith H p innerVk claim env = true) :
@@ -325,14 +336,16 @@ theorem verifyBoundHop3TransparentWith_binds_root0_and_whir (H : WhirHashOracle)
   exact ⟨h1, h2, h3, rest⟩
 
 /-- Exact pinned-VK binding theorem for `verifyBoundHop3PinnedWith`: acceptance guarantees
-`innerVk` is one of the 3 frozen `aggregation-v7{,-a,-c}` VKs and passes
+`innerVk` is one of the 5 frozen Option 1A (`DOM_V7_VK_AUTH`) pinned VKs and passes
 `verifyBoundHop3TransparentWith` against §8.7 `hop3Cdhz25ProdConfig` on `hop3TierParams tier`. -/
 theorem verifyBoundHop3PinnedWith_binds_pinned_vk (H : WhirHashOracle) (tier : Hop3Tier)
     (innerVk claim : Digest64) (env : ByteArray)
     (h : verifyBoundHop3PinnedWith H tier innerVk claim env = true) :
     (innerVk = pinnedAggregationV7Vk64 ∨
      innerVk = pinnedAggregationV7AVk64 ∨
-     innerVk = pinnedAggregationV7CVk64) ∧
+     innerVk = pinnedHop25Tiling2V7AVk64 ∨
+     innerVk = pinnedAggregationV7CVk64 ∨
+     innerVk = pinnedHop25Tiling2V7CVk64) ∧
     verifyBoundHop3TransparentWith H (hop3TierParams tier) innerVk claim env = true := by
   unfold verifyBoundHop3PinnedWith verifyBoundHop3PinnedForProgWith at h
   simp only [Bool.and_eq_true] at h
@@ -412,29 +425,30 @@ theorem hop3_air_implies_batch_v7_accept
       ∃ (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta)
         (pb : PinnedBatchProof Goldilocks GoldilocksExt5 Digest64
           v7InputMmcs.MultiProof v7FriMmcs.MultiProof),
-        v7VkDigest64 sys vkMeta = innerVk ∧
-        verifyBatchV7Core sys innerVk claim pb = true) :
+        v7VkAuthDigest64 sys vkMeta = innerVk ∧
+        verifyBatchV7Core sys (v7VkDigest64 sys vkMeta) claim pb = true) :
     isPinnedAggregationVk innerVk = true ∧
     ∃ (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta)
       (pb : PinnedBatchProof Goldilocks GoldilocksExt5 Digest64
         v7InputMmcs.MultiProof v7FriMmcs.MultiProof),
-      v7VkDigest64 sys vkMeta = innerVk ∧
+      v7VkAuthDigest64 sys vkMeta = innerVk ∧
       meetsCdhz25FloorHop3 0 sys.fri = true ∧
       1 ≤ pb.batch.preamble.headers.size ∧
       pb.batch.preamble.headers.size ≤ hop3MaxShards ∧
+      Admissible.fixedActiveOk sys pb.batch.preamble = true ∧
       v7ClaimDigest64 (v7BatchClaims pb) = claim ∧
       v7PowWitnessesCanonical sys.fri pb = true ∧
       verifyBatchPinned (decide (1 < sys.fri.maxLogArity))
         v7InputMmcs v7FriMmcs v7BatchChallenger
-        (v7BatchInit (v7BatchSeedBytes 0 sys.fri) innerVk) sys pb = true ∧
-      verifyBatchV7Core sys innerVk claim pb = true := by
+        (v7BatchInit (v7BatchSeedBytes 0 sys.fri) (v7VkDigest64 sys vkMeta)) sys pb = true ∧
+      verifyBatchV7Core sys (v7VkDigest64 sys vkMeta) claim pb = true := by
   obtain ⟨tape, steps, hrun⟩ := microVm_air_sound T
   obtain ⟨hPin, sys, vkMeta, pb, hVk, hCore⟩ := hProgSound tape (steps + 1) hrun
   have hUnp := hCore
   unfold verifyBatchV7Core at hUnp
   simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hUnp
-  obtain ⟨⟨⟨⟨hFri, hSh0, hSh8⟩, hClm⟩, hPow⟩, hPinned⟩ := hUnp
-  exact ⟨hPin, sys, vkMeta, pb, hVk, hFri, hSh0, hSh8, hClm, hPow, hPinned, hCore⟩
+  obtain ⟨⟨⟨⟨⟨hFri, hSh0, hSh8⟩, hFixed⟩, hClm⟩, hPow⟩, hPinned⟩ := hUnp
+  exact ⟨hPin, sys, vkMeta, pb, hVk, hFri, hSh0, hSh8, hFixed, hClm, hPow, hPinned, hCore⟩
 
 /-- **Helium QC P2-1 (`CoreChipAir` v2 Dead `s_E` & `ConstExt5Lut(8)` Removal) Closure Theorem:**
 1. Every macro-row satisfying `coreGlobalSelectorResiduals w = 0` pins `W[3][18]` (`selE w`) to `0`

@@ -472,6 +472,15 @@ impl RecomputeLde {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Returns the backing `1×` host matrix when this [`RecomputeLde`] is
+    /// host-backed (`None` when device-backed).
+    pub(crate) fn host_trace(&self) -> Option<&RowMajorMatrix<Goldilocks>> {
+        match &self.trace {
+            RecomputeTrace::Host(m) => Some(m),
+            RecomputeTrace::Device(_) => None,
+        }
+    }
+
     /// Scratch bytes needed to convert this matrix in place into `1×` shifted
     /// polynomial coefficients.
     pub(crate) fn idft_in_place_scratch_bytes(&self) -> usize {
@@ -823,14 +832,21 @@ impl RecomputeLde {
     /// `minimum_free_bytes()` reserve, which callers such as `rows_batch`
     /// already subtract once before dividing across parallel streams).
     fn colmajor_panel_raw_bytes(&self, columns: usize, added_bits: usize) -> usize {
-        let is_shifted = self.is_shifted_coeffs()
+        let has_device_shifted = (self.is_shifted_coeffs()
+            && (self.is_device_backed()
+                || self
+                    .device_trace
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .trace
+                    .is_some()))
             || self
                 .shifted_coeffs_cache
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .coeffs
                 .is_some();
-        if is_shifted {
+        if has_device_shifted {
             return (self.trace_height() << added_bits)
                 .saturating_add(64)
                 .saturating_mul(columns)
@@ -1123,10 +1139,21 @@ impl RecomputeLde {
     ) {
         let (free, _) = device_memory_info(self.device_id());
         let safe_budget = panel_budget.min(free.saturating_mul(3) / 4);
-        let columns = self
+        let mut columns = self
             .colmajor_panel_columns_raw(added_bits, safe_budget)
             .or_else(|| self.colmajor_panel_columns_raw(added_bits, free))
             .unwrap_or(1);
+        // When host-backed (`RecomputeTrace::Host`), `block_panel` calls
+        // `extract_column_panel` whenever `columns < self.width()`. Cap host
+        // scratch panels to `<= 2 GiB` so high-RAM instances never spike RSS.
+        if !self.is_device_backed() && columns < self.width() {
+            let col_host_bytes = self
+                .trace_height()
+                .saturating_mul(size_of::<Goldilocks>())
+                .max(1);
+            let max_host_cols = (2usize << 30) / col_host_bytes;
+            columns = columns.min(max_host_cols.max(1));
+        }
         for start in (0..self.width()).step_by(columns) {
             let end = (start + columns).min(self.width());
             let lde = self.block_panel_colmajor(added_bits, block, start..end);
@@ -1426,7 +1453,14 @@ impl RecomputeLde {
         let missing: Vec<usize> = (0..sources.len())
             .filter(|&pos| results[pos].is_none())
             .collect();
-        if missing.len() >= 2 {
+        // Only parallelize column-panel NTT openings across multiple streams
+        // when every source is device-backed: host-backed sources run
+        // sequentially with the full VRAM budget so `full_panel_fits` stays
+        // true (zero `extract_column_panel` temporary host copies!).
+        let all_device_backed = missing
+            .iter()
+            .all(|&pos| sources[pos].is_device_backed());
+        if missing.len() >= 2 && all_device_backed {
             let device_id = sources[missing[0]].device_id();
             let same_dev = missing.iter().all(|&pos| sources[pos].device_id() == device_id);
             let max_min_need = missing
@@ -1467,6 +1501,17 @@ impl RecomputeLde {
             }
         }
         results.into_iter().map(Option::unwrap).collect()
+    }
+
+    /// Clears cached subtree rows once a commitment's `open_multi_batch` is
+    /// complete so multi-commitment openings do not accumulate host RAM.
+    pub(crate) fn clear_recent_rows(&self) {
+        let mut recent = self
+            .recent_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        recent.clear();
+        recent.shrink_to_fit();
     }
 
     /// Rows `indices` of the full committed LDE.

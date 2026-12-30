@@ -972,7 +972,14 @@ pub(crate) fn v7_recompute_tree_cap_and_min_drop(row_count: usize) -> (usize, us
         return (parsed, 0);
     }
     if row_count >= (1usize << 27) {
-        (2usize << 30, 3)
+        let cap = if row_count >= (1usize << 28)
+            && super::host_memory_info().is_some_and(|(avail, _)| avail < (96usize << 30))
+        {
+            512usize << 20
+        } else {
+            2usize << 30
+        };
+        (cap, 3)
     } else if row_count >= (1usize << 26) {
         (1usize << 30, 3)
     } else if row_count >= (1usize << 25) {
@@ -1977,7 +1984,34 @@ impl CudaV7Mmcs {
         }
         let mut host_digest_groups: Vec<(usize, Vec<Digest64>)> = Vec::new();
         let mut dev_digest_groups: Vec<(usize, CudaV7DeviceDigestBuffer)> = Vec::new();
-        for &h in &recomputed_heights {
+        // When `max_height` is very large (`>= 2^29`, `32 GiB` leaf digests) and
+        // host RAM is tight (`MemAvailable < max_height * 64 + 32 GiB`), hash
+        // `max_height` FIRST with full VRAM free so its `2 * max_height * 64 B`
+        // zero-copy GPU tree buffer succeeds without a `32 GiB` host fallback,
+        // and guard smaller heights so they never squeeze remaining VRAM below
+        // `18 GiB` headroom. When plenty of host RAM is free, ascending order
+        // keeps `2^23..2^28` fast and avoids Lever-3C slowdown on `Prep`/`S1`.
+        let host_avail_bytes: Option<usize> = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|s| {
+                s.lines().find_map(|line| {
+                    let rest = line.strip_prefix("MemAvailable:")?;
+                    let kb: usize = rest.split_whitespace().next()?.parse().ok()?;
+                    kb.checked_mul(1024)
+                })
+            });
+        let tight_host_for_max = max_height >= (1usize << 29)
+            && host_avail_bytes
+                .is_some_and(|avail| avail < max_height.saturating_mul(64).saturating_add(32usize << 30));
+        if tight_host_for_max && !recomputed_heights.is_empty() {
+            super::release_device_memory();
+        }
+        let ordered_heights: Vec<usize> = if tight_host_for_max {
+            recomputed_heights.iter().copied().rev().collect()
+        } else {
+            recomputed_heights.iter().copied().collect()
+        };
+        for h in ordered_heights {
             let sources: Vec<&RecomputeLde> = (0..count)
                 .filter(|&i| dimensions[i].height == h)
                 .map(|i| {
@@ -1987,11 +2021,20 @@ impl CudaV7Mmcs {
                 })
                 .collect();
             let full_tree_cap = h == max_height;
-            match hash_height_group_v7_device(&sources, self.leaf_domain, None, full_tree_cap) {
-                Ok(buf) => dev_digest_groups.push((h, buf)),
-                Err(_) => {
-                    let digests = hash_height_group_v7(&sources, self.leaf_domain, None);
-                    host_digest_groups.push((h, digests));
+            let skip_dev_for_headroom = tight_host_for_max && !full_tree_cap && {
+                let (free_now, _) = super::device_memory_info(self.device_id);
+                free_now < h.saturating_mul(64).saturating_add(18usize << 30)
+            };
+            if skip_dev_for_headroom {
+                let digests = hash_height_group_v7(&sources, self.leaf_domain, None);
+                host_digest_groups.push((h, digests));
+            } else {
+                match hash_height_group_v7_device(&sources, self.leaf_domain, None, full_tree_cap) {
+                    Ok(buf) => dev_digest_groups.push((h, buf)),
+                    Err(_) => {
+                        let digests = hash_height_group_v7(&sources, self.leaf_domain, None);
+                        host_digest_groups.push((h, digests));
+                    }
                 }
             }
         }
@@ -2898,6 +2941,11 @@ impl Mmcs<Goldilocks> for CudaV7Mmcs {
                             .collect()
                     })
                     .collect();
+                for i in 0..dimensions.len() {
+                    if let Some(source) = recompute.get(i) {
+                        source.clear_recent_rows();
+                    }
+                }
                 (opened, proof)
             }
         }

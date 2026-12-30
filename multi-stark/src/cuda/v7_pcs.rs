@@ -2764,6 +2764,7 @@ where
     assert_eq!(log_global_max_height, log2_strict_usize(inputs[0].height()));
 
     let mut codeword = inputs.remove(0).into_lde();
+    let device_id = codeword.device_id();
     let mut commits = Vec::new();
     let mut rounds = Vec::new();
     let mut log_arities = Vec::new();
@@ -2886,8 +2887,16 @@ where
             .collect_vec()
     });
     drop(rounds);
-    super::release_device_memory();
-    super::trim_host_heaps();
+    // Only trim CUDA's async mempool and host heaps before `input_openings`
+    // at extreme scale (`>= 2^27` rows) or tight VRAM (`< 16 GiB` free), so
+    // normal shards avoid a per-shard `cudaDeviceSynchronize()` + `cudaMemPoolTrimTo(0)`
+    // + `mi_collect(true)` stall.
+    if log_global_max_height >= 27
+        || super::device_memory_info(device_id).0 < (16usize << 30)
+    {
+        super::release_device_memory();
+        super::trim_host_heaps();
+    }
     let cm_open_s = t_cm_open.elapsed().as_secs_f64();
 
     let t_in_open = std::time::Instant::now();
@@ -4613,6 +4622,9 @@ where
         // on outlier shards (including Stage-2 `host_lookup_traces` fallbacks).
         if all_recompute_supported && !evals.is_empty() {
             let max_h = lde_dims.iter().map(|d| d.height).max().unwrap_or(0);
+            let max_trace_h = max_h >> log_blowup;
+            let (free_now, _) = super::device_memory_info(self.mmcs.device_id());
+            if RecomputeLde::panel_fits_device(&self.dft, max_trace_h, 0, Val::GENERATOR, free_now) {
             let tree_bytes = max_h.saturating_mul(128);
             let source_bytes: usize = evals
                 .iter()
@@ -4622,7 +4634,6 @@ where
                         .saturating_mul(size_of::<Val>())
                 })
                 .sum();
-            let (free_now, _) = super::device_memory_info(self.mmcs.device_id());
             let use_dev_1x = source_bytes
                 .saturating_add(tree_bytes)
                 .saturating_add(super::minimum_free_bytes())
@@ -4660,6 +4671,7 @@ where
                 retained_traces,
                 None,
             );
+            }
         }
         match plan.placement {
             V7CommitPlacement::HybridWindowed => {
@@ -5054,9 +5066,19 @@ impl ProofConfig for CudaGoldilocksV7Config {
             }
         }
         let (free_bytes, _) = super::device_memory_info(inner.mmcs.device_id());
+        let max_trace_h = items.iter().map(|(_, m, _)| m.height()).max().unwrap_or(0);
         let fits_resident = !has_shared_arc
             && distinct_lde_bytes.saturating_add(16usize << 30) <= free_bytes;
-        if all_recompute && !fits_resident {
+        if all_recompute
+            && !fits_resident
+            && RecomputeLde::panel_fits_device(
+                &inner.dft,
+                max_trace_h,
+                0,
+                Val::GENERATOR,
+                free_bytes,
+            )
+        {
             let mut lde_slots: Vec<Option<CudaLde>> = Vec::with_capacity(items.len());
             let mut recomp_slots: Vec<Option<RecomputeLde>> = Vec::with_capacity(items.len());
             let mut retained_traces: Vec<Option<RowMajorMatrix<Val>>> =
@@ -5629,10 +5651,20 @@ impl ProofConfig for CudaGoldilocksV7Config {
                     super::release_device_memory();
                     let fresh_free = super::device_memory_info(device_id).0;
                     if s2_need > fresh_free {
-                        for (&h, _) in &by_height {
-                            recomputed_s2_heights.insert(h);
+                        if RecomputeLde::panel_fits_device(
+                            &dft,
+                            max_h >> log_blowup,
+                            0,
+                            Val::GENERATOR,
+                            fresh_free,
+                        ) {
+                            for (&h, _) in &by_height {
+                                recomputed_s2_heights.insert(h);
+                            }
+                            s2_host_backed_local = true;
+                        } else {
+                            recomputed_s2_heights.clear();
                         }
-                        s2_host_backed_local = true;
                     }
                 }
             }
@@ -6186,14 +6218,22 @@ impl ProofConfig for CudaGoldilocksV7Config {
                     .saturating_add(max_work.max(quot_digest_buf_bytes.saturating_add(16usize << 30)));
                 if total_need > avail {
                     super::release_device_memory();
-                    let fresh_avail = super::device_memory_info(device_id)
-                        .0
-                        .saturating_sub(super::minimum_free_bytes());
+                    let fresh_free = super::device_memory_info(device_id).0;
+                    let fresh_avail = fresh_free.saturating_sub(super::minimum_free_bytes());
                     if total_need > fresh_avail {
-                        for (&h, _) in &by_height {
-                            recomputed_quot_heights.insert(h);
+                        if RecomputeLde::panel_fits_device_shifted(
+                            &dft,
+                            quot_max_h >> log_blowup,
+                            0,
+                            fresh_free,
+                        ) {
+                            for (&h, _) in &by_height {
+                                recomputed_quot_heights.insert(h);
+                            }
+                            quot_host_backed_local = true;
+                        } else {
+                            recomputed_quot_heights.clear();
                         }
-                        quot_host_backed_local = true;
                     }
                 }
             }
@@ -6425,7 +6465,7 @@ impl ProofConfig for CudaGoldilocksV7Config {
                 .unwrap_or(0);
             let nodes = input.circuit.graph.nodes.len();
             if quot_host_backed
-                || nodes > 2_000
+                || nodes > 8_000
                 || main_w > 512
                 || qsize > (1usize << 24)
                 || (qsize > (1usize << 23) && main_w > 64)

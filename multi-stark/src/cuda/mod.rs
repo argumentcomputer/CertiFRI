@@ -8173,6 +8173,14 @@ pub fn release_device_memory() {
     check_cuda(status, "CUDA memory release");
 }
 
+/// Trims excess idle pages in `device_id`'s default async mempool down to
+/// `keep_bytes`, skipping synchronization and trimming when idle pool pages
+/// are already at or below `keep_bytes`.
+pub fn trim_device_memory(device_id: i32, keep_bytes: usize) {
+    let status = unsafe { multi_stark_cuda_trim_device_memory(device_id, keep_bytes) };
+    check_cuda(status, "CUDA memory trim");
+}
+
 /// Device bytes admission keeps free beyond what a phase needs:
 /// `MULTI_STARK_CUDA_MIN_FREE_BYTES`, by default none. Every phase admits
 /// its own allocations against the device's current free memory and spills
@@ -10768,6 +10776,7 @@ unsafe extern "C" {
         found_witness: *mut u64,
     ) -> i32;
     fn multi_stark_cuda_release_memory() -> i32;
+    fn multi_stark_cuda_trim_device_memory(device_id: i32, keep_bytes: usize) -> i32;
     fn multi_stark_cuda_memory_info(
         device_id: i32,
         free_bytes: *mut usize,

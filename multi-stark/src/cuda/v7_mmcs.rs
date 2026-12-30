@@ -1471,41 +1471,47 @@ pub(crate) fn v7_hybrid_hash_height_rows<M: Matrix<Goldilocks>>(
         }
     }
 
+    let total_words: usize = group.iter().map(|&i| dimensions[i].width).sum();
     rows.par_iter()
         .enumerate()
-        .map(|(r_idx, &row)| {
-            let mut st = leaf_domain.state();
-            for (pos, &i) in group.iter().enumerate() {
-                if let Some(gs) = gpu_slot[pos] {
-                    for &elem in &gpu_rows[r_idx][gs] {
-                        st.update(&elem.as_canonical_u64().to_le_bytes());
-                    }
-                } else if let Some(rr) = recomp_rows[pos].as_ref() {
-                    for &elem in &rr[r_idx] {
-                        st.update(&elem.as_canonical_u64().to_le_bytes());
-                    }
-                } else if let Some(sp) = spilled_matrices[i].get() {
-                    for elem in sp.read_row(row) {
-                        st.update(&elem.as_canonical_u64().to_le_bytes());
-                    }
-                } else {
-                    let mat = committed_matrices[i]
-                        .get()
-                        .expect("v7 hybrid host matrix missing");
-                    for elem in mat.row(row).unwrap() {
-                        st.update(&elem.as_canonical_u64().to_le_bytes());
+        .map_init(
+            || Vec::<u8>::with_capacity(total_words.saturating_mul(8)),
+            |buf, (r_idx, &row)| {
+                buf.clear();
+                for (pos, &i) in group.iter().enumerate() {
+                    if let Some(gs) = gpu_slot[pos] {
+                        for &elem in &gpu_rows[r_idx][gs] {
+                            buf.extend_from_slice(&elem.as_canonical_u64().to_le_bytes());
+                        }
+                    } else if let Some(rr) = recomp_rows[pos].as_ref() {
+                        for &elem in &rr[r_idx] {
+                            buf.extend_from_slice(&elem.as_canonical_u64().to_le_bytes());
+                        }
+                    } else if let Some(sp) = spilled_matrices[i].get() {
+                        for elem in sp.read_row(row) {
+                            buf.extend_from_slice(&elem.as_canonical_u64().to_le_bytes());
+                        }
+                    } else {
+                        let mat = committed_matrices[i]
+                            .get()
+                            .expect("v7 hybrid host matrix missing");
+                        for elem in mat.row(row).unwrap() {
+                            buf.extend_from_slice(&elem.as_canonical_u64().to_le_bytes());
+                        }
                     }
                 }
-            }
-            if let Some(seed) = salt_seed {
-                let salt = crate::p3_adapter::v7_zk::derive_v7_leaf_salt(seed, height, row);
-                st.update(&salt);
-            }
-            let hash = st.finalize();
-            let mut out = [0u8; V7_DIGEST_BYTES];
-            out.copy_from_slice(hash.as_bytes());
-            crate::p3_adapter::domain_blake2b::bytes_to_digest64(&out)
-        })
+                let mut st = leaf_domain.state();
+                st.update(buf);
+                if let Some(seed) = salt_seed {
+                    let salt = crate::p3_adapter::v7_zk::derive_v7_leaf_salt(seed, height, row);
+                    st.update(&salt);
+                }
+                let hash = st.finalize();
+                let mut out = [0u8; V7_DIGEST_BYTES];
+                out.copy_from_slice(hash.as_bytes());
+                crate::p3_adapter::domain_blake2b::bytes_to_digest64(&out)
+            },
+        )
         .collect()
 }
 

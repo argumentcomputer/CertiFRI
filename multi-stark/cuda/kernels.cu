@@ -14469,16 +14469,55 @@ extern "C" int multi_stark_cuda_blake3_grind(
 // Return what the default pool retains (see `retain_default_pool`) on every
 // visible device to the driver, once each device's queued work completes, so
 // another process or a later stage can allocate it. Live allocations stay.
+// Skips the global `cudaDeviceSynchronize()` + `cudaMemPoolTrimTo(0)` on any
+// device whose default pool currently has zero reclaimable idle bytes.
 extern "C" int multi_stark_cuda_release_memory() {
     int count = 0;
     cudaError_t status = cudaGetDeviceCount(&count);
     for (int device_id = 0; status == cudaSuccess && device_id < count; ++device_id) {
         cudaMemPool_t pool = nullptr;
         status = cudaSetDevice(device_id);
-        if (status == cudaSuccess) status = cudaDeviceSynchronize();
         if (status == cudaSuccess) status = cudaDeviceGetDefaultMemPool(&pool, device_id);
-        if (status == cudaSuccess) status = cudaMemPoolTrimTo(pool, 0);
+        if (status == cudaSuccess && pool != nullptr) {
+            uint64_t reserved = 0;
+            uint64_t used = 0;
+            const cudaError_t r1 = cudaMemPoolGetAttribute(
+                pool, cudaMemPoolAttrReservedMemCurrent, &reserved);
+            const cudaError_t r2 = cudaMemPoolGetAttribute(
+                pool, cudaMemPoolAttrUsedMemCurrent, &used);
+            if (r1 == cudaSuccess && r2 == cudaSuccess && reserved <= used) {
+                continue;
+            }
+            status = cudaDeviceSynchronize();
+            if (status == cudaSuccess) status = cudaMemPoolTrimTo(pool, 0);
+        }
     }
+    return static_cast<int>(status);
+}
+
+// Trim excess idle pages from `device_id`'s default async mempool down to
+// `keep_bytes` without disturbing other devices or tearing down the warm pool
+// when headroom is already comfortable.
+extern "C" int multi_stark_cuda_trim_device_memory(int device_id, size_t keep_bytes) {
+    cudaError_t status = cudaSetDevice(device_id);
+    if (status != cudaSuccess) return static_cast<int>(status);
+    cudaMemPool_t pool = nullptr;
+    status = cudaDeviceGetDefaultMemPool(&pool, device_id);
+    if (status != cudaSuccess || pool == nullptr) return static_cast<int>(status);
+    uint64_t reserved = 0;
+    uint64_t used = 0;
+    const cudaError_t r1 = cudaMemPoolGetAttribute(
+        pool, cudaMemPoolAttrReservedMemCurrent, &reserved);
+    const cudaError_t r2 = cudaMemPoolGetAttribute(
+        pool, cudaMemPoolAttrUsedMemCurrent, &used);
+    if (r1 == cudaSuccess && r2 == cudaSuccess) {
+        const uint64_t idle = reserved > used ? (reserved - used) : 0ULL;
+        if (idle <= static_cast<uint64_t>(keep_bytes)) {
+            return static_cast<int>(cudaSuccess);
+        }
+    }
+    status = cudaStreamSynchronize(cudaStreamPerThread);
+    if (status == cudaSuccess) status = cudaMemPoolTrimTo(pool, keep_bytes);
     return static_cast<int>(status);
 }
 

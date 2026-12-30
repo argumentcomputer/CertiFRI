@@ -297,9 +297,15 @@ pub struct RecomputeLde {
     // regenerated row blocks transform it without uploading it again.
     device_trace: Arc<Mutex<DeviceTraceSlot>>,
     // Cached 1x shifted polynomial coefficients (`IDFT(trace)[r] * shift^r`)
-    // held while any `ShiftedCoeffsHold` lives, so regenerating `4-8` coset
-    // blocks runs ONLY ONE IDFT instead of `4-8` identical IDFTs!
+    // held while any `ShiftedCoeffsHold` lives (or retained until Stage 2
+    // adopts them via `convert_device_trace_to_shifted_coeffs_in_place`), so
+    // regenerating `4-8` coset blocks and crossing Stage-1 -> Stage-2/Quotient
+    // runs ONLY ONE IDFT per shard!
     shifted_coeffs_cache: Arc<Mutex<ShiftedCoeffsSlot>>,
+    /// Adopted `1×` shifted-coefficients `CudaLde` promoted from
+    /// `shifted_coeffs_cache` during `convert_device_trace_to_shifted_coeffs_in_place`
+    /// (freeing the original evaluation-basis GPU trace immediately).
+    device_shifted: Arc<std::sync::OnceLock<Arc<CudaLde>>>,
     trace: RecomputeTrace,
     shift: Goldilocks,
     log_blowup: usize,
@@ -340,6 +346,7 @@ impl Drop for DeviceTraceHold {
 #[derive(Default)]
 struct ShiftedCoeffsSlot {
     holders: usize,
+    retained: bool,
     coeffs: Option<Arc<CudaLde>>,
 }
 
@@ -353,7 +360,7 @@ impl Drop for ShiftedCoeffsHold {
     fn drop(&mut self) {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         slot.holders -= 1;
-        if slot.holders == 0 {
+        if slot.holders == 0 && !slot.retained {
             slot.coeffs = None;
         }
     }
@@ -384,6 +391,7 @@ impl RecomputeLde {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
             shifted_coeffs_cache: Arc::default(),
+            device_shifted: Arc::default(),
             trace: RecomputeTrace::Host(trace),
             shift,
             log_blowup,
@@ -409,6 +417,7 @@ impl RecomputeLde {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
             shifted_coeffs_cache: Arc::default(),
+            device_shifted: Arc::default(),
             trace: RecomputeTrace::Device(trace),
             shift,
             log_blowup,
@@ -433,6 +442,7 @@ impl RecomputeLde {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
             shifted_coeffs_cache: Arc::default(),
+            device_shifted: Arc::default(),
             trace: RecomputeTrace::Host(shifted_coeffs),
             shift: Goldilocks::GENERATOR,
             log_blowup,
@@ -458,6 +468,7 @@ impl RecomputeLde {
             trace_view: Arc::default(),
             device_trace: Arc::default(),
             shifted_coeffs_cache: Arc::default(),
+            device_shifted: Arc::default(),
             trace: RecomputeTrace::Device(shifted_coeffs),
             shift: Goldilocks::GENERATOR,
             log_blowup,
@@ -515,7 +526,17 @@ impl RecomputeLde {
             slot.holders, 0,
             "cannot convert RecomputeLde in place while ShiftedCoeffsHold is active"
         );
-        slot.coeffs = None;
+        slot.retained = false;
+        if let Some(cached) = slot.coeffs.take() {
+            let _ = self.device_shifted.set(cached);
+            self.shifted_coeffs
+                .store(true, std::sync::atomic::Ordering::Release);
+            // SAFETY: all evaluation-basis consumers (Stage-2 lookup scans)
+            // have completed and `self.device_shifted` now serves all shifted-
+            // coefficient reads; free the old 1× evaluation trace immediately.
+            unsafe { dev.release_trace() };
+            return true;
+        }
         self.dft.trace_to_shifted_coeffs_in_place(dev, self.shift);
         self.shifted_coeffs
             .store(true, std::sync::atomic::Ordering::Release);
@@ -565,8 +586,21 @@ impl RecomputeLde {
     }
 
     pub(crate) fn device_trace_handle(&self) -> Option<&CudaLde> {
+        if let Some(shifted) = self.device_shifted.get() {
+            return Some(shifted.as_ref());
+        }
         match &self.trace {
             RecomputeTrace::Device(dev) => Some(dev),
+            RecomputeTrace::Host(_) => None,
+        }
+    }
+
+    fn active_device_trace_arc(&self) -> Option<Arc<CudaLde>> {
+        if let Some(shifted) = self.device_shifted.get() {
+            return Some(Arc::clone(shifted));
+        }
+        match &self.trace {
+            RecomputeTrace::Device(dev) => Some(Arc::clone(dev)),
             RecomputeTrace::Host(_) => None,
         }
     }
@@ -638,6 +672,20 @@ impl RecomputeLde {
     /// drops, so regenerating `4-8` coset blocks runs ONLY ONE IDFT instead of
     /// `4-8` identical IDFTs!
     pub(crate) fn hold_shifted_coeffs(&self, budget: usize) -> Option<ShiftedCoeffsHold> {
+        self.hold_shifted_coeffs_with_retain(budget, None)
+    }
+
+    /// Variant of [`Self::hold_shifted_coeffs`] that also retains the cached
+    /// `1×` shifted coefficients across `ShiftedCoeffsHold::drop` when this is
+    /// a `Generator`-shifted device trace and at least `retain_min_free` bytes
+    /// of VRAM remain after caching, allowing a subsequent
+    /// [`Self::convert_device_trace_to_shifted_coeffs_in_place`] to adopt them
+    /// in 0 ms without a second IDFT.
+    pub(crate) fn hold_shifted_coeffs_with_retain(
+        &self,
+        budget: usize,
+        retain_min_free: Option<usize>,
+    ) -> Option<ShiftedCoeffsHold> {
         if self.is_shifted_coeffs() {
             return None;
         }
@@ -670,6 +718,15 @@ impl RecomputeLde {
                 }
             };
             slot.coeffs = Some(Arc::new(coeffs));
+        }
+        if let Some(min_free) = retain_min_free
+            && self.is_device_backed()
+            && self.shift == Goldilocks::GENERATOR
+        {
+            let (free_after, _) = device_memory_info(self.device_id());
+            if free_after >= min_free {
+                slot.retained = true;
+            }
         }
         slot.holders += 1;
         Some(ShiftedCoeffsHold {
@@ -924,15 +981,13 @@ impl RecomputeLde {
                 relative_shift,
             );
         }
-        let held = match &self.trace {
-            RecomputeTrace::Device(dev) => Some(Arc::clone(dev)),
-            RecomputeTrace::Host(_) => self
-                .device_trace
+        let held = self.active_device_trace_arc().or_else(|| {
+            self.device_trace
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .trace
-                .clone(),
-        };
+                .clone()
+        });
         if is_shifted {
             let relative_shift = block_shift(
                 Goldilocks::ONE,
@@ -1042,15 +1097,13 @@ impl RecomputeLde {
             );
         }
         if is_shifted {
-            let held = match &self.trace {
-                RecomputeTrace::Device(dev) => Some(Arc::clone(dev)),
-                RecomputeTrace::Host(_) => self
-                    .device_trace
+            let held = self.active_device_trace_arc().or_else(|| {
+                self.device_trace
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .trace
-                    .clone(),
-            };
+                    .clone()
+            });
             if let Some(trace) = &held {
                 let relative_shift = block_shift(
                     Goldilocks::ONE,
@@ -1205,21 +1258,18 @@ impl RecomputeLde {
         let mut unique = indices.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        // With coalesced `TILE_C=64` col-major Vandermonde (`vandermonde_device_sums_batch`),
-        // direct evaluation beats NTT regeneration up to 512 unique rows at `H <= 2^24`
-        // (`drop = 1`: 374 rows, ZERO temporary LDE VRAM!), while `H >= 2^25` (`drop >= 2`:
-        // 748..1496 rows) switches to 4-stream in-place col-major NTT (`block_panel_colmajor`).
-        let max_direct_rows = if self.height() >= (1usize << 25) {
-            256
-        } else {
-            512
-        };
+        // With 2D SMEM-tiled barycentric (`barycentric_accumulate_tiled_kernel`)
+        // and coalesced `TILE_C=64` col-major Vandermonde, direct evaluation
+        // beats full 8-block NTT regeneration up to `128 << lb` (1,024 rows at
+        // `lb=3`), keeping `drop_levels = 1..2` (374–748 unique query rows on
+        // `H = 2^22..2^25` shards) out of the 8-block NTT fallback with ZERO
+        // temporary LDE VRAM.
+        let max_direct_rows = 128usize << self.log_blowup;
         let coset_subtrees = self
             .is_shifted_coeffs()
             .then(|| {
-                matches!(self.trace, RecomputeTrace::Device(_))
-                    .then(|| detect_coset_subtrees(&unique, self.trace_height()))
-                    .flatten()
+                self.device_trace_handle()
+                    .and_then(|_| detect_coset_subtrees(&unique, self.trace_height()))
             })
             .flatten();
         if unique.len() > max_direct_rows && coset_subtrees.is_none() {
@@ -1228,11 +1278,11 @@ impl RecomputeLde {
         if self.is_shifted_coeffs() {
             let log_height = log2_strict_usize(self.height());
             let omega_n = Goldilocks::two_adic_generator(log_height);
-            if let (Some((coset_size, bases)), RecomputeTrace::Device(dev)) =
-                (coset_subtrees, &self.trace)
+            if let (Some((coset_size, bases)), Some(dev)) =
+                (coset_subtrees, self.device_trace_handle())
                 && let Some(mut batch) = eval_coset_vandermonde_batch(
                     self.device_id(),
-                    &[dev.as_ref()],
+                    &[dev],
                     log_height,
                     omega_n,
                     &bases,
@@ -1256,11 +1306,10 @@ impl RecomputeLde {
                 .iter()
                 .map(|&index| omega_n.exp_u64(reverse_bits_len(index, log_height) as u64))
                 .collect();
-            let rows = match &self.trace {
-                RecomputeTrace::Host(host) => vandermonde_sums(self.device_id(), host, &u_points),
-                RecomputeTrace::Device(dev) => {
-                    vandermonde_device_sums(self.device_id(), dev, &u_points)
-                }
+            let rows = if let Some(dev) = self.device_trace_handle() {
+                vandermonde_device_sums(self.device_id(), dev, &u_points)
+            } else {
+                vandermonde_sums(self.device_id(), self.trace(), &u_points)
             };
             return Some(
                 indices
@@ -1281,9 +1330,10 @@ impl RecomputeLde {
                 (vanishing != Goldilocks::ZERO).then(|| vanishing * inverse_height)
             })
             .collect::<Option<Vec<_>>>()?;
-        let sums = match &self.trace {
-            RecomputeTrace::Host(host) => barycentric_sums(self.device_id(), host, &points),
-            RecomputeTrace::Device(dev) => barycentric_device_sums(self.device_id(), dev, &points),
+        let sums = if let Some(dev) = self.device_trace_handle() {
+            barycentric_device_sums(self.device_id(), dev, &points)
+        } else {
+            barycentric_sums(self.device_id(), self.trace(), &points)
         };
         let rows: Vec<Vec<Goldilocks>> = sums
             .into_iter()
@@ -1345,16 +1395,12 @@ impl RecomputeLde {
             let force_regen = FORCE_REGENERATED_ROWS.load(std::sync::atomic::Ordering::SeqCst);
             #[cfg(not(test))]
             let force_regen = false;
-            let max_direct_rows = if source.height() >= (1usize << 25) {
-                256
-            } else {
-                512
-            };
+            let max_direct_rows = 128usize << source.log_blowup;
             let eligible_coset = source.is_shifted_coeffs()
                 && detect_coset_subtrees(&unique, source.trace_height()).is_some();
             if !force_regen
                 && (unique.len() <= max_direct_rows || eligible_coset)
-                && matches!(source.trace, RecomputeTrace::Device(_))
+                && source.device_trace_handle().is_some()
             {
                 let key = (
                     source.device_id(),
@@ -1374,12 +1420,13 @@ impl RecomputeLde {
             let first = sources[group_positions[0]];
             let traces: Vec<&CudaLde> = group_positions
                 .iter()
-                .map(|&pos| match &sources[pos].trace {
-                    RecomputeTrace::Device(dev) => dev.as_ref(),
-                    RecomputeTrace::Host(_) => unreachable!(),
+                .map(|&pos| {
+                    sources[pos]
+                        .device_trace_handle()
+                        .expect("device trace handle")
                 })
                 .collect();
-            let max_direct_rows = if height >= (1usize << 25) { 256 } else { 512 };
+            let max_direct_rows = 128usize << first.log_blowup;
             let batch_unique: Option<Vec<Vec<Vec<Goldilocks>>>> = if shifted_coeffs {
                 let log_height = log2_strict_usize(height);
                 let omega_n = Goldilocks::two_adic_generator(log_height);
@@ -2136,16 +2183,18 @@ pub(crate) fn hash_height_group_v7_device(
             <= budget
     };
 
-    // Prefer caching 1x shifted polynomial coefficients only when the height
-    // group actually needs multiple coset blocks (`blocks > 1`); when a single
-    // full-blowup block fits, caching 1x IDFTs wastes both time and VRAM.
+    // Cache 1× shifted polynomial coefficients when multiple coset blocks are
+    // needed, OR when a device-backed evaluation-basis trace has comfortable
+    // VRAM headroom (`>= 32 GiB` after caching) so the Stage-1 Merkle IDFT is
+    // reused directly in Stage-2/Quotient/FRI with ZERO second IDFT!
     let mut coeff_holds: Vec<ShiftedCoeffsHold> = Vec::new();
     let mut trace_holds: Vec<DeviceTraceHold> = Vec::new();
     let full_block_fits_0 = fits_budget(0, 0, free_after_buf);
     let single_block_fits = max_bits == log_blowup
         && fits_budget(log_blowup, 0, safe_free)
         && block_output_bytes(log_blowup) <= safe_free / 2;
-    if log_blowup > 0 && full_block_fits_0 && !single_block_fits {
+    let retain_min_free = Some(32usize << 30);
+    if log_blowup > 0 && full_block_fits_0 {
         let min_block_need = block_output_bytes(0).saturating_add(single_col_scratch(0));
         for source in &unique {
             if !source.is_shifted_coeffs() {
@@ -2153,14 +2202,26 @@ pub(crate) fn hash_height_group_v7_device(
                 let hold_budget = cur_free
                     .saturating_sub(min_block_need)
                     .saturating_sub(minimum_free_bytes());
-                if let Some(hold) = source.hold_shifted_coeffs(hold_budget) {
+                let want_for_reuse = single_block_fits
+                    && source.is_device_backed()
+                    && source.shift() == Goldilocks::GENERATOR
+                    && cur_free
+                        >= source
+                            .trace_bytes()
+                            .saturating_add(block_output_bytes(log_blowup))
+                            .saturating_add(32usize << 30);
+                if (!single_block_fits || want_for_reuse)
+                    && let Some(hold) =
+                        source.hold_shifted_coeffs_with_retain(hold_budget, retain_min_free)
+                {
                     coeff_holds.push(hold);
-                } else if !source.is_device_backed()
+                } else if !single_block_fits
+                    && !source.is_device_backed()
                     && let Some(hold) = source.hold_device_trace(hold_budget)
                 {
                     trace_holds.push(hold);
                 }
-            } else if !source.is_device_backed() {
+            } else if !single_block_fits && !source.is_device_backed() {
                 let (cur_free, _) = device_memory_info(device_id);
                 let hold_budget = cur_free
                     .saturating_sub(min_block_need)

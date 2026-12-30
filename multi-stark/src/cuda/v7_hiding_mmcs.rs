@@ -1209,12 +1209,21 @@ impl Mmcs<Goldilocks> for CudaV7HidingMmcs {
                 };
                 let mut recomputed_queries: Vec<Option<Vec<Vec<Goldilocks>>>> =
                     (0..dimensions.len()).map(|_| None).collect();
-                for (i, slot) in recomputed_queries.iter_mut().enumerate() {
+                let mut by_height: std::collections::BTreeMap<usize, Vec<(usize, &RecomputeLde)>> =
+                    std::collections::BTreeMap::new();
+                for i in 0..dimensions.len() {
                     if let Some(source) = recompute.get(i) {
-                        let shift = max_height.trailing_zeros() - source.height().trailing_zeros();
-                        let local_rows: Vec<usize> =
-                            indices.iter().map(|&idx| idx >> shift).collect();
-                        *slot = Some(source.rows(&local_rows));
+                        by_height.entry(source.height()).or_default().push((i, source));
+                    }
+                }
+                for (h, entries) in by_height {
+                    let shift = max_height.trailing_zeros() - h.trailing_zeros();
+                    let local_rows: Vec<usize> =
+                        indices.iter().map(|&idx| idx >> shift).collect();
+                    let sources: Vec<&RecomputeLde> = entries.iter().map(|&(_, s)| s).collect();
+                    let batched = RecomputeLde::rows_batch(&sources, &local_rows);
+                    for ((i, _), mat_rows) in entries.into_iter().zip(batched) {
+                        recomputed_queries[i] = Some(mat_rows);
                     }
                 }
                 let opened = indices

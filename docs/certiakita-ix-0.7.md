@@ -18,6 +18,8 @@ as an explicit parameterized alternative subject to its own proofs,
 schedule and measurements. Use a separate **ModuleSisRom** classification
 for the future combined route. Assign no bit count until a checked
 `AkitaParamCert` and composition theorem support it.
+The [QROM research roadmap](certiakita-qrom.md) separates Tier B
+engineering from the Tier C1 knowledge-soundness target.
 
 The M23 D2 ladder is a control for performance comparisons. Neither A nor B
 pays for that ladder before wrapping. For B, start the sweep at **m = 22,
@@ -150,7 +152,7 @@ the LDE. Changing `b0` cannot make an oversized trace fit. If the generic
 VM exceeds the limit, cost a dedicated v7 verifier AIR, or measure the
 single v7-zk candidate. Prove the new AIR implements the same relation.
 
-### Query costs at fixed checker targets
+### Initial query grid and stronger proof checks
 
 [The test-only Lean grid](../CryptixTest/CertiAkita/WhirCandidates.lean)
 uses 20 columns, folding factor 3 and 64-byte salts. It uses the selected
@@ -172,6 +174,15 @@ hashes and transcript work. Measure the actual compressed paths separately.
 | 22 | 4 | 32 | 2²⁷ | 344 | 7,761 |
 | 22 | 5 | 32 | 2²⁸ | 296 | 6,952 |
 | 22 | 8 | 32 | 2³¹ | 217 | 5,719 |
+
+Use the [revised candidates](certiakita-qrom.md#independent-privacy-gate-for-the-blinded-route)
+for subsequent experiments. The original b0 = 3 rows exceed the existing
+proof's per-round query ceiling, and the original low-blowup M22 rows
+need different slack certificates. The
+[proof-side check](../scripts/CheckAkitaQrom.lean) verifies the revised
+M22, b0 = 4, qpow = 28 vector `[123,80,60,48,40]` with **351 queries**.
+It also verifies five comparison ladders. Full profile security and the
+joint privacy theorem remain separate gates.
 
 M22 at b0 = 4 reduces the first domain by 16× against b0 = 8. At qpow 32
 the unshared path count grows by about 36%. Select the fastest end-to-end

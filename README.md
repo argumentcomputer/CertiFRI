@@ -63,6 +63,12 @@ Full upstream verification, binding and knowledge soundness remain open.
 See the [proof map](docs/certiakita-plan.md), [Ix 0.7 routes](docs/certiakita-ix-0.7.md)
 and [requirements for QROM certification](docs/certiakita-qrom.md).
 
+The [optional CUDA benchmark](akita-gpu/README.md) computes the public
+commitment for the same 14-variable row. It checks four stages against
+an independent integer implementation and checks the final payload
+against Rust. The timings exclude opening generation. The GPU code is
+outside the Lean proof and verifier dependencies.
+
 The table binds its least significant bit first. In this small example
 the eight entries are 1 through 8, and the claimed value at (2, 3, 4)
 is 12 modulo 13.

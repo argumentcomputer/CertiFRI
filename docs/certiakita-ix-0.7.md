@@ -662,6 +662,22 @@ further. Generate and independently validate missing rows such as 20
 before claiming a continuous range. A verified scalar fixture alone
 does not establish upstream proof replay.
 
+### Gate 4 commitment benchmark
+
+The [CUDA prototype](../akita-gpu/README.md) exercises A, B, F1 and F2 for
+the pinned 14-variable row. On an RTX PRO 6000 Blackwell Server Edition,
+51 warm samples gave a median 0.156090 ms per commitment including copies,
+or 0.305371 ms for eight. Setup and allocation cost 14.652 ms separately
+on the single-table run. The independent integer oracle matched all 13,968
+output coefficients across three test cases. Rust matched all three
+commitments. Memcheck and racecheck found no errors or hazards.
+
+The GPU benchmark returns 256 public bytes. The Rust backend also returns
+private state for opening. Measure the cost of retaining those intermediates
+and generating openings before estimating end-to-end savings. The measured
+row is smaller than the proposed Ix traces. The verified code path remains
+independent of CUDA.
+
 ### Gate 5 scope
 
 Keep the current WHIR backend. Add a dedicated native-field sum-check to

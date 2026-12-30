@@ -24,10 +24,10 @@ Zero-`sorry`, zero-`native_decide`, zero-`bv_decide` Lean 4 soundness proofs for
 4. **Compositional `Hop 3` → `BatchVerifierV7` Soundness (Honest Boundary):**
    - `hop3_air_implies_batch_v7_accept`: composes unconditional `CoreChipAir` v2 DAG-flow → Micro-VM
      simulation (`microVm_air_sound`) with an explicit program-refinement hypothesis `hProgSound`
-     for the guest program `prog` (`PROG_VERIFY_BATCH_V7`, `romDigest64 = a8545fa5…`), extracting
+     for the guest program `prog` (`PROG_VERIFY_BATCH_V7`, `romDigest64 = 33a7a330…`), extracting
      `v7VkDigest64`, `meetsCdhz25FloorHop3`, `1 ≤ S ≤ 8`, `v7ClaimDigest64`, `verifyBatchPinned`,
      and `verifyBatchV7Core`. (Full verifier-accept → `CoreChipAirV2Trace` extraction and concrete
-     24,600-instruction `PROG_VERIFY_BATCH_V7` bytecode refinement remain explicit assumptions.)
+     24,776-instruction `PROG_VERIFY_BATCH_V7` bytecode refinement remain explicit assumptions.)
 -/
 
 set_option autoImplicit false
@@ -75,7 +75,7 @@ theorem isPinnedAggregationVk_iff (d : Digest64) :
   simp only [Option.map_some, Option.getD_some, Bool.or_eq_true, beq_iff_eq, or_assoc]
 
 /-- The §8.7 pinned production `Hop 3` `PROG_VERIFY_BATCH_V7` (`cdhz25 = true`) configuration
-has valid geometry (`8 ∣ 24600`, `24600 < 0xFFFF`, `1 ≤ 36662 ≤ 65536`). -/
+has valid geometry (`8 ∣ 24776`, `24776 < 0xFFFF`, `1 ≤ 36662 ≤ 65536`). -/
 theorem hop3Cdhz25ProdConfig_valid : hop3Cdhz25ProdConfig.isValid = true := by
   decide
 
@@ -317,8 +317,8 @@ theorem verifyBoundHop3TransparentForProgWith_binds_root0_and_whir (H : WhirHash
       simp_all
 
 /-- Production §8.7 specialization of `verifyBoundHop3TransparentForProgWith_binds_root0_and_whir`,
-pinned to `hop3Cdhz25ProdConfig` (`PROG_VERIFY_BATCH_V7`, `romLen = 24600`, `memSize = 36662`,
-`romDigest64 = a8545fa5…`). -/
+pinned to `hop3Cdhz25ProdConfig` (`PROG_VERIFY_BATCH_V7`, `romLen = 24776`, `memSize = 36662`,
+`romDigest64 = 33a7a330…`). -/
 theorem verifyBoundHop3TransparentWith_binds_root0_and_whir (H : WhirHashOracle) (p : WhirParams)
     (innerVk claim : Digest64) (env : ByteArray)
     (h : verifyBoundHop3TransparentWith H p innerVk claim env = true) :
@@ -415,7 +415,7 @@ such as Rust `PROG_VERIFY_BATCH_V7`, `hop3Cdhz25ProdConfig`).
   `Cryptix.CertiFRI.Stark.verifyBatchPinned`.
 - Explicitly assumed (composition boundaries): verifier-accept → `CoreChipAirV2Trace` extraction
   (via interactive sumcheck/GKR/LogUp soundness) and `hProgSound` (refinement of the concrete
-  23,672-instruction `PROG_VERIFY_BATCH_V7` bytecode to `verifyBatchV7Core`). -/
+  24,776-instruction `PROG_VERIFY_BATCH_V7` bytecode to `verifyBatchV7Core`). -/
 theorem hop3_air_implies_batch_v7_accept
     {prog : Array VmInstr} {cfg : CoreProgramConfig} {innerVk claim : Digest64}
     (T : CoreChipAirV2Trace prog (hop3PubIoMap innerVk claim) cfg)

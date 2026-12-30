@@ -78,11 +78,11 @@ pub const AGGREGATION_V7_C_VK64_HEX_OPT: Option<&str> = Some("e3b8063c8e78497fd1
 pub const HOP25_TILING2_V7_C_VK64_HEX_OPT: Option<&str> = Some("aa498ac37b9ad9e36ab8cb83306b1c587dd520c0f663f24ad40116e86eda9626f53be16264fff9253ca71d1be0658e8120e0c5d0d97f88255851ea136958c32d");
 
 /// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) ROM length (`§8.7`).
-pub const HOP3_CDHZ25_PROG_ROM_LEN: usize = 24_600;
+pub const HOP3_CDHZ25_PROG_ROM_LEN: usize = 24_776;
 /// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) RAM size (`§8.7`).
 pub const HOP3_CDHZ25_MEM_SIZE: usize = 36_662;
 /// Pinned production `Hop 3` (`CoreChipAir` v2 `PROG_VERIFY_BATCH_V7`, `cdhz25 = true`) `progRomDigest64` (`§8.7`).
-pub const HOP3_CDHZ25_PROG_ROM_DIGEST64_HEX: &str = "a8545fa5b928458914695ec65b405af91c1fc3984729b7a50c3711bb6639e99a4d871bbf328c33fc4ebc6b9bb20ac2c74c7efb325553d183f817839c3e4ce5a3";
+pub const HOP3_CDHZ25_PROG_ROM_DIGEST64_HEX: &str = "33a7a3308e85bc4ce2d99e9f7b45f6291f4ef60ece6f4cf1c6e3b42546841a0e948426f2208afd629f90d3d20beced37c6a8837499fc5c929f3506c564687df9";
 
 /// Parses a 128-char lowercase hex string into a canonical `Digest64`.
 pub fn digest64_from_hex(hex: &str) -> Digest64 {
@@ -2035,6 +2035,15 @@ fn emit_phase1_system_vk(
     pb.jal("sub_h3_log2_pow2");
     pb.load_abs(ram::RET0);
     pb.store_r0_abs(lay.t[10]);
+    // Enforce `lfp <= prep_log_h` and `prep_log_h + lb <= 32` (`MultiArity.shapeOkMultiArity` + `h_hist[0..=32]` safety):
+    emit_assert_le_imm(pb, lay.t[10], 32);
+    emit_assert_le_addr(pb, lay.p_lfp, lay.t[10]);
+    pb.load_abs(lay.p_lb);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[10]);
+    pb.add_r(2);
+    pb.store_r0_abs(lay.t[11]);
+    emit_assert_le_imm(pb, lay.t[11], 32);
     emit_store_cm(pb, lay, lay.t[0], CM_PREP_LOG_H, lay.t[10]);
     emit_store_cm(pb, lay, lay.t[0], CM_PREP_IDX, lay.t[6]);
     pb.load_abs(lay.t[6]);
@@ -3203,9 +3212,25 @@ fn emit_phase2_and_3_preamble_and_challenger(
     pb.beq_imm(0, "p2_ld_nxt");
     pb.read_wit_scalar();
     pb.store_r0_abs(lay.t[8]); // k
+    // P0/P1 soundness guards (`CertiFRI.Stark.Verifier.shapeOk` & `MultiArity.shapeOkMultiArity`):
+    // 1. `k <= 32` (prevents mod-p wraparound in `k + lb` and `k + 1`!)
+    emit_assert_le_imm(pb, lay.t[8], 32);
+    // 2. `lfp <= k` (prevents sub-`log_fin_h` matrices leaving `H_TO_R`/`MAT_OIDX_START` unwritten/stale!)
+    emit_assert_le_addr(pb, lay.p_lfp, lay.t[8]);
+    // 3. `k + lb <= 32` (`k <= sys.maxLogDegree`)
     pb.load_abs(lay.p_lb);
     pb.mov_from_r0(2);
     pb.load_abs(lay.t[8]);
+    pb.add_r(2);
+    pb.store_r0_abs(lay.t[9]);
+    emit_assert_le_imm(pb, lay.t[9], 32);
+    // 4. `k + lb + log2(qd) <= 32` (`k + Nat.log2 c.quotientDegree <= sys.maxLogDegree`)
+    emit_load_cm(pb, lay, lay.t[5], CM_QD);
+    pb.store_r0_abs(ram::ARG0);
+    pb.jal("sub_h3_log2_pow2");
+    pb.load_abs(ram::RET0);
+    pb.mov_from_r0(2);
+    pb.load_abs(lay.t[9]);
     pb.add_r(2);
     pb.store_r0_abs(lay.t[9]);
     emit_assert_le_imm(pb, lay.t[9], 32);
@@ -5349,10 +5374,16 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
     pb.beq_imm(0, fail_label);
     emit_assert_le_imm(pb, lay.t[7], lay.max_width);
     emit_assert_le_imm(pb, lay.t[8], lay.max_open);
-    // `log_max_h = DIST_H[0]` -> `t[5]`, assert `log_max_h >= log_fin_h`:
+    // `log_max_h = DIST_H[0]` -> `t[5]`, assert `DIST_H[0] >= log_fin_h` & `DIST_H[dist_cnt - 1] >= log_fin_h`:
     pb.load_abs(lay.dist_h);
     pb.store_r0_abs(lay.t[5]);
     emit_assert_le_addr(pb, lay.p_log_fin_h, lay.t[5]);
+    pb.load_abs(lay.t[9]);
+    pb.subi(1);
+    pb.store_r0_abs(lay.t[10]);
+    emit_load_idx(pb, lay.dist_h, lay.t[10]);
+    pb.store_r0_abs(lay.t[10]);
+    emit_assert_le_addr(pb, lay.p_log_fin_h, lay.t[10]);
 
     // Compute exact `v7_fold_schedule(DIST_H[0..dist_cnt], log_fin_h, mla)` -> `FRI_ARITIES[0..rounds]`, `FRI_CUM[0..=rounds]`:
     pb.movi(0);

@@ -38,6 +38,15 @@ subject to the displayed bound. Knowledge extraction remains open.
 Keep the production schedule and the Tier C1 computational bridge
 as separate release gates.
 
+The [APQ2 proof](certiakita-apq2.md) extends the public statement to the
+full claim digest and commitment, proves dense partial separation, and
+identifies the signed matrix witness and its verification script. A
+separate [shallow shell argument](certiakita-shell.md) reprograms one
+scalar lane and obtains two checked replies on the same state. It
+charges a readout gap for unknown blocks. With an authenticated table
+it charges an explicit matrix script and proves recovery of the selected
+block. The APQ2 executable still uses its earlier opening schedule.
+
 The route letters in the [Ix plan](certiakita-ix-0.7.md) describe what
 is being proved. The tiers here describe the assurance for the PCS used
 in that route. For example, blinding Route B does not imply Tier B security.

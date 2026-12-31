@@ -1,0 +1,196 @@
+# Measured extraction at one signed-shell coordinate
+
+[The APQ2 example](certiakita-apq2.md) still uses its original challenge
+and public multiplication grid. This proof concerns the candidate
+[shallow plans](../Cryptix/CertiAkita/Shallow.lean). It covers a selected
+coordinate at any site. A production multi-fold opening must also bind
+the sites and the polynomials they refer to, recover a compatible set of
+blocks and prove the claimed evaluation.
+
+## What the sampler guarantees
+
+A site identifies a level and a 64-byte link. Every lane at that site
+has a separate [128-byte input](../Cryptix/CertiAkita/Shallow.lean)
+under `Ix-Akita-Q2-SH01`. The plan, level, lane and link are recoverable.
+The [slot](../Cryptix/CertiAkita/ShellProfile.lean) retains low bits of
+a uniform digest. Its decoder maps distinct slots to distinct signed
+polynomials, with exactly the tabulated number of nonzero coefficients.
+
+| Dimension | Weight | Slot bits |
+| ---: | ---: | ---: |
+| 256 | 64 | 267 |
+| 512 | 46 | 265 |
+| 1,024 | 38 | 268 |
+| 2,048 | 32 | 265 |
+
+At dimension 256 the weight-63 alphabet contains fewer than 2²⁶⁵
+possibilities. The [minimal-weight proof](../Proofs/CryptixProofs/CertiAkita/ShellProfile.lean)
+covers all four dimensions. The slot width and the quadratic field
+extension degree are different parameters.
+
+[Separation](../Proofs/CryptixProofs/CertiAkita/ShellCancel.lean) shows
+that multiplication by a difference of distinct sampled challenges
+is injective. The integer negacyclic determinant is nonzero. Its
+absolute value is at most 128ᴰ by the row bound. A nonzero kernel
+modulo q would require divisibility by q^(D/16), which exceeds that
+bound. [Inversion](../Proofs/CryptixProofs/CertiAkita/ShellPowerInverse.lean)
+uses checked exponentiation in the challenge ring. Embedding into the
+carrier ring allows any positive stride.
+
+The [packed extractor](../Cryptix/CertiAkita/ShellRecover.lean) checks
+both matrix equations and checks that the sampled slots differ only
+at the requested index. It divides the difference of the two responses
+by the embedded challenge difference. Every returned block has exactly
+the public image at that index. Honest responses give the exact source
+block. A modular preimage can still be outside the digit alphabet.
+[Balanced recoding](../Proofs/CryptixProofs/CertiAkita/ShellBindRecovered.lean)
+retains a rejection case and checks a signed difference bounded by
+2R−1 for two distinct digit vectors of radius R with the same image.
+
+## From a quantum prover to two responses
+
+Fix an oracle domain covering all lanes. The final packet chooses one
+lane after Q scalar queries in superposition. The
+[measured experiment](../Proofs/CryptixProofs/CertiAkita/ShellTicket.lean)
+selects a query or the output, retains its Born weight and fixes the
+other oracle answers. Its continuation must output a packet selecting
+the same lane. The two fresh digests are independent. They act on the
+same quantum state. The first readout records only the checked value at
+the selected site. The second receives the disturbed state.
+
+Write L = (2Q+1)² and δ = 2⁻²⁶⁵. For mean first-response acceptance t,
+the [distinct-probe inequality](../Proofs/CryptixProofs/CertiAkita/DistinctProbe.lean)
+gives t(t−δ)² for t ≥ δ as a lower bound on coherent acceptance on
+different slots. It removes equal slots from the inner product before
+squaring. A circuit may use every bit of a digest, including discarded
+bits. The [transfer](../Proofs/CryptixProofs/CertiAkita/ShellProbe.lean)
+uses one scale across all measured branches. It proves
+Lδ ≤ (1/128) · ((Q+1)/2¹²⁸)².
+
+For a fixed family of public images, let a be the probability that the
+selected lane is live, its matrix check passes, and the additional
+packet predicate holds. The [checked reduction](../Proofs/CryptixProofs/CertiAkita/ShellExtraction.lean)
+proves
+
+```text
+max(0, a − Lδ)³ ≤ L³ · (Pr[returned block with the required image] + readout gap).
+```
+
+The gap is the mean absolute difference of two experiments, one
+retaining just the verification bit and one recording the response.
+The [single-challenge comparison](../Proofs/CryptixProofs/CertiAkita/ShellBindReadout.lean)
+produces a signed witness when given two distinct bounded replies.
+Obtaining these replies from a difference of quantum measurements is a
+separate requirement. The proof does not infer a negligible readout gap
+from classical uniqueness.
+
+### Measuring an unknown response twice
+
+The [second reduction](../Proofs/CryptixProofs/CertiAkita/ShellMatch.lean)
+requires the verifier to enforce a height limit on the response.
+It does not require a supplied table. At each branch the proof counts
+the largest accepted component for each digest. The square of the
+discarded mass is bounded by the probability that independent draws
+produce different accepted values. Only the inequality uses that
+largest component.
+
+To obtain an actual signed witness, run the two preparations
+independently on a common oracle, with the same time slot and challenge.
+Keep equal addresses. If the outputs differ, the validator checks a
+nonzero signed difference of height at most twice the public limit
+on every row. A measured lane of probability w contributes w² to
+this experiment. It contributes w to the original experiment.
+For any threshold τ > 0, let E be the probability of a validated
+witness and let F be the accepted mass on lanes with w < τ.
+The [weight calculation](../Proofs/CryptixProofs/CertiAkita/ShellRepeat.lean)
+keeps F explicit. For η,g ≥ 0, it proves
+
+```text
+τF + E ≤ τη²  and  Pr[returned block with the required image] ≤ g³
+    imply  a ≤ L · (δ + g + η).
+```
+
+The [client](../scripts/CheckAkitaShell.lean) sets g = η = δ. It
+proves that at least one of these statements holds.
+
+1. Acceptance is at most (3/128) · ((Q+1)/2¹²⁸)².
+2. The selected block is recovered with probability above 2⁻⁷⁹⁵.
+3. The combined mass τF + E exceeds τ · 2⁻⁵³⁰.
+
+This leaves an important limitation. A prover may spread its first
+measurement across many addresses of very low probability. No uniform
+upper bound on F is supplied. Even a recovered block with a correct
+image may fail digit recoding.
+
+### Oracle costs
+
+[The counted scripts](../Proofs/CryptixProofs/CertiAkita/ShellCost.lean)
+implement the measured prefix, forward and reverse response, and
+coherent verifier. Reprogramming uses a clean uniform ancillary digest
+and [one physical call](../Proofs/CryptixProofs/CertiAkita/ShellCostPhysical.lean)
+per simulated call. For prefix length i, padded verifier allowance Nv
+and m lanes at the selected site, the costs are
+
+| Experiment | Scalar queries |
+| --- | ---: |
+| Two probes with final reversal and block computation | i + 4(Q−i+Nv) + m |
+| Two probes ending at the second projection and block computation | i + 3(Q−i+Nv) + m |
+| Independent runs at the same time slot | 2(Q+Nv) |
+| Original prover and the reference witness script below | Q+m |
+
+The row check uses one digest per block in addition to any auxiliary
+test. The output computation reads the original window once, then
+substitutes the two fresh values locally. The model allows arbitrary
+fixed unitaries. These counts cannot substitute for a bound on time,
+circuit size, workspace or the computational advantage at those costs.
+
+## When a reference table is available
+
+[Supply](../Proofs/CryptixProofs/CertiAkita/ShellSupply.lean) fixes
+digit blocks authenticated to the same public images before the oracle.
+An m-block response has height at most H = m · weight · R. Include that
+height check in a. Define w as the probability that a script on the
+original measured packet obtains a validated matrix witness. The script
+reads m lanes, recomputes the honest response, takes a signed difference
+and checks its nonzero reduction, height ≤ 2H and every matrix row.
+The [reference theorem](../Proofs/CryptixProofs/CertiAkita/ShellExact.lean)
+then gives
+
+```text
+max(0, a − w − Lδ)³ ≤ L³ · Pr[the returned block equals the reference block].
+```
+
+For this inequality it suffices to count the two recorded outcomes
+equal to the respective honest responses. The remaining parts of each
+packet stay unmeasured. The extractor uses only the checked responses
+and public images. The scoring rule and matrix script need the supplied
+blocks. This argument does not justify supplying secret openings to a
+reduction.
+
+The [joint alternative](../Proofs/CryptixProofs/CertiAkita/ShellBudget.lean)
+also covers a collision in any assigned row comparison along a verifier
+trace of at most Nv calls on the same oracle. Each pair of rows must
+be assigned before oracle sampling. With N = Q+Nv+1, for every t ≥ 0,
+either the probability of the union is at most
+w + (35/256) · (N/2¹²⁸)² + Lt or exact recovery has probability above t³.
+The N ≤ 2⁶⁴ specialization gives w + (37/256) · 2⁻¹²⁸ or recovery above
+2⁻⁷⁹⁵. This is an alternative. It gives no efficient high-probability
+extractor, concrete hardness bound, joint multi-coordinate extraction
+or total Ix soundness bound by itself.
+
+## Recheck the proof
+
+```sh
+lake build --wfail Cryptix.CertiAkita CryptixTest.CertiAkita
+scripts/check-akita-shell.sh
+cd Proofs
+lake build CryptixProofs.CertiAkita
+lake env lean -DwarningAsError=true CryptixProofs/CertiAkita/ShellBudgetAudit.lean
+lake env lean -DwarningAsError=true ../scripts/CheckAkitaShell.lean
+lake env leanchecker --verbose CryptixProofs.CertiAkita
+```
+
+The default native CPU test runs recovery at dimension 256 with
+strides 1 and 2 and checks all sampler profiles. Use
+`scripts/check-akita-shell.sh --full` for recovery at all four
+dimensions. This can take several minutes.

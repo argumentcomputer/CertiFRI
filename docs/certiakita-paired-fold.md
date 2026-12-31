@@ -13,6 +13,11 @@ Both formats reveal intermediate images, partial evaluations and folded
 responses. They have no zero-knowledge guarantee. Neither is the Rust v8
 protocol, a general succinct PCS or an Ix application envelope.
 
+The follow-up [APQ2 profile](certiakita-apq2.md) scopes each oracle draw
+to the entire statement. It has a separate byte verifier, grounded
+theorem and test packet. Prepending the new header to an AFQ2 opening
+does not give an APQ2 proof.
+
 ## Verifier and CPU checks
 
 Run the following from the Cryptix root with the pinned Lean toolchain.

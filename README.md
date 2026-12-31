@@ -111,6 +111,14 @@ fixture omits the original grid but reveals intermediate values. Run
 The standard QROM consistency reduction leaves the matrix-binding
 probability explicit.
 
+The [APQ2 client](docs/certiakita-apq2.md) binds a full 64-byte claim
+digest and the commitment at every draw. Its 97,539-byte example has a
+quantified Route D theorem with explicit matrix and cost premises.
+The [signed-shell proof](docs/certiakita-shell.md) recovers one selected
+block from two measurements and accounts for repeated challenges. It
+uses a different challenge schedule. The full Ix relation and production
+extraction proof remain open.
+
 The [weighted M22 WHIR proof](docs/certiakita-weighted-m22.md)
 covers all five rounds and the eight terminal sum-check steps. It allows
 adaptive points and targets, with a separate error for sparse weights

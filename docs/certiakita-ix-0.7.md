@@ -693,6 +693,20 @@ requires constant partials within each D block. The
 size depends on that periodic structure and does not estimate the
 size of either Ix application route.
 
+### Public claim binding
+
+The [APQ2 client](certiakita-apq2.md) carries a 64-byte statement digest
+and the commitment. It retains the multiplication example. The
+comparison modules on `jcb/ix-0.7-certiakita` additionally check the
+original proof and key, derive the authorized statement from the
+canonical Ix batch and check a second APQ2 packet under that statement.
+The [claim trace](../scripts/akita-ixcc/CheckBindingTrace.lean)
+proves a field-equation characterization for the two BLAKE2b blocks.
+The rest of the inner proof still runs through the native Ix verifier.
+The comparison consumes both proofs. The WHIR comparison accepts the
+existing M23 profile. Route B continues to target M22 with one blinded
+hop and requires a separate joint-view privacy result.
+
 ### Production verifier requirements
 
 1. In the **Ix application**, define a monomorphic

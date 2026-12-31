@@ -12,6 +12,8 @@ import Cryptix.CertiAkita.TerminalExtract
 import Cryptix.CertiAkita.TerminalProver
 import Cryptix.CertiAkita.RootGrid
 import Cryptix.CertiAkita.FusedTree
+import Cryptix.CertiAkita.Fp128ExtCodec
+import Cryptix.CertiAkita.ShellProfile
 
 /-!
 # CertiAkita

@@ -181,6 +181,7 @@ import CryptixProofs.CertiAkita.V7RowLinkAudit
 import CryptixProofs.CertiAkita.LiveChainAudit
 import CryptixProofs.CertiAkita.V7LiveRowsAudit
 import CryptixProofs.CertiAkita.V7LivePhysicalAudit
+import CryptixProofs.CertiAkita.WideLimbAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

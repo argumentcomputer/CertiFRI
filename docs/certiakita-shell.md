@@ -127,6 +127,33 @@ measurement across many addresses of very low probability. No uniform
 upper bound on F is supplied. Even a recovered block with a correct
 image may fail digit recoding.
 
+### Bounded sets of eligible addresses
+
+The [support client](../scripts/CheckAkitaSupport.lean) avoids a
+threshold when the number of possible accepting addresses can be
+bounded. For each sampled table H, suppose there are at most n
+addresses x such that some fresh digest d and packet b pass when
+reprogramming H at x with d, with b itself selecting x. The set may
+depend on H. It must cover all such outcomes, including alternatives
+to the final packet.
+
+For each address the squared loss from counting only the largest
+component is at most its conflicting-response probability. Multiplying
+by the squared branch weight gives the actual mass of two matched
+preparations. Cauchy–Schwarz over the eligible addresses followed by
+averaging over the time slot and oracle bounds the square of the total
+loss by nE. Consequently
+
+```text
+nE ≤ η²  and  Pr[returned block with the required image] ≤ g³
+    imply  a ≤ L · (δ + g + η).
+```
+
+For a selector fixed to a single lane, n = 1 and no rare-address
+premise is needed. A fixed level or block index alone does not suffice.
+The address also includes the preceding message digest. For a general
+adaptive prover the count can be large.
+
 ### Oracle costs
 
 [The counted scripts](../Proofs/CryptixProofs/CertiAkita/ShellCost.lean)
@@ -192,6 +219,7 @@ cd Proofs
 lake build CryptixProofs.CertiAkita
 lake env lean -DwarningAsError=true CryptixProofs/CertiAkita/ShellBudgetAudit.lean
 lake env lean -DwarningAsError=true ../scripts/CheckAkitaShell.lean
+lake env lean -DwarningAsError=true ../scripts/CheckAkitaSupport.lean
 lake env leanchecker --verbose CryptixProofs.CertiAkita
 ```
 

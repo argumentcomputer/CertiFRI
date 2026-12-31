@@ -2,7 +2,9 @@
 
 **Full PCS certification remains open.** Lean now reduces failure of
 the [one-fold tagged verifier](#the-linked-successor-theorem) to explicit
-terminal and algebraic events. It also proves a
+terminal and algebraic events. A separate
+[repeated terminal profile](#adaptive-terminal-extraction) meets the
+128-bit curve for missing terminal openings. Lean also proves a
 [128-bit curve for a separate column check](#the-fp128-column-check).
 The column theorem leaves the probability of accepting a false PCS opening
 explicit. The [interactive extraction bound](#the-one-fold-interactive-result)
@@ -166,15 +168,21 @@ probabilities. They give no posterior confidence for a submitted proof.
    decompression together. This gives a factor of 8 in the probability
    bound. The final term pays for recording the classical verifier.
 
-### What still needs a proof
+### What the original terminal estimate leaves open
 
 If there is no weak opening at a fixed terminal statement, some coordinate
 has no accepting pair differing by the prescribed sign flip. The
 [pair assembly](../Proofs/CryptixProofs/CertiAkita/TerminalSupport.lean)
 allows different base challenges at different coordinates. Consequently
 [at most half of fresh answer words](../Proofs/CryptixProofs/CertiAkita/TerminalDraw.lean)
-can have accepting terminal responses there. This support bound alone
-does not control a prover choosing the nonce and prefix adaptively.
+can have accepting terminal responses there.
+[`adaptive_terminal_bound`](../Proofs/CryptixProofs/CertiAkita/AdaptiveTerminal.lean)
+now handles a prover selecting the prefix and nonce adaptively. On
+accepted frames missing a weak opening with compatible fraction at most
+δ, it gives `8 N² (δ + 2 N / 2^256) + 2 V / 2^512`.
+`terminal_half_vacuous` proves that using δ = 1/2 gives an upper bound
+above one, even at Q = 0. The original format has no 128-bit terminal
+guarantee from this argument.
 
 If two certified tables differ, [`ambiguous_blocks`](../Proofs/CryptixProofs/CertiAkita/TerminalBinding.lean)
 gives a live block with distinct pairs satisfying the scaled bounds and
@@ -207,6 +215,103 @@ an algebraic check. The bound is 0.702 for one adversary query and
 0.998 for at most six. These small-query checks demonstrate a bound
 below one. They do not meet the 128-bit target. The witness is a
 separate non-vacuity check for a particular oracle.
+
+## Adaptive terminal extraction
+
+The original verifier remains available. Two opt-in checks address
+different requirements of the full-disclosure reference terminal.
+
+| Check | Extra bytes | Proved result |
+| --- | ---: | --- |
+| [Direct solve](../Cryptix/CertiAkita/TerminalVerifier.lean) | 0 | A returned table is a checked weak opening of the original disclosure. The solver is complete for a unit determinant over an odd prime field. |
+| [Repeated packet](../Cryptix/CertiAkita/TerminalProver.lean) | `4 k × scalarWidth(q)` | For k ≥ 264, missing openings have a 128-bit QROM bound, including adaptive choice of the input, proof and nonce. On the unit branch this also bounds failure of the direct solver. |
+
+### Direct solve on original bytes
+
+`TerminalBatch.extractBytes?` checks the original opening and retains the
+replayed point. The [solver](../Cryptix/CertiAkita/TerminalSolve.lean)
+recovers each pair of ring elements from its public image and partial
+using the two linear equations. It validates the determinant inverse,
+the inverse of two, both equations, the scaled coefficient limits, and
+the terminal evaluation. The
+[automatic inverse](../Proofs/CryptixProofs/CertiAkita/TerminalInverse.lean)
+uses conjugation and inversion of the scalar norm.
+
+[`direct_iff`](../Proofs/CryptixProofs/CertiAkita/DirectExtraction.lean)
+characterizes success on the unit branch. On a nonunit determinant a
+failed solve does not exclude a weak opening. The stricter
+`verifySolved` predicate rejects whenever no checked solution is returned.
+`Tagged.direct_bound` charges the probability of wrong algebraic checks
+on the **actual extracted table** to image ambiguity on solved frames
+plus E. This does not extract the original source across root branches.
+
+### One nonce and 264 additional responses
+
+The [packet codec](../Cryptix/CertiAkita/TerminalPacket.lean) retains the
+complete original opening as a canonical prefix. It appends k pairs
+of ring elements, in index order, without another nonce or count field.
+The verifier supplies k. A [terminal request](../Cryptix/CertiAkita/TerminalRequest.lean)
+binds the original public input, the messages through the partials,
+the nonce and the replayed terminal point. Neither the original final
+response nor the new responses enter the key. All k slot indices must
+pass at the same key. `augment?` returns failure if even one response
+exceeds the cap. Its completeness theorem keeps this condition explicit.
+An honest-prover abort rate for nonzero production inputs is still needed.
+
+For a fixed key with no weak opening at most half of the words are
+compatible. The fraction of k-tuples is at most 2⁻ᵏ. The
+[quantum simulation](../Proofs/CryptixProofs/CertiAkita/VectorOracle.lean)
+lets the adversary query individual slots in superposition. It uses
+two vector queries per indexed query to load the vector, apply the
+selected answer and erase the auxiliary register. The final unitary is
+included in the probability identity. With reversible, involutive answer
+updates, including XOR, the [resulting terminal error](../Proofs/CryptixProofs/CertiAkita/TerminalRepetition.lean)
+is bounded by
+
+```text
+T(k,Q) = 16 (2Q+2)² / 2ᵏ + 2 / (2⁵¹²)ᵏ.
+T(k,Q) ≤ ((Q+1)/2¹²⁸)² / 2    for k ≥ 264.
+```
+
+The [joint experiment](../Proofs/CryptixProofs/CertiAkita/JointOracle.lean)
+samples two independent functions. In each of Q rounds the adversary
+queries the tagged prefix domain and then the full terminal-key domain.
+It can use arbitrary unitaries before, between and after these calls
+on one state. It chooses the frame after the queries. The original
+classical verifier uses V logical calls, followed by k terminal word
+lookups. The proof conditions on each entire function separately,
+without assuming independence of the adversary's output from either.
+
+[`missing_at_64`](../Proofs/CryptixProofs/CertiAkita/RepeatedSuccessor.lean)
+gives at most 2⁻¹²⁹ when Q+1 ≤ 2⁶⁴. The [byte-level theorem](../Proofs/CryptixProofs/CertiAkita/TerminalByteBound.lean)
+includes malformed inputs, binds the same terminal statement to every
+response and requires at most 256 terminal blocks. In the joint experiment
+the successor theorem for k ≥ 264 gives
+
+```text
+Pr[packet passes and no valid successor]
+  ≤ ((Q+1)/2¹²⁸)² / 2 + Pr[packet passes and ambiguous terminal images] + E.
+```
+
+The first term alone meets the target. E is the earlier algebraic
+error, including 256-bit link costs. For the separating cap-one setup
+the middle term vanishes. The
+[example](../Proofs/CryptixProofs/CertiAkita/RepeatedExample.lean)
+proves a combined upper bound of 0.703 at one query per domain and
+0.999 at up to six. These include missing openings. The zero opening
+extends to 6,415 bytes for every extra oracle, preserving all 3,247
+original bytes. A [nonzero regression test](../CryptixTest/CertiAkita/TerminalVerifier.lean)
+also checks extraction, augmentation, and rejection of altered answers.
+Both formats are research fixtures. No Rust schedule, Ix wire tag,
+production hash implementation or verifier ELF is certified by these tests.
+
+Run the fixture checks from the proof package after the normal build.
+Use a fresh directory for `--export`.
+
+```sh
+lake env lean --run ../scripts/CheckAkitaTerminal.lean --export terminal-fixtures
+lake env lean --run ../scripts/CheckAkitaTerminal.lean --check terminal-fixtures
+```
 
 ## The fp128 column check
 
@@ -254,8 +359,9 @@ each Akita proof with warnings as errors and independently replays the
 three Akita module trees. The
 [entry point](../Proofs/CryptixProofs/CertiAkita.lean) guards the axiom
 dependencies of the main declarations. The
-[column and recording locks](../Proofs/CryptixProofs/CertiAkita/AuditQrom.lean)
-and [binding locks](../Proofs/CryptixProofs/CertiAkita/AuditBinding.lean)
+[column and recording locks](../Proofs/CryptixProofs/CertiAkita/AuditQrom.lean),
+[binding locks](../Proofs/CryptixProofs/CertiAkita/AuditBinding.lean)
+and [terminal locks](../Proofs/CryptixProofs/CertiAkita/AuditTerminal.lean)
 pin the events and theorem types, including the residual terms.
 The shared FRI digest dependency
 still emits warnings under Lean 4.37.1. The full-library axiom audit is

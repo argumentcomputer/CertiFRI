@@ -79,6 +79,10 @@ opening or two distinct certified tables for the same terminal images
 remain explicit events. The branch theorem also charges canonical
 gadget paths and response bounds. The cap-one example proves uniqueness
 for its particular terminal row.
+The [adaptive terminal proofs](certiakita-qrom.md#adaptive-terminal-extraction)
+now include a direct checked solver and an optional repeated packet.
+The packet bounds the missing-opening term at 264 slots. The original
+single-word estimate remains above one at the general half-support bound.
 The [column experiment](certiakita-qrom.md#the-fp128-column-check)
 proves a numerical bound for three scalar requests. The production
 schedule, table binding and extractor still need a common theorem.

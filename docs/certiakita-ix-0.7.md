@@ -473,6 +473,14 @@ theorem for the actual sequential transcript, account for its query
 costs and close the terminal and multi-branch extraction obligations.
 The current Route D smoke artifact still certifies byte acceptance only.
 
+The [adaptive terminal experiment](certiakita-qrom.md#adaptive-terminal-extraction)
+preserves the one-fold reference prefix. The extra 264 responses cost
+3,168 bytes in the cap-one example with three-byte field elements.
+That overhead is specific to two ring elements of dimension two.
+For Ix, pin the real terminal rank, ring dimension, challenge derivation
+and response codec, then measure the joint opening size and honest abort
+probability. No existing tag admits the experimental packet.
+
 Akita §10.3 gives a classical random-oracle result. Neither a 256-bit
 challenge nor WHIR's QROM-Q1 results supply a QROM composition theorem.
 Keep this route out of the hash-only security class. Review the

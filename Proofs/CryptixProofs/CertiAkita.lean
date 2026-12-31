@@ -2,6 +2,7 @@ import CryptixProofs.CertiAkita.OneFold
 import CryptixProofs.CertiAkita.HonestBound
 import CryptixProofs.CertiAkita.AuditQrom
 import CryptixProofs.CertiAkita.AuditBinding
+import CryptixProofs.CertiAkita.AuditTerminal
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -25,6 +26,12 @@ The bounds explicitly charge terminal opening, ambiguity, and for
 the branch result, canonicality and the packing response cap.
 `Example.six_queries` is a small numerical check of the joint
 event in a particular cap-one setup.
+
+`TerminalBatch.direct_iff` characterizes extraction on accepted original
+bytes at a unit determinant. `TerminalBatch.missing_bound_128` certifies
+only the missing-terminal event for the separate repeated profile.
+`TerminalBatch.repeated_successor_bound` keeps the earlier algebraic
+and image ambiguity costs visible in the joint oracle experiment.
 
 `ColumnBatch.column_qrom_128` is a numerical bound on a separate fp128
 column check with exact evaluation replies. `checkThree_reduction`

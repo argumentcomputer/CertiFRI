@@ -71,6 +71,11 @@ images and the branch's extra digit and response conditions. A separate
 [three-point fp128 check](docs/certiakita-qrom.md#the-fp128-column-check)
 meets a 128-bit error curve for column batching with exact replies.
 The theorem explicitly retains the PCS false-opening probability.
+For the [terminal stage](docs/certiakita-qrom.md#adaptive-terminal-extraction),
+an executable solver recovers a checked weak opening from the original
+disclosures on the unit branch. A separate packet with 264 extra response
+pairs meets a 128-bit QROM curve for missing terminal openings. Its
+successor theorem retains the algebraic and image ambiguity errors.
 Run `scripts/check-akita-qrom.sh` to replay the component proofs.
 
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)

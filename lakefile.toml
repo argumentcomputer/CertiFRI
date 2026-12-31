@@ -52,3 +52,9 @@ root = "CheckAkitaAir"
 name = "akita-air-work-check"
 srcDir = "scripts"
 root = "CheckAkitaAirWork"
+
+# Direct quadratic first fold using intermediate images and one response.
+[[lean_exe]]
+name = "akita-first-fold"
+srcDir = "scripts"
+root = "CheckAkitaFirstFold"

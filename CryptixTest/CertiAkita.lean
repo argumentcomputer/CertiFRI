@@ -38,6 +38,9 @@ import CryptixTest.CertiAkita.CommitBinding
 import CryptixTest.CertiAkita.QuadraticRoot
 import CryptixTest.CertiAkita.AirBudget
 import CryptixTest.CertiAkita.AirWorkRoot
+import CryptixTest.CertiAkita.QuadraticResponse
+import CryptixTest.CertiAkita.FirstFold
+import CryptixTest.CertiAkita.PairedFold
 
 /-!
 # CertiAkita transcript, retry and encoding checks

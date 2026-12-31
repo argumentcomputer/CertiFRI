@@ -34,6 +34,8 @@ import Cryptix.CertiAkita.AirWorkProver
 import Cryptix.CertiAkita.BlindedBudget
 import Cryptix.CertiAkita.QuadraticRoot
 import Cryptix.CertiAkita.AirWorkRoot
+import Cryptix.CertiAkita.QuadraticResponseSmall
+import Cryptix.CertiAkita.PairedPinned
 
 /-!
 # CertiAkita

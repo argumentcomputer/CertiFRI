@@ -1,9 +1,16 @@
 """Check the stdin ABI of a verified CertiAkita example against public fixtures."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from subprocess import run
 import sys
 
 args = sys.argv[1:]
+jobs = 1
+if args[:1] == ["--jobs"]:
+    if len(args) < 2 or not args[1].isdecimal() or int(args[1]) < 1:
+        raise SystemExit("--jobs requires a positive worker count")
+    jobs = int(args[1])
+    args = args[2:]
 gkr = args[:1] == ["--gkr-v2"]
 air = args[:1] == ["--air"]
 paired = args[:1] == ["--paired"]
@@ -11,7 +18,7 @@ paired_public = args[:1] in (["--paired-public"], ["--paired-checked"])
 if gkr or air or paired or paired_public:
     args = args[1:]
 if len(args) != 1:
-    raise SystemExit("expected [--gkr-v2|--air|--paired|--paired-public|--paired-checked] PATH_TO_VERIFIED_ELF")
+    raise SystemExit("expected [--jobs N] [--gkr-v2|--air|--paired|--paired-public|--paired-checked] PATH_TO_VERIFIED_ELF")
 exe = Path(args[0]).resolve(strict=True)
 vectors = Path(__file__).resolve().parents[2] / "CryptixTest/CertiAkita/vectors"
 if paired_public:
@@ -117,10 +124,19 @@ if paired or paired_public:
             "legacy-packet": legacy,
             "legacy-body": proof[:start] + legacy,
         })
-for name, data in cases.items():
+
+
+def check(case):
+    name, data = case
     result = run([exe], input=data, capture_output=True, check=True,
                  timeout=600 if air or paired or paired_public else 150)
     expected = b"#1\n" if name == "honest" else b"#0\n"
     if result.stdout != expected:
         raise SystemExit(f"{name} returned {result.stdout[:64]!r}, expected {expected!r}")
-    print(f"{name} {len(data)} bytes {result.stdout.decode().strip()}")
+    return f"{name} {len(data)} bytes {result.stdout.decode().strip()}"
+
+
+# Keep independent stdin processes and deterministic report order.
+with ThreadPoolExecutor(max_workers=jobs) as pool:
+    for line in pool.map(check, cases.items()):
+        print(line, flush=True)

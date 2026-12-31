@@ -155,6 +155,32 @@ import CryptixProofs.CertiAkita.V7TailBalancedAudit
 import CryptixProofs.CertiAkita.V7TailReplayAudit
 import CryptixProofs.CertiAkita.V7TailSetAudit
 import CryptixProofs.CertiAkita.V7TailWordsAudit
+import CryptixProofs.CertiAkita.MutableProgressAudit
+import CryptixProofs.CertiAkita.V7FoldHistoryAudit
+import CryptixProofs.CertiAkita.V7FoldLawAudit
+import CryptixProofs.CertiAkita.V7PhysicalCurveAudit
+import CryptixProofs.CertiAkita.V7PhysicalThresholdAudit
+import CryptixProofs.CertiAkita.V7RecordAudit
+import CryptixProofs.CertiAkita.V7RecordHeadAudit
+import CryptixProofs.CertiAkita.V7RecordPathAudit
+import CryptixProofs.CertiAkita.V7RecordQueryAudit
+import CryptixProofs.CertiAkita.V7RecordTensorAudit
+import CryptixProofs.CertiAkita.V7RecoverLayoutAudit
+import CryptixProofs.CertiAkita.V7RecoverLoopAudit
+import CryptixProofs.CertiAkita.V7RecoverPortAudit
+import CryptixProofs.CertiAkita.V7RecoverPriceAudit
+import CryptixProofs.CertiAkita.V7RecoverTensorAudit
+import CryptixProofs.CertiAkita.V7RowLocalAudit
+import CryptixProofs.CertiAkita.V7RowLogAudit
+import CryptixProofs.CertiAkita.V7TensorHistoryAudit
+import CryptixProofs.CertiAkita.V7TensorLawAudit
+import CryptixProofs.CertiAkita.V7TensorProjectionAudit
+import CryptixProofs.CertiAkita.V7RecordLogAudit
+import CryptixProofs.CertiAkita.V7RowChangeAudit
+import CryptixProofs.CertiAkita.V7RowLinkAudit
+import CryptixProofs.CertiAkita.LiveChainAudit
+import CryptixProofs.CertiAkita.V7LiveRowsAudit
+import CryptixProofs.CertiAkita.V7LivePhysicalAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

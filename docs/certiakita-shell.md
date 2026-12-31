@@ -268,6 +268,28 @@ measured conflicts and invalid digits, and bind recovery through the
 actual folds to the claimed evaluation. These results are separate
 from the [physical v7 certificate](certiakita-physical.md).
 
+### A bound calibrated to the success gap
+
+[ShellAdvantage](../Proofs/CryptixProofs/CertiAkita/ShellAdvantageClient.lean)
+uses one accepted transcript to fix a parent and an initial reply at
+each coordinate. Additional trials start from fresh preparations.
+Let `t` be the number of eligible sites fixed in advance, `k` a positive
+upper bound on their coordinate counts, and `g` the acceptance
+probability minus `t k` times the ticket rate. For positive `g`, one
+fresh run per coordinate gives recovery mass at least `(g/t)^k g`
+before deducting failed recoding and inconsistent signed differences.
+
+With a known public lower bound `1/d ≤ g`, the
+[calibrated estimate](../Proofs/CryptixProofs/CertiAkita/ShellAdvantageFresh.lean)
+gives at least `g/4` before those same deductions, with at most
+`R = 2 d t k (k+2)` repetitions per coordinate. The
+[query account](../Proofs/CryptixProofs/CertiAkita/ShellAdvantageCost.lean)
+is at most `(1 + R k)(Q + Nv) + k` scalar calls. This proof avoids the
+earlier cubic dependence on an inverse cutoff. For a very small gap
+the cost can still be prohibitive. Neither deduction has a general
+small bound. The result requires repeatable preparation and gives
+no circuit-time bound or extraction across a production fold schedule.
+
 ## Recheck the proof
 
 ```sh

@@ -443,6 +443,45 @@ private theorem total_bound {x y z a b : Nat} (first : y ≤ x + a) (last : z �
 
 /-- Compose the complete checked Phase 2 and initializer with the key
 observation. The limbs at entry survive the writes into seed and scratch RAM. -/
+theorem ProductionRom.through_vk_with_tables (ok : ProductionRom.checkVk prog = true)
+    (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape ProductionRom.start 6498
+      (fun s =>
+        s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + 9412) + 8 < Goldilocks.order ∧
+        Hop3Phase1MemInv s.mem sys vkMeta ∧ DigestLimbsAt s.mem Hop3ProdRam.pubClaimDig claimDig ∧
+        DigestLimbsAt s.mem Hop3ProdRam.v7VkDig d)
+      (fun s u =>
+        ∃ pre : BatchPreamble Goldilocks Digest64,
+          Hop3Phase2ClaimsAt u.mem pre.headers ∧
+          Hop3Phase2MessagesAt u.mem pre.messages ∧
+          Hop3Phase2MemInv u.mem sys pre ∧ Hop3Phase1MemInv u.mem sys vkMeta ∧
+          Admissible.fixedActiveOk sys pre = true ∧
+          v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
+          DigestLimbsAt u.mem Hop3ProdRam.v7VkDig d ∧
+          u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+          Hop3Phase3Absorbing tape u.mem sys.fri (withCount sys d).inner.pending.data.toList ∧
+          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 9412 ∧
+          MemAgreeOn ObserveVk.frame s.mem u.mem) := by
+  have base := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1
+  intro fuel s hp ⟨ss,budget,input,claim,vk⟩ run
+  obtain ⟨f,t,hf,ht,pt,⟨pre,rows,tables,p2,p1,active,auth,st,started,cost,ft⟩,rt⟩ :=
+    ProductionRom.through_observations_with_tables (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
+      base lo hi fuel s hp ⟨ss,room_left (a := 7540) (b := 1872) budget,input,claim⟩ run
+  have vt := frame_digest ft vk
+  obtain ⟨g,u,hg,hu,pu,⟨su,used,observed,fu⟩,ru⟩ :=
+    ProductionRom.observe_vk (sys := sys) (vkMeta := vkMeta) (d := d)
+      ok lo (by omega) f t pt ⟨st,p1,vt,started,room_right (b := 1872) budget cost⟩ rt
+  have preserve : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) t.mem u.mem :=
+    fun a ha => fu a ha.1
+  have app : MemAgreeOn ObserveVk.frame s.mem u.mem := fun a ha => (fu a ha.1).trans (ft a ha)
+  exact ⟨g,u,hg.trans hf,ht.trans hu,pu,
+    ⟨pre,ProductionRom.keep_claims preserve rows,ProductionRom.keep_messages preserve tables,
+      phase3_frame_phase2 preserve p2,
+      phase3_frame_phase1 preserve p1,active,auth,
+      frame_digest app vk,su,observed,total_bound cost used,app⟩,ru⟩
+
+/-- The earlier postcondition follows by projecting away the claim index tables. -/
 theorem ProductionRom.through_vk (ok : ProductionRom.checkVk prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
     ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape ProductionRom.start 6498
@@ -462,22 +501,10 @@ theorem ProductionRom.through_vk (ok : ProductionRom.checkVk prog = true)
           Hop3Phase3Absorbing tape u.mem sys.fri (withCount sys d).inner.pending.data.toList ∧
           (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 9412 ∧
           MemAgreeOn ObserveVk.frame s.mem u.mem) := by
-  have base := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).1
-  intro fuel s hp ⟨ss,budget,input,claim,vk⟩ run
-  obtain ⟨f,t,hf,ht,pt,⟨pre,tables,p2,p1,active,auth,st,started,cost,ft⟩,rt⟩ :=
-    ProductionRom.through_observations (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
-      base lo hi fuel s hp ⟨ss,room_left (a := 7540) (b := 1872) budget,input,claim⟩ run
-  have vt := frame_digest ft vk
-  obtain ⟨g,u,hg,hu,pu,⟨su,used,observed,fu⟩,ru⟩ :=
-    ProductionRom.observe_vk (sys := sys) (vkMeta := vkMeta) (d := d)
-      ok lo (by omega) f t pt ⟨st,p1,vt,started,room_right (b := 1872) budget cost⟩ rt
-  have preserve : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) t.mem u.mem :=
-    fun a ha => fu a ha.1
-  have app : MemAgreeOn ObserveVk.frame s.mem u.mem := fun a ha => (fu a ha.1).trans (ft a ha)
-  exact ⟨g,u,hg.trans hf,ht.trans hu,pu,
-    ⟨pre,ProductionRom.keep_messages preserve tables,phase3_frame_phase2 preserve p2,
-      phase3_frame_phase1 preserve p1,active,auth,
-      frame_digest app vk,su,observed,total_bound cost used,app⟩,ru⟩
+  intro fuel s hp init run
+  obtain ⟨f, t, hf, ht, pt, ⟨pre, _, post⟩, rt⟩ :=
+    ProductionRom.through_vk_with_tables (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig) (d := d) ok lo hi fuel s hp init run
+  exact ⟨f, t, hf, ht, pt, ⟨pre, post⟩, rt⟩
 
 /-- Phase 1 writes the key digest but preserves the two adjacent public
 digest buffers. -/
@@ -513,7 +540,7 @@ def ObserveVk.handleBudget (circuits : Nat) : Nat :=
 digest. The accepting run authenticates the key and the public claims.
 The transcript absorbs the computed key digest. The separate public
 authentication digest still binds the key. The loop over individual circuits begins next. -/
-theorem ProductionRom.through_vk_auth {innerVk : Digest64}
+theorem ProductionRom.through_vk_auth_with_tables {innerVk : Digest64}
     (ok : ProductionRom.checkVkAuth prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
     ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 6498
@@ -526,6 +553,7 @@ theorem ProductionRom.through_vk_auth {innerVk : Digest64}
         DigestLimbsAt s.mem Hop3ProdRam.pubClaimDig claimDig)
       (fun s u =>
         ∃ pre : BatchPreamble Goldilocks Digest64,
+          Hop3Phase2ClaimsAt u.mem pre.headers ∧
           Hop3Phase2MessagesAt u.mem pre.messages ∧
           Hop3Phase2MemInv u.mem sys pre ∧ Hop3Phase1MemInv u.mem sys vkMeta ∧
           Admissible.fixedActiveOk sys pre = true ∧
@@ -562,18 +590,55 @@ theorem ProductionRom.through_vk_auth {innerVk : Digest64}
     exact ft a ⟨⟨ha.1.1,ha.1.2.2.2.2.2.1⟩,ha.2⟩
   have claimT : DigestLimbsAt t.mem Hop3ProdRam.pubClaimDig claimDig :=
     digest_preserved (fun j hj => app _ (claim_saved (by omega) (by omega))) claim
-  obtain ⟨g,u,hg,hu,pu,⟨pre,tables,p2,p1',active,claimOk,dig,su,observed,used,fu⟩,ru⟩ :=
-    ProductionRom.through_vk (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
+  obtain ⟨g,u,hg,hu,pu,⟨pre,rows,tables,p2,p1',active,claimOk,dig,su,observed,used,fu⟩,ru⟩ :=
+    ProductionRom.through_vk_with_tables (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
       (d := v7VkDigest64 sys vkMeta) vkCheck lo hi f t pt
       ⟨st,room_right budget cost,p1,claimT,digest⟩ rt
   have frame : MemAgreeOn ObserveVk.authFrame s.mem u.mem :=
     fun a ha => (fu a ha.1).trans (app a ha)
   obtain ⟨_,_,total,_,words,offset⟩ := ObserveVk.buffer p1' observed
   exact ⟨g,u,hg.trans hf,ht.trans hu,pu,
-    ⟨pre,tables,p2,p1',active,authOk,claimOk,
+    ⟨pre,rows,tables,p2,p1',active,authOk,claimOk,
       digest_preserved (fun j hj => frame _ (inner_saved (by omega) (by omega))) inner,
       digest_preserved (fun j hj => frame _ (claim_saved (by omega) (by omega))) claim,
       dig,su,observed,total,words,offset,total_bound cost used,frame⟩,ru⟩
+
+/-- The earlier postcondition follows by projecting away the claim index tables. -/
+theorem ProductionRom.through_vk_auth {innerVk : Digest64}
+    (ok : ProductionRom.checkVkAuth prog = true)
+    (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 6498
+      (fun s =>
+        s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + handleBudget sys.circuits.size) + 8 <
+          Goldilocks.order ∧
+        Hop3Phase1MemInv s.mem sys vkMeta ∧
+        DigestLimbsAt s.mem Hop3ProdRam.pubInnerVk innerVk ∧
+        DigestLimbsAt s.mem Hop3ProdRam.pubClaimDig claimDig)
+      (fun s u =>
+        ∃ pre : BatchPreamble Goldilocks Digest64,
+          Hop3Phase2MessagesAt u.mem pre.messages ∧
+          Hop3Phase2MemInv u.mem sys pre ∧ Hop3Phase1MemInv u.mem sys vkMeta ∧
+          Admissible.fixedActiveOk sys pre = true ∧
+          v7VkAuthDigest64 sys vkMeta = innerVk ∧
+          v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
+          DigestLimbsAt u.mem Hop3ProdRam.pubInnerVk innerVk ∧
+          DigestLimbsAt u.mem Hop3ProdRam.pubClaimDig claimDig ∧
+          DigestLimbsAt u.mem Hop3ProdRam.v7VkDig (v7VkDigest64 sys vkMeta) ∧
+          u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+          Hop3Phase3Absorbing tape u.mem sys.fri
+            (withCount sys (v7VkDigest64 sys vkMeta)).inner.pending.data.toList ∧
+          u.mem Ram.BLK_TOTAL_BYTES = GoldilocksExt5.embed (Goldilocks.ofNat 168) ∧
+          u.mem Ram.BLK_WORD_IDX = GoldilocksExt5.embed (Goldilocks.ofNat 5) ∧
+          u.mem Ram.BLK_BYTE_IN_WORD = GoldilocksExt5.embed (Goldilocks.ofNat 0) ∧
+          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat +
+            handleBudget sys.circuits.size ∧
+          MemAgreeOn ObserveVk.authFrame s.mem u.mem) := by
+  intro fuel s hp init run
+  obtain ⟨f, t, hf, ht, pt, ⟨pre, _, post⟩, rt⟩ :=
+    ProductionRom.through_vk_auth_with_tables (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
+      (innerVk := innerVk) ok lo hi fuel s hp init run
+  exact ⟨f, t, hf, ht, pt, ⟨pre, post⟩, rt⟩
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ObserveVk.shape_tail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -591,9 +656,17 @@ theorem ProductionRom.through_vk_auth {innerVk : Digest64}
 #guard_msgs (whitespace := lax) in
 #print axioms ObserveVk.buffer
 
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_vk_with_tables' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ProductionRom.through_vk_with_tables
+
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_vk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ProductionRom.through_vk
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_vk_auth_with_tables' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ProductionRom.through_vk_auth_with_tables
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_vk_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

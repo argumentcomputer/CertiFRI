@@ -15,5 +15,6 @@ import CryptixProofs.CertiWHIR.Exec.ProductionTrace
 import CryptixProofs.CertiWHIR.Exec.BridgedTrace
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1ParseCore
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase2Claims
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Shape
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Canonical
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.QuintMulLogup

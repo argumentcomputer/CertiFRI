@@ -560,6 +560,17 @@ private theorem drive (lo : 10 ≤ sp) (hi : sp + 5 < 42)
 
 end Shape
 
+theorem Shape.keep_claims {m n : Nat → GoldilocksExt5} {hs : Array (ShardHeader Goldilocks Digest64)}
+    (app : MemAgreeOn Shape.frame m n) (tables : Hop3Phase2ClaimsAt m hs) :
+    Hop3Phase2ClaimsAt n hs := by
+  apply tables.congr
+  intro a ha
+  apply app
+  unfold Shape.frame StdRam.APP_BASE Hop3ProdRam.tBase
+  have h := ha.1
+  unfold Hop3ProdRam.claimsOff at h
+  omega
+
 /-- The later message observer can use the same offsets and argument cells. -/
 theorem Shape.keep_messages {m n : Nat → GoldilocksExt5} {msgs : Array (BatchMessage Goldilocks)}
     (app : MemAgreeOn Shape.frame m n) (tables : Hop3Phase2MessagesAt m msgs) :
@@ -643,6 +654,57 @@ def Shape.handleBudget (n : Nat) := ObserveVk.handleBudget n + 1456*n
 /-- On the production ROM all observations through the circuit loop use
 the authenticated system. The live stack, both public digest buffers,
 the computed key digest and the preamble are retained for subsequent code. -/
+theorem ProductionRom.through_shape_with_tables {innerVk : Digest64}
+    (ok : ProductionRom.checkShape prog = true)
+    (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 6706
+      (fun s =>
+        s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + Shape.handleBudget sys.circuits.size) + 8 <
+          Goldilocks.order ∧
+        Hop3Phase1MemInv s.mem sys vkMeta ∧
+        DigestLimbsAt s.mem Hop3ProdRam.pubInnerVk innerVk ∧
+        DigestLimbsAt s.mem Hop3ProdRam.pubClaimDig claimDig)
+      (fun s u =>
+        ∃ pre : BatchPreamble Goldilocks Digest64,
+          Hop3Phase2ClaimsAt u.mem pre.headers ∧
+          Hop3Phase2MessagesAt u.mem pre.messages ∧
+          Hop3Phase2MemInv u.mem sys pre ∧ Hop3Phase1MemInv u.mem sys vkMeta ∧
+          Admissible.fixedActiveOk sys pre = true ∧
+          v7VkAuthDigest64 sys vkMeta = innerVk ∧
+          v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
+          DigestLimbsAt u.mem Hop3ProdRam.pubInnerVk innerVk ∧
+          DigestLimbsAt u.mem Hop3ProdRam.pubClaimDig claimDig ∧
+          DigestLimbsAt u.mem Hop3ProdRam.v7VkDig (v7VkDigest64 sys vkMeta) ∧
+          u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+          u.mem (Hop3ProdRam.t 0) = GoldilocksExt5.embed (Goldilocks.ofNat sys.circuits.size) ∧
+          Hop3Phase3Absorbing tape u.mem sys.fri
+            (Shape.afterShape sys (v7VkDigest64 sys vkMeta)).inner.pending.data.toList ∧
+          u.mem Ram.BLK_TOTAL_BYTES =
+            GoldilocksExt5.embed (Goldilocks.ofNat (168 + 56 * sys.circuits.size)) ∧
+          u.mem Ram.BLK_BYTE_IN_WORD = GoldilocksExt5.embed (Goldilocks.ofNat 0) ∧
+          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat +
+            Shape.handleBudget sys.circuits.size ∧
+          MemAgreeOn ObserveVk.authFrame s.mem u.mem) := by
+  intro fuel s hp ⟨ss,budget,input,inner,claim⟩ run
+  unfold Shape.handleBudget at budget
+  obtain ⟨f,t,hf,ht,pt,⟨pre,rows,tables,p2,p1,active,auth,claimOk,iv,cv,vk,st,state,_,_,_,cost,ft⟩,rt⟩ :=
+    ProductionRom.through_vk_auth_with_tables (sys := sys) (vkMeta := vkMeta) (innerVk := innerVk)
+      (claimDig := claimDig) (Bool.and_eq_true_iff.mp ok).1 lo hi fuel s hp
+      ⟨ss,room_left budget,input,inner,claim⟩ run
+  obtain ⟨g,u,hg,hu,pu,⟨su,index,spent,observed,fu⟩,ru⟩ :=
+    ProductionRom.observe_shape (sys := sys) (vkMeta := vkMeta) (d := v7VkDigest64 sys vkMeta)
+      ok lo (by omega) f t pt ⟨st,p1,state,room_right budget cost⟩ rt
+  have preserved := Shape.keep_phase1 fu p1
+  obtain ⟨_,_,total,_,offset⟩ := Shape.buffer preserved observed
+  exact ⟨g,u,hg.trans hf,ht.trans hu,pu,
+    ⟨pre,Shape.keep_claims fu rows,Shape.keep_messages fu tables,
+      Shape.keep_phase2 fu p2,preserved,active,auth,claimOk,
+      keep_digest fu (by decide) (by decide) iv, keep_digest fu (by decide) (by decide) cv,
+      keep_digest fu (by decide) (by decide) vk,su,index,observed,total,offset,
+      total_bound cost spent,fun a ha => (fu a (kept_earlier ha)).trans (ft a ha)⟩,ru⟩
+
+/-- The earlier postcondition follows by projecting away the claim index tables. -/
 theorem ProductionRom.through_shape {innerVk : Digest64}
     (ok : ProductionRom.checkShape prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
@@ -674,22 +736,11 @@ theorem ProductionRom.through_shape {innerVk : Digest64}
           (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat +
             Shape.handleBudget sys.circuits.size ∧
           MemAgreeOn ObserveVk.authFrame s.mem u.mem) := by
-  intro fuel s hp ⟨ss,budget,input,inner,claim⟩ run
-  unfold Shape.handleBudget at budget
-  obtain ⟨f,t,hf,ht,pt,⟨pre,tables,p2,p1,active,auth,claimOk,iv,cv,vk,st,state,_,_,_,cost,ft⟩,rt⟩ :=
-    ProductionRom.through_vk_auth (sys := sys) (vkMeta := vkMeta) (innerVk := innerVk)
-      (claimDig := claimDig) (Bool.and_eq_true_iff.mp ok).1 lo hi fuel s hp
-      ⟨ss,room_left budget,input,inner,claim⟩ run
-  obtain ⟨g,u,hg,hu,pu,⟨su,index,spent,observed,fu⟩,ru⟩ :=
-    ProductionRom.observe_shape (sys := sys) (vkMeta := vkMeta) (d := v7VkDigest64 sys vkMeta)
-      ok lo (by omega) f t pt ⟨st,p1,state,room_right budget cost⟩ rt
-  have preserved := Shape.keep_phase1 fu p1
-  obtain ⟨_,_,total,_,offset⟩ := Shape.buffer preserved observed
-  exact ⟨g,u,hg.trans hf,ht.trans hu,pu,
-    ⟨pre,Shape.keep_messages fu tables,Shape.keep_phase2 fu p2,preserved,active,auth,claimOk,
-      keep_digest fu (by decide) (by decide) iv, keep_digest fu (by decide) (by decide) cv,
-      keep_digest fu (by decide) (by decide) vk,su,index,observed,total,offset,
-      total_bound cost spent,fun a ha => (fu a (kept_earlier ha)).trans (ft a ha)⟩,ru⟩
+  intro fuel s hp init run
+  obtain ⟨f, t, hf, ht, pt, ⟨pre, _, post⟩, rt⟩ :=
+    ProductionRom.through_shape_with_tables (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
+      (innerVk := innerVk) ok lo hi fuel s hp init run
+  exact ⟨f, t, hf, ht, pt, ⟨pre, post⟩, rt⟩
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.Shape.main_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -703,6 +754,10 @@ theorem ProductionRom.through_shape {innerVk : Digest64}
 #guard_msgs (whitespace := lax) in
 #print axioms Shape.keep_phase2
 
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.Shape.keep_claims' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Shape.keep_claims
+
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.Shape.keep_messages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Shape.keep_messages
@@ -714,6 +769,10 @@ theorem ProductionRom.through_shape {innerVk : Digest64}
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.observe_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ProductionRom.observe_shape
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_shape_with_tables' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ProductionRom.through_shape_with_tables
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

@@ -687,6 +687,47 @@ private theorem total_cost {x y z : Nat} (prev : y ≤ x + 5044) (last : z ≤ y
 /-- The checked production run from Phase 2 to the instruction just before
 the verifying-key digest observation. The decoded system and preamble, the
 public claim authentication and the earlier frame are all preserved. -/
+theorem ProductionRom.through_observations_with_tables {sys : System Goldilocks Digest64}
+    {vkMeta : V7VkDigestMeta} {claimDig : Digest64} (ok : ProductionRom.checkObserve prog = true)
+    (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape ProductionRom.start 6482
+      (fun s =>
+        s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + 7540) + 8 < Goldilocks.order ∧
+        Hop3Phase1MemInv s.mem sys vkMeta ∧ DigestLimbsAt s.mem Hop3ProdRam.pubClaimDig claimDig)
+      (fun s u =>
+        ∃ pre : BatchPreamble Goldilocks Digest64,
+          Hop3Phase2ClaimsAt u.mem pre.headers ∧
+          Hop3Phase2MessagesAt u.mem pre.messages ∧
+          Hop3Phase2MemInv u.mem sys pre ∧ Hop3Phase1MemInv u.mem sys vkMeta ∧
+          Admissible.fixedActiveOk sys pre = true ∧
+          v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
+          u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+          Hop3Phase3Absorbing tape u.mem sys.fri (batchPrefix sys.fri).inner.pending.data.toList ∧
+          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 7540 ∧
+          MemAgreeOn (fun a =>
+            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
+            phase3SeedFrame a) s.mem u.mem) := by
+  have base := ok
+  simp only [ProductionRom.checkObserve, Bool.and_eq_true] at base
+  intro fuel s hp ⟨ss,budget,input,digest⟩ run
+  obtain ⟨f,t,hf,ht,pt,⟨pre,rows,tables,p2,p1,active,claim,st,init,cost,ft⟩,rt⟩ :=
+    ProductionRom.through_init_with_tables (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
+      base.1.1.1.1 lo (by clear * - hi; omega) fuel s hp ⟨ss,room_init budget,input,digest⟩ run
+  obtain ⟨g,u,hg,hu,pu,⟨su,used,observed,fu⟩,ru⟩ :=
+    ProductionRom.observe_prefix (fri := sys.fri) ok lo hi f t pt ⟨st,init,room_observe budget cost⟩ rt
+  have saved : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) t.mem u.mem :=
+    fun a ha => fu a ha.1
+  refine ⟨g,u,hg.trans hf,ht.trans hu,pu,
+    ⟨pre,ProductionRom.keep_claims saved rows,ProductionRom.keep_messages saved tables,
+      phase3_frame_phase2 saved p2,
+      phase3_frame_phase1 saved p1,active,claim,su,observed,
+      total_cost cost used,?_⟩,ru⟩
+  exact fun a ha => (fu a ha.1).trans (ft a ha)
+
+/-- The earlier postcondition follows by projecting away the claim index tables. -/
 theorem ProductionRom.through_observations {sys : System Goldilocks Digest64}
     {vkMeta : V7VkDigestMeta} {claimDig : Digest64} (ok : ProductionRom.checkObserve prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
@@ -709,21 +750,10 @@ theorem ProductionRom.through_observations {sys : System Goldilocks Digest64}
             a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) s.mem u.mem) := by
-  have base := ok
-  simp only [ProductionRom.checkObserve, Bool.and_eq_true] at base
-  intro fuel s hp ⟨ss,budget,input,digest⟩ run
-  obtain ⟨f,t,hf,ht,pt,⟨pre,tables,p2,p1,active,claim,st,init,cost,ft⟩,rt⟩ :=
-    ProductionRom.through_init_with_messages (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
-      base.1.1.1.1 lo (by clear * - hi; omega) fuel s hp ⟨ss,room_init budget,input,digest⟩ run
-  obtain ⟨g,u,hg,hu,pu,⟨su,used,observed,fu⟩,ru⟩ :=
-    ProductionRom.observe_prefix (fri := sys.fri) ok lo hi f t pt ⟨st,init,room_observe budget cost⟩ rt
-  have saved : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) t.mem u.mem :=
-    fun a ha => fu a ha.1
-  refine ⟨g,u,hg.trans hf,ht.trans hu,pu,
-    ⟨pre,ProductionRom.keep_messages saved tables,phase3_frame_phase2 saved p2,
-      phase3_frame_phase1 saved p1,active,claim,su,observed,
-      total_cost cost used,?_⟩,ru⟩
-  exact fun a ha => (fu a ha.1).trans (ft a ha)
+  intro fuel s hp init run
+  obtain ⟨f, t, hf, ht, pt, ⟨pre, _, post⟩, rt⟩ :=
+    ProductionRom.through_observations_with_tables (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig) ok lo hi fuel s hp init run
+  exact ⟨f, t, hf, ht, pt, ⟨pre, post⟩, rt⟩
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_observe_to_digest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -740,6 +770,10 @@ theorem ProductionRom.through_observations {sys : System Goldilocks Digest64}
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.observe_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms ProductionRom.observe_prefix
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_observations_with_tables' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ProductionRom.through_observations_with_tables
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_observations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

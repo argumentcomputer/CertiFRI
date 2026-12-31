@@ -665,6 +665,17 @@ a variable claim from stdin and checks the leaf directly. Its pins are
 specific to that example. The original quadratic product-sum client
 remains the default.
 
+### Committed multiplication trace
+
+The [AIR client](certiakita-committed-air.md#ixcc-client) takes a
+44,108-byte public frame and passed Route D with the pinned
+`OuterAir.Example.accepts` theorem. It derives one scalar request for 512
+Goldilocks multiplication rows and checks the opening by recomputing
+the pinned Akita commitment. The 11,340-byte reduction prefix and
+32,768-byte grid use a dedicated 32-column layout. These sizes apply
+only to this fixture. Routes A and B still require a complete verifier
+trace and a succinct opening.
+
 ### Production verifier requirements
 
 1. In the **Ix application**, define a monomorphic

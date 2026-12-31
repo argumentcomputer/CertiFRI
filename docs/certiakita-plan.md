@@ -22,6 +22,13 @@ now proves an all-layer reduction and an adaptive bound for a public
 32-group verifier. Its candidate parameters do not modify the
 reference profile or the pinned Rust catalog.
 
+The [committed multiplication trace](certiakita-committed-air.md)
+links the GKR leaf to 14 gate equations, then batches all 32 columns
+into one quadratic evaluation of the original committed table.
+The reference opening reveals the 512 rows and recomputes the commitment.
+Replacing this disclosure requires an opening protocol for the derived
+quadratic point and a bound on accepting a false opening at that point.
+
 The first executable profile now runs through Fig. 7 for one packing
 fold and its full-disclosure terminal. All of its proofs live in the
 Mathlib-free library. A setup, a commitment and an opening can be run

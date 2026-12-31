@@ -89,8 +89,13 @@ sum-check stage. `lake exe akita-outer-check` reproduces the public
 22-round, 3,640-byte polynomial fixture. [Indexed GKR V2](docs/certiakita-gkr-v2.md)
 bounds the entire tree with an explicit leaf-opening error. Run
 `lake exe akita-gkr-check --v2-fixture` for the direct public-table
-example. Production Akita certification and the Ix application theorem
-remain open.
+example. The [committed multiplication trace](docs/certiakita-committed-air.md)
+combines this tree and 14 Goldilocks gates in one opening request.
+`lake exe akita-air-check` reproduces its 44,108-byte frame. This
+example discloses all 512 rows and recomputes the Akita commitment.
+The QROM bound retains an alternate disclosure with the same commitment
+as a separate error. Production Akita certification and the Ix
+application theorem remain open.
 
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)
 reconstructs the commitment and first opening, replays the first fold draw,

@@ -10,6 +10,12 @@ sum-checks and folding across the whole tree. V2 has its own transcript,
 size worksheet and public byte example. The one-layer results and
 benchmarks below describe the original quadratic profile.
 
+The [committed AIR example](certiakita-committed-air.md) uses V2 to
+check a public trace of 512 Goldilocks multiplications. Its final
+evaluation is at a quadratic point on the original base-field table.
+The current verifier reads the entire table and recomputes its Akita
+commitment. The 44,108-byte example includes this disclosure.
+
 ## What a verifier can check today
 
 The [pinned verifier](../Cryptix/CertiAkita/OuterPinned.lean) checks a

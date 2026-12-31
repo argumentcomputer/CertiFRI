@@ -241,7 +241,8 @@ python3 scripts/akita-ixcc/fixtures.py --gkr-v2 .lake/akita-gkr-ixcc/verify
 The [audit module](../Proofs/CryptixProofs/CertiAkita/AuditGkrV2.lean)
 pins the oracle events, quantitative hypotheses, raw generation,
 incremental equivalence, byte predicate and remaining leaf event.
-The pinned example has a public rational identity. The next application
-step is to derive the leaf evaluation from the AIR for the same public
-statement and anchor, then discharge the remaining opening event with
-the PCS theorem.
+The pinned example has a public rational identity. The separate
+[committed multiplication trace](certiakita-committed-air.md) derives
+the leaf and the AIR constraints from one 32-column table and reduces
+both to a single scalar opening. It checks that opening by disclosing
+the table. A succinct PCS opening theorem remains open.

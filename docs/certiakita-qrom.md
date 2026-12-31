@@ -19,7 +19,12 @@ public example that checks the final evaluation directly. It also has
 a one-layer GKR reduction and verified signed challenge sampling.
 The [indexed V2 theorem](certiakita-gkr-v2.md) covers the complete GKR
 tree. It charges a single final-leaf error for an external opening check.
-The public 32-group example verifies that leaf directly.
+The public 32-group example verifies that leaf directly. The separate
+[committed AIR reduction](certiakita-committed-air.md#security-statement-and-its-limits)
+checks the GKR leaf and the multiplication gates with a single opening.
+For the public 512-row verifier the information term is at most
+2⁻¹³¹ when Q + 84 ≤ 2⁶⁴. The probability of accepting another disclosed
+grid with the pinned commitment remains an explicit additional term.
 Keep the production schedule and the Tier C1 computational bridge
 as separate release gates.
 
@@ -465,8 +470,9 @@ the incompatibility terms for adversarial strategies. The paper's
 motivates the algebraic part. The reference sign schedule and its
 quantitative bound do not instantiate the paper's full profile.
 The full Fiat–Shamir lift, production oracle refinement, production
-parameters and Ix composition are still open. The existing IxCC artifact proves only
-its original byte-acceptance statement.
+parameters and Ix composition are still open. The [IxCC examples](certiakita-ix-0.7.md#gate-2--ixcc-verifier)
+each have their own deterministic acceptance statement. Lean checks
+the probability bounds separately.
 
 ## The statement to prove
 

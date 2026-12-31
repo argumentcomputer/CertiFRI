@@ -111,7 +111,8 @@ private theorem loop (ok : ProductionRom.checkDecoder prog = true)
     (remaining : Nat) (todo : p.ci + remaining = count) :
     ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 1227 3624
       (fun s => Ready s.mem start key claim fri count p ∧ Prefix s.mem fri p items)
-      (fun s u => Decoded u.mem start key claim fri ∧ u.mem Ram.CONST_ONE = s.mem Ram.CONST_ONE) := by
+      (fun s u => Decoded u.mem start key claim fri ∧ u.mem Ram.CONST_ONE = s.mem Ram.CONST_ONE ∧
+        u.mem Hop3ProdRam.constInv7 = s.mem Hop3ProdRam.constInv7) := by
   induction remaining generalizing p items with
   | zero =>
     intro f s pc ⟨ready,pre⟩ run
@@ -133,6 +134,7 @@ private theorem loop (ok : ProductionRom.checkDecoder prog = true)
         (keep _ (by unfold Prep.frame Zeros.protectedRam; decide)).trans live.mem_b2Next,
         public_kept keep (by decide) (by decide) live.pubInnerVk_ok,
         public_kept keep (by decide) (by decide) live.pubClaimDig_ok⟩,
+        keep _ (by unfold Prep.frame Zeros.protectedRam; decide),
         keep _ (by unfold Prep.frame Zeros.protectedRam; decide)⟩,ru⟩
   | succ rem ih =>
     intro f s pc ⟨ready,pre⟩ run
@@ -145,16 +147,19 @@ private theorem loop (ok : ProductionRom.checkDecoder prog = true)
     obtain ⟨j,u,hj,hu,pu,out,ru⟩ :=
       ih (items := items.push (item h xs zs ls user)) next g b pb
         ⟨step.ready,Prefix.advance step pre⟩ rb
-    exact ⟨j,u,hj.trans hg,hb.trans hu,pu,⟨out.1,out.2.trans step.one⟩,ru⟩
+    exact ⟨j,u,hj.trans hg,hb.trans hu,pu,
+      ⟨out.1,out.2.1.trans step.one,out.2.2.trans step.inv7⟩,ru⟩
 
 end CircuitStep
 
-/-- Decode the full system and retain the startup constant on that same execution. -/
+/-- Decode the full system and retain the startup one and inverse coset
+shift on that same execution. -/
 theorem ProductionRom.decode_system_with_one (ok : ProductionRom.checkDecoder prog = true) :
     ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 1160 3624
       (fun s => Hop3StartupRamInv s.mem start key claim fri)
       (fun _ u => CircuitStep.Decoded u.mem start key claim fri ∧
-        u.mem Ram.CONST_ONE = GoldilocksExt5.embed (Goldilocks.ofNat 1)) := by
+        u.mem Ram.CONST_ONE = GoldilocksExt5.embed (Goldilocks.ofNat 1) ∧
+        u.mem Hop3ProdRam.constInv7 = GoldilocksExt5.embed inv7Gl) := by
   intro f s pc init run
   obtain ⟨g,b,hg,hb,pb,⟨count,live,cursors,keep⟩,rb⟩ :=
     ProductionRom.circuit_start (romB2Start := start) (innerVk := key)
@@ -167,7 +172,8 @@ theorem ProductionRom.decode_system_with_one (ok : ProductionRom.checkDecoder pr
     (key := key) (claim := claim) (fri := fri) (count := count) (p := initial)
     (items := #[]) ok count (Nat.zero_add _) g b pb ⟨ready,Prefix.empty⟩ rb
   exact ⟨j,u,hj.trans hg,hb.trans hu,pu,⟨out.1,
-    out.2.trans ((keep _ (by decide)).trans init.mem_c1)⟩,ru⟩
+    out.2.1.trans ((keep _ (by decide)).trans init.mem_c1),
+    out.2.2.trans ((keep _ (by decide)).trans init.mem_inv7)⟩,ru⟩
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.decode_system_with_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

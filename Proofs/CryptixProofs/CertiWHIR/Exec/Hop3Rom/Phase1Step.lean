@@ -95,6 +95,7 @@ structure Result (m u : Mem) (start : Nat) (key claim : Digest64) (fri : FriPara
   degree : ∃ best, 1 ≤ best ∧ best < 1024 ∧ max user best = h.maxDeg
   keep : MemAgreeOn (prior p) m u
   one : u Ram.CONST_ONE = m Ram.CONST_ONE
+  inv7 : u Hop3ProdRam.constInv7 = m Hop3ProdRam.constInv7
 
 end CircuitStep
 
@@ -591,7 +592,7 @@ private theorem assemble (path : Trail m a b c d start key claim fri count p h x
     path.nodes.length,path.nodes.span,prefix_bound (p := p) path.header path.nodes,
     path.const_le,path.arg_le,keep_nodes (p := p) done.keep path.node_cells,
     keep_zeros (p := p) (xs := xs) done.keep path.zero_cells,
-    keep_lookups (p := p) done.keep path.lookups,done.fit,done.checks,done.degree,?_,?_⟩
+    keep_lookups (p := p) done.keep path.lookups,done.fit,done.checks,done.degree,?_,?_,?_⟩
   · intro field lim ok
     exact (done.keep _ (late_cm _ _)).trans (path.metadata lim ok)
   · intro q old
@@ -600,6 +601,9 @@ private theorem assemble (path : Trail m a b c d start key claim fri count p h x
   · refine (low_after path done.keep Ram.CONST_ONE (by unfold Zeros.protectedRam; decide)
       (by decide)).trans (path.hf _ ?_)
     exact ⟨.inr rfl,by decide,by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega⟩
+  · refine (low_after path done.keep Hop3ProdRam.constInv7
+      (by unfold Zeros.protectedRam; decide) (by decide)).trans (path.hf _ ?_)
+    exact ⟨.inl (by decide),by decide,by unfold Hop3ProdRam.circMeta Hop3ProdRam.constInv7; omega⟩
 
 end CircuitStep
 

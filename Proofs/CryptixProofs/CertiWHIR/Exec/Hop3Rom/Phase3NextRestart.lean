@@ -37,12 +37,12 @@ namespace NextRestart
 
 private abbrev stack (m : Mem) (sp : Nat) := m Ram.SP = cell sp
 
-private theorem begin_init (lo : 10 ≤ sp) (hi : sp + 8 < 42)
+private theorem begin_init {back : Nat} (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     (sub : Hop3B2SubsCode prog b2) (code : CodeAt prog beginPc beginStream) :
     ExecLeadsP prog pubIo memSize tape beginPc (beginPc+39)
-      (fun s => s.r3 = Goldilocks.ofNat 24354 ∧ stack s.mem (sp+1) ∧
+      (fun s => s.r3 = Goldilocks.ofNat back ∧ stack s.mem (sp+1) ∧
         s.mem Ram.CH_DIRTY = cell 0 ∧ s.mem Ram.CH_ROUND_ID = cell r ∧ s.mem Ram.CH_ABS_DOM = cell 14)
-      (fun s u => stack u.mem (sp+2) ∧ u.mem (sp+1) = cell 24354 ∧
+      (fun s u => stack u.mem (sp+2) ∧ u.mem (sp+1) = cell back ∧
         u.mem Ram.CH_ROUND_ID = cell (r+1) ∧ B2StreamInv tape u.mem 14 [] ∧
         handle u.mem = handle s.mem ∧
         MemAgreeOn (fun a => kept (sp+1) a ∧ a ≠ Ram.CH_ROUND_ID) s.mem u.mem) := by
@@ -52,7 +52,7 @@ private theorem begin_init (lo : 10 ≤ sp) (hi : sp + 8 < 42)
   obtain ⟨ct,c2⟩ := codeAt_split c1 (n := 7) rfl
   obtain ⟨ci,c3⟩ := codeAt_split c2 (n := 9) rfl
   intro fuel s hp ⟨ra,ss,hd,hr,ha⟩ run
-  obtain ⟨f,t,hf,ht,pt,mt,rt⟩ := exec_emitPushRa_at (sp := sp+1) (retPc := 24354)
+  obtain ⟨f,t,hf,ht,pt,mt,rt⟩ := exec_emitPushRa_at (sp := sp+1) (retPc := back)
     (by unfold Ram.CALL_STACK_BASE; omega) (by unfold Ram.CALL_STACK_BASE; omega)
     cp fuel s hp ⟨ra,ss⟩ run
   have high (a : Nat) (h : 76 ≤ a) : t.mem a = s.mem a := by
@@ -160,17 +160,18 @@ theorem Ready.keep {m u : Mem} (h : Ready tape m c r)
   exact h.dirty
   exact h.pending
 
-private theorem exec_begin (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (hi : sp + 8 < 42)
+private theorem exec_begin {back : Nat} (ord : back < Goldilocks.order)
+    (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     (sub : Hop3B2SubsCode prog b2) (beginCode : CodeAt prog beginPc beginStream)
     (digCode : CodeAt prog digestPc (emitSubB2PushDigestH b2.pushU32WPc)) :
-    ExecLeadsP prog pubIo memSize tape beginPc 24354
-      (fun s => s.r3 = Goldilocks.ofNat 24354 ∧ stack s.mem (sp+1) ∧
+    ExecLeadsP prog pubIo memSize tape beginPc back
+      (fun s => s.r3 = Goldilocks.ofNat back ∧ stack s.mem (sp+1) ∧
         Ready tape s.mem c r ∧ 8*(handle s.mem+1872)+8 < Goldilocks.order)
       (fun s u => stack u.mem (sp+1) ∧ Collecting tape u.mem c (r+1) [] ∧
         handle u.mem ≤ handle s.mem+1872 ∧ MemAgreeOn (Restart.fixed sp) s.mem u.mem) := by
   intro f s hp ⟨ra,ss,draw,budget⟩ run
   obtain ⟨g,u,hg,hu,pu,⟨su,slot,rnd,stream,equal,keep⟩,ru⟩ :=
-    begin_init (r := r) lo hi sub beginCode f s hp ⟨ra,ss,draw.dirty,draw.round,draw.absorb⟩ run
+    begin_init (back := back) (r := r) lo hi sub beginCode f s hp ⟨ra,ss,draw.dirty,draw.round,draw.absorb⟩ run
   obtain ⟨j,v,hj,hv,pv,⟨call,sv,arg,buf,cost,app⟩,rv⟩ :=
     begin_word small lo hi sub beginCode g u pu ⟨su,rnd,stream,by omega⟩ ru
   have digest : tape.b2Table (v.mem Ram.ARG0).c0.toNat = c.state := by
@@ -181,10 +182,10 @@ private theorem exec_begin (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (hi
       (by unfold Ram.CALL_STACK_BASE; omega) hi (by decide) (by decide) (by change 8+64 < 2^32; decide)
       digCode j v pv ⟨call,sv,digest,by unfold handle at equal cost budget; omega,buf⟩ rv
   have held : MemAgreeOn (kept (sp+2)) u.mem w.mem := memAgreeOn_trans app app'
-  have savedSlot : w.mem (sp+1) = cell 24354 :=
+  have savedSlot : w.mem (sp+1) = cell back :=
     (held _ (.inl ⟨by unfold Ram.CALL_STACK_BASE; omega,by omega⟩)).trans slot
   obtain ⟨l,z,hl,hz,pz,⟨sz,dirty,ctr,out,keptZ⟩,rz⟩ :=
-    Restart.finish_begin lo hi beginCode k w pw ⟨sw,savedSlot⟩ rw'
+    Restart.finish_begin ord lo hi beginCode k w pw ⟨sw,savedSlot⟩ rw'
   have same : MemAgreeOn (Restart.fixed sp) s.mem z.mem := by
     intro a ha
     unfold Restart.fixed frame Ram.CH_TMP0 Ram.CH_TMP1 Ram.CH_S0 Ram.CH_ABS_DOM Ram.CH_SQZ_DOM
@@ -229,7 +230,7 @@ private theorem exec_restart (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (
   have live : Ready tape u.mem c r :=
     Ready.keep draw (fun a low high => keep _ (.inr (.inl ⟨low,high⟩)))
   obtain ⟨j,v,hj,hv,pv,⟨sv,collect,cost,app⟩,rv⟩ :=
-    exec_begin (c := c) small lo hi sub beginCode digCode g u pu
+    exec_begin (back := 24354) (by decide) (c := c) small lo hi sub beginCode digCode g u pu
       ⟨call,su,live,by rw [same]; exact budget⟩ ru
   obtain ⟨k,w,hk,hw,pw,mw,rw'⟩ :=
     move_arg (by decide) (by decide) restore j v pv trivial rv

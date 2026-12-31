@@ -237,10 +237,11 @@ private theorem enter (lo : 10 ≤ sp) (hi : sp+8 < 42) (code : CodeAt prog 2433
     rw [mw,mv,memWrite_ne (by unfold Ram.CH_S0; omega),mu,memWrite_ne (by omega),
       memWrite_ne (by unfold Ram.SP; omega)]
 
-private theorem finish_begin (lo : 10 ≤ sp) (hi : sp+8 < 42)
+private theorem finish_begin {back : Nat} (ord : back < Goldilocks.order)
+    (lo : 10 ≤ sp) (hi : sp+8 < 42)
     (code : CodeAt prog beginPc beginStream) :
-    ExecLeadsP prog pubIo memSize tape (beginPc+57) 24354
-      (fun s => stack s.mem (sp+2) ∧ s.mem (sp+1) = cell 24354)
+    ExecLeadsP prog pubIo memSize tape (beginPc+57) back
+      (fun s => stack s.mem (sp+2) ∧ s.mem (sp+1) = cell back)
       (fun s u => stack u.mem (sp+1) ∧ u.mem Ram.CH_DIRTY = cell 1 ∧
         u.mem Ram.CH_SQZ_CTR = cell 0 ∧ u.mem Ram.CH_OUT_POS = cell 8 ∧
         MemAgreeOn (fun a => a ≠ Ram.SP ∧ (a < 80 ∨ 82 < a)) s.mem u.mem) := by
@@ -261,9 +262,9 @@ private theorem finish_begin (lo : 10 ≤ sp) (hi : sp+8 < 42)
       mu,memWrite_ne (by unfold Ram.CH_SQZ_CTR; omega),
       mt,memWrite_ne (by unfold Ram.CH_DIRTY; omega)]
   obtain ⟨j,w,hj,hw,pw,mw,rw'⟩ :=
-    exec_emitPopRaAndRet_at (sp := sp+1) (retPc := 24354)
+    exec_emitPopRaAndRet_at (sp := sp+1) (retPc := back)
       (by unfold Ram.CALL_STACK_BASE; omega) (by unfold Ram.CALL_STACK_BASE; omega)
-      (by decide) pop i v pv
+      ord pop i v pv
       ⟨by rw [same _ (.inl (by decide))]; exact ss,by rw [same _ (.inl (by omega)),slot]; rfl⟩ rv
   refine ⟨j,w,by omega,by omega,pw,⟨?_,?_,?_,?_,?_⟩,rw'⟩
   · unfold stack
@@ -307,7 +308,7 @@ private theorem exec_begin (lo : 10 ≤ sp) (hi : sp + 8 < 42)
   have savedSlot : w.mem (sp+1) = cell 24354 :=
     (held _ (.inl ⟨by unfold Ram.CALL_STACK_BASE; omega,by omega⟩)).trans slot
   obtain ⟨l,z,hl,hz,pz,⟨sz,dirty,ctr,out,keptZ⟩,rz⟩ :=
-    finish_begin lo hi beginCode k w pw ⟨sw,savedSlot⟩ rw'
+    finish_begin (back := 24354) (by decide) lo hi beginCode k w pw ⟨sw,savedSlot⟩ rw'
   have same : MemAgreeOn (fixed sp) s.mem z.mem := by
     intro a ha
     unfold fixed frame Ram.CH_TMP0 Ram.CH_TMP1 Ram.CH_S0 Ram.CH_ABS_DOM Ram.CH_SQZ_DOM

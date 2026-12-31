@@ -1,4 +1,4 @@
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3ClaimPayload
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase4ShardPayload
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1System
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 
@@ -114,16 +114,19 @@ def main (args : List String) : IO Unit := do
     IO.println s!"OK block at {pc}, {code.length} exact instructions, {code.length} mutation controls"
   unless checkMessageAccumulator prog do throw (IO.userError "whole message block check failed")
   unless checkClaimAccumulator prog do throw (IO.userError "whole claim block check failed")
-  for (op, i) in ClaimAcc.main.zipIdx do
-    let pc := 7687 + i
-    if prog[pc]? != some op then
-      throw (IO.userError s!"mismatch at {pc} expected {repr op} actual {repr prog[pc]?}")
-    let changed := prog.set! pc { op with a2 := op.a2 ^^^ 1 }
-    if checkClaimAccumulator changed then
-      throw (IO.userError s!"claim accumulator accepted a change at {pc}")
-  IO.println s!"OK block at 7687, {ClaimAcc.main.length} exact instructions and mutation controls"
+  unless checkShardStart prog do throw (IO.userError "shard restart block check failed")
+  for (base, code, checkBlock) in [(7687, ClaimAcc.main, checkClaimAccumulator),
+      (7826, ShardStart.main, checkShardStart)] do
+    for (op, i) in code.zipIdx do
+      let pc := base + i
+      if prog[pc]? != some op then
+        throw (IO.userError s!"mismatch at {pc} expected {repr op} actual {repr prog[pc]?}")
+      let changed := prog.set! pc { op with a2 := op.a2 ^^^ 1 }
+      if checkBlock changed then
+        throw (IO.userError s!"block at {base} accepted a change at {pc}")
+    IO.println s!"OK block at {base}, {code.length} exact instructions and mutation controls"
   controls prog bs
   IO.println s!"OK Hop 3 production ROM, {prog.size} instructions, {bs.size} bytes, \
     {mainCode.length} phase instructions, 165 initializer instructions, 2464 system decoder instructions, VK authentication, \
     first batch observations, challenge sampler, pinned openings, extension observation blocks, lookup challenges, \
-    message and shard claim accumulators and all controls"
+    message and shard claim accumulators, shard restart and all controls"

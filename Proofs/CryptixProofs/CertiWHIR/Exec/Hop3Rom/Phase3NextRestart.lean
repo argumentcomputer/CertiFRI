@@ -134,12 +134,38 @@ private theorem begin_word (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (hi
       omega
     rw [mu, memWrite_ne ne, frame _ (safe (by omega) ha)]
 
+/-- The observer needs the saved transcript state and a clean pending buffer.
+For a shard restart the old squeeze words, index and counter have been
+discarded by the caller. None of them contributes to the next header. -/
+structure Ready (tape : VmTape) (m : Mem) (c : V7Challenger) (r : Nat) : Prop where
+  absorb : m Ram.CH_ABS_DOM = cell 14
+  squeeze : m Ram.CH_SQZ_DOM = cell 15
+  state : tape.b2Table (m Ram.CH_STATE_H).c0.toNat = c.state
+  round : m Ram.CH_ROUND_ID = cell r
+  dirty : m Ram.CH_DIRTY = cell 0
+  pending : m Ram.CH_PEND_LEN = cell 0
+  empty : c.pending = ByteArray.empty
+  absorbDomain : c.absorbDomain = .v7TranscriptAbsorbBatch
+  squeezeDomain : c.squeezeDomain = .v7TranscriptSqueezeBatch
+  round_eq : c.round = r.toUInt64
+
+theorem Ready.keep {m u : Mem} (h : Ready tape m c r)
+    (same : ∀ a, 76 ≤ a → a ≤ 95 → u a = m a) : Ready tape u c r := by
+  refine ⟨?_,?_,?_,?_,?_,?_,h.empty,h.absorbDomain,h.squeezeDomain,h.round_eq⟩
+  all_goals rw [same _ (by decide) (by decide)]
+  exact h.absorb
+  exact h.squeeze
+  exact h.state
+  exact h.round
+  exact h.dirty
+  exact h.pending
+
 private theorem exec_begin (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     (sub : Hop3B2SubsCode prog b2) (beginCode : CodeAt prog beginPc beginStream)
     (digCode : CodeAt prog digestPc (emitSubB2PushDigestH b2.pushU32WPc)) :
     ExecLeadsP prog pubIo memSize tape beginPc 24354
       (fun s => s.r3 = Goldilocks.ofNat 24354 ∧ stack s.mem (sp+1) ∧
-        AfterDraw tape s.mem c r ∧ 8*(handle s.mem+1872)+8 < Goldilocks.order)
+        Ready tape s.mem c r ∧ 8*(handle s.mem+1872)+8 < Goldilocks.order)
       (fun s u => stack u.mem (sp+1) ∧ Collecting tape u.mem c (r+1) [] ∧
         handle u.mem ≤ handle s.mem+1872 ∧ MemAgreeOn (Restart.fixed sp) s.mem u.mem) := by
   intro f s hp ⟨ra,ss,draw,budget⟩ run
@@ -189,7 +215,7 @@ private theorem exec_restart (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (
     (code : CodeAt prog 24335 slow) :
     ExecLeadsP prog pubIo memSize tape 24335 22729
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ s.mem Ram.SP = cell sp ∧ s.mem Ram.ARG0 = value ∧
-        AfterDraw tape s.mem c r ∧ 8*((s.mem Ram.B2_NEXT_H).c0.toNat+1872)+8 < Goldilocks.order)
+        Ready tape s.mem c r ∧ 8*((s.mem Ram.B2_NEXT_H).c0.toNat+1872)+8 < Goldilocks.order)
       (fun s u => u.r3 = Goldilocks.ofNat 24359 ∧ u.mem Ram.SP = cell (sp+1) ∧
         u.mem sp = cell ret ∧ u.mem Ram.ARG0 = value ∧ Collecting tape u.mem c (r+1) [] ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat+1872 ∧
@@ -200,8 +226,8 @@ private theorem exec_restart (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (
   obtain ⟨g,u,hg,hu,pu,⟨call,su,slot,hold,same,keep⟩,ru⟩ :=
     Restart.enter (ret := ret) (value := value) lo hi code f s hp ⟨ra,ss,arg⟩ run
   change handle u.mem = handle s.mem at same
-  have live : AfterDraw tape u.mem c r :=
-    keep_draw draw (fun a low high => keep _ (.inr (.inl ⟨low,high⟩)))
+  have live : Ready tape u.mem c r :=
+    Ready.keep draw (fun a low high => keep _ (.inr (.inl ⟨low,high⟩)))
   obtain ⟨j,v,hj,hv,pv,⟨sv,collect,cost,app⟩,rv⟩ :=
     exec_begin (c := c) small lo hi sub beginCode digCode g u pu
       ⟨call,su,live,by rw [same]; exact budget⟩ ru
@@ -232,13 +258,13 @@ private theorem exec_restart (small : r+1 < Goldilocks.order) (lo : 10 ≤ sp) (
       omega
     rw [mz,mw,memWrite_ne ne,app _ (.inl ha),keep _ before]
 
-/-- A completed draw starts a new stream when the next extension is observed. -/
-theorem exec_next (rom : ExtDispatch.Checked prog) (small : r+1 < Goldilocks.order)
+/-- Restart absorption from a clean state, including a restored shard fork. -/
+theorem exec_ready (rom : ExtDispatch.Checked prog) (small : r+1 < Goldilocks.order)
     (lo : 10 ≤ sp) (hi : sp+8 < 42)
     (retOrd : ret < Goldilocks.order) :
     ExecLeadsP prog pubIo memSize tape 24330 ret
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ s.mem Ram.SP = cell sp ∧
-        s.mem Ram.ARG0 = v ∧ AfterDraw tape s.mem c r ∧
+        s.mem Ram.ARG0 = v ∧ Ready tape s.mem c r ∧
         8*((s.mem Ram.B2_NEXT_H).c0.toNat+2912)+8 < Goldilocks.order)
       (fun s u => u.mem Ram.SP = cell sp ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat+2912 ∧
@@ -286,6 +312,23 @@ theorem exec_next (rom : ExtDispatch.Checked prog) (small : r+1 < Goldilocks.ord
       omega
     rw [mx,memWrite_ne ne,same _ old,keep _ ha]
 
+/-- A completed draw starts a new stream when the next extension is observed. -/
+theorem exec_next (rom : ExtDispatch.Checked prog) (small : r+1 < Goldilocks.order)
+    (lo : 10 ≤ sp) (hi : sp+8 < 42)
+    (retOrd : ret < Goldilocks.order) :
+    ExecLeadsP prog pubIo memSize tape 24330 ret
+      (fun s => s.r3 = Goldilocks.ofNat ret ∧ s.mem Ram.SP = cell sp ∧
+        s.mem Ram.ARG0 = v ∧ AfterDraw tape s.mem c r ∧
+        8*((s.mem Ram.B2_NEXT_H).c0.toNat+2912)+8 < Goldilocks.order)
+      (fun s u => u.mem Ram.SP = cell sp ∧
+        (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat+2912 ∧
+        Collecting tape u.mem c (r+1) (ExtSlow.bytes v) ∧
+        MemAgreeOn (Restart.frame sp) s.mem u.mem) := by
+  intro f s hp ⟨ra,ss,arg,draw,budget⟩ run
+  exact exec_ready (ret := ret) (v := v) (c := c) rom small lo hi retOrd f s hp
+    ⟨ra,ss,arg,⟨draw.absorb,draw.squeeze,draw.state,draw.round,draw.dirty,draw.pending,
+      draw.empty,draw.absorbDomain,draw.squeezeDomain,draw.round_eq⟩,budget⟩ run
+
 /-- A β observation follows the draw from round two. On return the
 stream contains the new header and the exact 40 bytes of β. -/
 theorem exec_beta (rom : ExtDispatch.Checked prog) (lo : 10 ≤ sp) (hi : sp+8 < 42)
@@ -304,6 +347,10 @@ theorem pending_beta (c : V7Challenger) (v : GoldilocksExt5) (empty : c.pending 
     (v7BatchChallenger.observe ⟨c,true⟩ (.ext v)).inner.pending.data.toList = ExtSlow.bytes v := by
   change (c.pending ++ v.pushBytes ByteArray.empty).data.toList = _
   rw [empty,ByteArray.empty_append,Pins.ext_bytes]
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.NextRestart.exec_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_ready
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.NextRestart.exec_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

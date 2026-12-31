@@ -7,8 +7,8 @@ Mirrors `multi_stark::p3_adapter::domain_blake2b`, `multi_stark::p3_adapter::v7_
 and `Ix.Cert.V7.Params` bit-for-bit:
 * Goldilocks degree-5 (`X^5 - 3`) and degree-6 (`X^6 - 7`) extensions
 * `BLAKE2b-512` 64-byte digests & 64-byte keyed ZK salts
-* `CDHZ25` inner `(3, 185)` / `(4, 140)` and EP-1 `(4, 136)` (`qpow = 28`)
-* `num_shards (Fp^5) <= 1,000`
+* `CDHZ25` contractive inner `(3, 187, mla=4, lfp=8)` / `(4, 142, mla=4, lfp=8)` and EP-1 `(4, 136, mla=3, lfp=8)` (`qpow = 28`)
+* `num_shards (Fp^5) <= 4,096`
 * `fixed_outer_shape = true` for `v7-128-zk`
 -/
 
@@ -25,18 +25,18 @@ structure Cdhz25Params where
   deriving DecidableEq, Repr, Inhabited
 
 def innerLb3Params : Cdhz25Params :=
-  { logBlowup := 3, numQueries := 185, commitPowBits := 0, queryPowBits := 28,
-    maxLogArity := 1, logFinalPolyLen := 0, capHeight := 0 }
+  { logBlowup := 3, numQueries := 187, commitPowBits := 0, queryPowBits := 28,
+    maxLogArity := 4, logFinalPolyLen := 8, capHeight := 0 }
 
 def innerLb4Params : Cdhz25Params :=
-  { logBlowup := 4, numQueries := 140, commitPowBits := 0, queryPowBits := 28,
-    maxLogArity := 1, logFinalPolyLen := 0, capHeight := 0 }
+  { logBlowup := 4, numQueries := 142, commitPowBits := 0, queryPowBits := 28,
+    maxLogArity := 4, logFinalPolyLen := 8, capHeight := 0 }
 
 def ep1Lb4Params : Cdhz25Params :=
   { logBlowup := 4, numQueries := 136, commitPowBits := 0, queryPowBits := 28,
     maxLogArity := 3, logFinalPolyLen := 8, capHeight := 0 }
 
-def maxBatchShardsFp5 : Nat := 1000
+def maxBatchShardsFp5 : Nat := 4096
 def zkLeafSaltBytes : Nat := 64
 def zkFixedOuterShape : Bool := true
 
@@ -44,9 +44,21 @@ def meetsCdhz25Floor (p : Cdhz25Params) : Bool :=
   p.capHeight == 0 &&
   p.commitPowBits == 0 &&
   p.queryPowBits == 28 &&
-  ((p.logBlowup == 3 && p.maxLogArity == 1 && p.logFinalPolyLen == 0 && p.numQueries >= 185) ||
-   (p.logBlowup == 4 && p.maxLogArity == 1 && p.logFinalPolyLen == 0 && p.numQueries >= 140) ||
-   (p.logBlowup == 4 && p.maxLogArity == 3 && p.logFinalPolyLen == 8 && p.numQueries >= 136))
+  p.logFinalPolyLen == 8 &&
+  ((p.logBlowup == 3 && (p.maxLogArity == 3 || p.maxLogArity == 4) && p.numQueries >= 187) ||
+   (p.logBlowup == 4 && (p.maxLogArity == 3 || p.maxLogArity == 4) && p.numQueries >= 142) ||
+   (p.logBlowup == 4 && p.maxLogArity == 3 && p.numQueries == 136))
+
+/-- The single-shard EP1 exception uses exactly 136 queries.
+Larger inner batches with blowup log four start at 142. -/
+theorem ep1_query_boundary :
+    meetsCdhz25Floor ep1Lb4Params = true ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 135 } = false ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 137 } = false ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 141 } = false ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 142 } = true ∧
+    meetsCdhz25Floor { innerLb3Params with maxLogArity := 1, logFinalPolyLen := 0 } = false := by
+  decide
 
 theorem locked_cdhz25_ok :
     meetsCdhz25Floor innerLb3Params = true ∧

@@ -10,6 +10,7 @@ import Cryptix.CertiAkita.ColumnBatch
 import Cryptix.CertiAkita.ColumnCheck
 import Cryptix.CertiAkita.TerminalExtract
 import Cryptix.CertiAkita.TerminalProver
+import Cryptix.CertiAkita.RootGrid
 import Cryptix.CertiAkita.FusedTree
 
 /-!
@@ -42,6 +43,9 @@ weak openings from consistent families of interactive transcripts.
 For the full-disclosure terminal, `TerminalBatch.extractBytes?` attempts
 a checked direct solve on the original bytes. `verifyPacket` separately
 checks the optional indexed responses appended by `augment?`.
+The independent `RootBatch` public certificate checks native responses
+on common paths. Its extractor can reveal the entire source table.
+Do not use it for secret inputs.
 The finite quantum experiments are in `CryptixProofs.CertiAkita`.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,

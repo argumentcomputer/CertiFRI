@@ -10,6 +10,8 @@ import CryptixTest.CertiAkita.TerminalExtract
 import CryptixTest.CertiAkita.TerminalSolve
 import CryptixTest.CertiAkita.TerminalPacket
 import CryptixTest.CertiAkita.TerminalVerifier
+import CryptixTest.CertiAkita.RootPacket
+import CryptixTest.CertiAkita.RootVerifier
 import CryptixTest.CertiAkita.WhirCandidates
 import Cryptix.CertiWHIR.Zkml.JaggedPcs
 import Cryptix.CertiWHIR.Zkml.ThalerSumcheck

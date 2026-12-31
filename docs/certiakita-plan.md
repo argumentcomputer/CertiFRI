@@ -73,8 +73,12 @@ uses four executable-library modules and a separate Mathlib proof package.
 
 The [recording theorem](certiakita-qrom.md#the-noninteractive-reference-verifier)
 relates reference byte acceptance to the compressed database game.
-The tagged experiment checks scalar sampling and bounds agreement of
-incorrect sum-check claims when the comparison is fixed by the key.
+The [linked successor theorem](certiakita-qrom.md#the-linked-successor-theorem)
+reconstructs both comparisons from the recorded prefix. A missing weak
+opening or two distinct certified tables for the same terminal images
+remain explicit events. The branch theorem also charges canonical
+gadget paths and response bounds. The cap-one example proves uniqueness
+for its particular terminal row.
 The [column experiment](certiakita-qrom.md#the-fp128-column-check)
 proves a numerical bound for three scalar requests. The production
 schedule, table binding and extractor still need a common theorem.

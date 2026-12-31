@@ -465,6 +465,14 @@ opening, bind the same claim and column order at all three points, and
 measure the full wire cost before proposing a schedule change. The
 current route tags and single-point GPU fixtures are unchanged.
 
+The [linked successor bound](certiakita-qrom.md#the-linked-successor-theorem)
+uses a finite tagged oracle for the dimension-two reference. Its
+256-bit links, challenge geometry and one-fold terminal are specific
+to that experiment. Before carrying this result to Ix, prove a replay
+theorem for the actual sequential transcript, account for its query
+costs and close the terminal and multi-branch extraction obligations.
+The current Route D smoke artifact still certifies byte acceptance only.
+
 Akita §10.3 gives a classical random-oracle result. Neither a 256-bit
 challenge nor WHIR's QROM-Q1 results supply a QROM composition theorem.
 Keep this route out of the hash-only security class. Review the

@@ -1,6 +1,7 @@
 import CryptixProofs.CertiAkita.OneFold
 import CryptixProofs.CertiAkita.HonestBound
 import CryptixProofs.CertiAkita.AuditQrom
+import CryptixProofs.CertiAkita.AuditBinding
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -16,6 +17,14 @@ The interactive game uses `Wire.verifyBytes` at supplied coins.
 `Wire.verifyOpeningBytes` by a recorded database event and an explicit
 error. `OracleReplay.Tagged.disputed_bound` covers sum-check comparisons
 fixed by the query key in a finite one-fold experiment.
+
+`OracleReplay.Tagged.successor_bound` reconstructs those comparisons
+from the linked query history and the committed image vector.
+`branch_bound` gives the native ring equations for one root draw.
+The bounds explicitly charge terminal opening, ambiguity, and for
+the branch result, canonicality and the packing response cap.
+`Example.six_queries` is a small numerical check of the joint
+event in a particular cap-one setup.
 
 `ColumnBatch.column_qrom_128` is a numerical bound on a separate fp128
 column check with exact evaluation replies. `checkThree_reduction`

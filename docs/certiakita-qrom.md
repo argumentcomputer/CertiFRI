@@ -29,6 +29,12 @@ The [sequential accounting](certiakita-sequential-qrom.md) now
 partitions that event into four disjoint, executable evidence checks.
 It also gives a conditional recovery theorem for a 44,620-byte frame
 with stronger work checks and the quadratic first message.
+The [paired verifier](certiakita-paired-fold.md#what-remains-conditional)
+checks actual folded responses and uses a single tagged quantum oracle.
+The compact specialization removes the algebraic separation premise for
+the periodic public example. Its residual concerns bounded matrix
+discrepancies at the first fold. This proves fixed-table consistency
+subject to the displayed bound. Knowledge extraction remains open.
 Keep the production schedule and the Tier C1 computational bridge
 as separate release gates.
 
@@ -756,7 +762,9 @@ executable checker, both query ceilings and the full ladder inequalities.
 Benchmark the revised M22, b0 = 4, qpow = 28 candidate first if the
 actual aggregation-verifier trace fits. The [M22 proofs](certiakita-sequential-qrom.md#m22-whir-and-the-private-route)
 now instantiate the ordinary opening forgery bound and prove classical
-data processing for algebraic views. The weighted transcript has a
-separate deterministic prefix proof. Its quantum forgery reduction and
-the joint distribution of the proof bytes, metadata, failures, auxiliary
-quantum registers and oracle remain open.
+data processing for algebraic views. The [weighted transcript](certiakita-paired-fold.md#weighted-m22-whir)
+now has a separate quantum reduction through the first three sum-check
+updates. It charges the public scope mismatch and failure of the
+continuation at the third folded claim. Later rounds and the joint
+distribution of proof bytes, metadata, failures, auxiliary quantum
+registers and oracle remain open.

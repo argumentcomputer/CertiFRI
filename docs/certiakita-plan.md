@@ -28,9 +28,11 @@ into one quadratic evaluation of the original committed table.
 The reference opening reveals the 512 rows and recomputes the commitment.
 The [sequential verifier](certiakita-sequential-qrom.md) checks the
 first quadratic opening message and both carrier identities on this
-grid. Replacing the disclosure still requires bounded response checks,
-successor authentication, terminal verification and extraction at the
-derived point.
+grid. The [paired fold](certiakita-paired-fold.md) checks bounded
+responses on transmitted B inputs and D partials. The compact profile
+has a conditional standard QROM consistency bound. Remaining work
+includes the production schedule, successor authentication, terminal
+verification and knowledge extraction at the derived point.
 
 The first executable profile now runs through Fig. 7 for one packing
 fold and its full-disclosure terminal. All of its proofs live in the

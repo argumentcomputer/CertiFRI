@@ -191,8 +191,10 @@ M22, b0 = 4, qpow = 28 vector `[123,80,60,48,40]` with **351 queries**.
 It also verifies five comparison ladders. The [revised M22 proofs](certiakita-sequential-qrom.md#m22-whir-and-the-private-route)
 derive 7,920 unshared path positions for this candidate and instantiate
 the ordinary WHIR opening forgery theorem. They also bind the weighted
-mask to the two accepted sections. Full weighted security and joint
-privacy remain separate gates.
+mask to the two accepted sections. The [weighted QROM reduction](certiakita-paired-fold.md#weighted-m22-whir)
+covers setup and the first three updates, with explicit scope and
+continuation errors. Full weighted security and joint privacy remain
+separate gates.
 
 M22 at b0 = 4 reduces the first domain by 16× against b0 = 8. At qpow 32
 the unshared path count grows by about 36%. Select the fastest end-to-end
@@ -678,6 +680,15 @@ the pinned Akita commitment. The 11,340-byte reduction prefix and
 32,768-byte grid use a dedicated 32-column layout. These sizes apply
 only to this fixture. Routes A and B still require a complete verifier
 trace and a succinct opening.
+
+### Paired first fold
+
+The [compact AFQ2 client](certiakita-paired-fold.md) passed Route D
+for `Paired.Pinned.accepts`. It uses the same public statement and
+requires constant partials within each D block. The
+97,215-byte example includes two actual bounded responses. Its small
+size depends on that periodic structure and does not estimate the
+size of either Ix application route.
 
 ### Production verifier requirements
 

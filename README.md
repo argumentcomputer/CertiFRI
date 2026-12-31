@@ -104,6 +104,14 @@ to the public trace. Lean proves conditional grid recovery and accounts
 for the four commitment layers separately. The same notes cover the
 revised M22 WHIR opening bound and the remaining weighted-mask proof.
 
+The [paired first-fold verifier](docs/certiakita-paired-fold.md)
+checks two responses to the same derived request. Its 97,215-byte
+fixture omits the original grid but reveals intermediate values. Run
+`scripts/check-akita-first-fold.sh --compact --verify CryptixTest/CertiAkita/vectors/paired_fold.bin`.
+The standard QROM consistency reduction leaves the matrix-binding
+probability explicit. The weighted M22 proof covers setup and three
+sum-check updates.
+
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)
 reconstructs the commitment and first opening, replays the first fold draw,
 and parses the full 68,826-byte Rust proof, including its terminal response.

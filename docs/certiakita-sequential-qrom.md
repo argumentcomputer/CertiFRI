@@ -12,6 +12,11 @@ transcript and 512 more bytes. It has no certified ELF or Ix tag.
 
 ## The linked frame
 
+A [subsequent paired fold](certiakita-paired-fold.md) checks transmitted
+responses and intermediate values without reading this frame's grid.
+Its separate compact verifier has a fixed-statement consistency theorem.
+The size and probability results below apply to the disclosed frame.
+
 | Region | Offset | Bytes |
 | --- | ---: | ---: |
 | Indexed GKR | 0 | 8,796 |
@@ -197,8 +202,9 @@ The first domain has 2²⁷ positions and 2²⁴ leaves.
   at offset 68 in the WHIR body. The extra mask has 982 weights. The
   [weighted transcript](../Proofs/CryptixProofs/CertiAkita/BlindedHopWeighted.lean)
   absorbs the extra values and samples β before the first weighted sum-check.
-  Its QROM forgery reduction and joint privacy with quantum side
-  information remain separate obligations.
+  The [weighted QROM reduction](certiakita-paired-fold.md#weighted-m22-whir)
+  now reaches the third folded claim. The rest of the WHIR traversal
+  and joint privacy with quantum side information remain open.
 
 ## Reproduce
 

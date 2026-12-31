@@ -541,27 +541,42 @@ def adjugate (a : Fp5Model) : Fp5Model :=
 def norm (a : Fp5Model) : GoldilocksField :=
   (a * a.adjugate).c0
 
-/-- Fundamental norm identity: `a * adjugate a = embed (norm a)` identically. -/
-theorem mul_adjugate (a : Fp5Model) : a * a.adjugate = embedHom a.norm := by
-  have hfix : frob1 (a * a.adjugate) = a * a.adjugate := by
-    change frob1Hom (a * ((frob1 a * frob2 a) * (frob3 a * frob4 a))) =
-      a * ((frob1 a * frob2 a) * (frob3 a * frob4 a))
-    simp only [map_mul, frob1Hom_apply, frob1_frob1, frob1_frob2, frob1_frob3, frob1_frob4]
-    ac_rfl
+-- Work with an arbitrary fixed point before substituting the five-factor
+-- product. This keeps projections of the product out of kernel reduction.
+private theorem fixed_embed (u : Fp5Model) (hfix : frob1 u = u) :
+    u = embedHom u.c0 := by
   have hkill : ∀ (x z : GoldilocksField), x * z = x → z ≠ 1 → x = 0 := by
     intro x z hxz hz
     have h0 : x * (z - 1) = 0 := by rw [mul_sub, mul_one, hxz, sub_self]
     exact (mul_eq_zero.mp h0).resolve_right (sub_ne_zero.mpr hz)
   refine Fp5Model.ext ?_ ?_ ?_ ?_ ?_
-  · simp only [embedHom_apply, embed_c0, norm]
+  · simp only [embedHom_apply, embed_c0]
   · simp only [embedHom_apply, embed_c1]
-    exact hkill (a * a.adjugate).c1 zeta1 (congrArg Fp5Model.c1 hfix) zeta1_ne_one
+    exact hkill u.c1 zeta1 (congrArg Fp5Model.c1 hfix) zeta1_ne_one
   · simp only [embedHom_apply, embed_c2]
-    exact hkill (a * a.adjugate).c2 zeta2 (congrArg Fp5Model.c2 hfix) zeta2_ne_one
+    exact hkill u.c2 zeta2 (congrArg Fp5Model.c2 hfix) zeta2_ne_one
   · simp only [embedHom_apply, embed_c3]
-    exact hkill (a * a.adjugate).c3 zeta3 (congrArg Fp5Model.c3 hfix) zeta3_ne_one
+    exact hkill u.c3 zeta3 (congrArg Fp5Model.c3 hfix) zeta3_ne_one
   · simp only [embedHom_apply, embed_c4]
-    exact hkill (a * a.adjugate).c4 zeta4 (congrArg Fp5Model.c4 hfix) zeta4_ne_one
+    exact hkill u.c4 zeta4 (congrArg Fp5Model.c4 hfix) zeta4_ne_one
+
+private theorem frob1_mul (x y : Fp5Model) :
+    frob1 (x * y) = frob1 x * frob1 y :=
+  map_mul frob1Hom x y
+
+private theorem orbit_rotate {R : Type*} [CommMonoid R] (a b c d e : R) :
+    b * ((c * d) * (e * a)) = a * ((b * c) * (d * e)) := by
+  rw [← mul_assoc (c * d) e a, ← mul_assoc b _ a, mul_comm _ a]
+  simp only [mul_assoc]
+
+private theorem adjugate_fixed (a : Fp5Model) :
+    frob1 (a * a.adjugate) = a * a.adjugate := by
+  simp only [adjugate, frob1_mul, frob1_frob1, frob1_frob2, frob1_frob3, frob1_frob4]
+  exact orbit_rotate a (frob1 a) (frob2 a) (frob3 a) (frob4 a)
+
+/-- Fundamental norm identity: `a * adjugate a = embed (norm a)` identically. -/
+theorem mul_adjugate (a : Fp5Model) : a * a.adjugate = embedHom a.norm :=
+  fixed_embed (a * a.adjugate) (adjugate_fixed a)
 
 /-! ## Irreducibility of `X^5 - C 3` over `ZMod Goldilocks.order` -/
 

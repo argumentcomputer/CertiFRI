@@ -1,0 +1,27 @@
+[package]
+name = "ix-prover-akita"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.1"
+publish = false
+
+[workspace]
+
+[features]
+default = ["parallel", "transcript-blake2b"]
+parallel = ["akita-pcs/parallel"]
+transcript-blake2b = ["akita-pcs/transcript-blake2b"]
+
+[dependencies]
+akita-config = { path = "../../../akita/crates/akita-config", default-features = false }
+akita-cpu-backend = { path = "../../../akita/crates/akita-cpu-backend", default-features = false }
+akita-params = { path = "../../../akita/crates/akita-params", default-features = false }
+akita-pcs = { path = "../../../akita/crates/akita-pcs", default-features = false }
+akita-prover = { path = "../../../akita/crates/akita-prover", default-features = false }
+akita-serialization = { path = "../../../akita/crates/akita-serialization", default-features = false }
+akita-types = { path = "../../../akita/crates/akita-types", default-features = false }
+akita-verifier = { path = "../../../akita/crates/akita-verifier", default-features = false }
+jolt-field = { git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = ["asm", "solinas"] }
+blake2b_simd = "1"
+rayon = "1"
+whir-prover = { path = "../../whir-prover" }

@@ -22,6 +22,9 @@ import CryptixTest.CertiAkita.OuterGoldilocks
 import CryptixTest.CertiAkita.OuterLogUp
 import CryptixTest.CertiAkita.OuterGkr
 import CryptixTest.CertiAkita.Shallow
+import CryptixTest.CertiAkita.OuterBlake
+import CryptixTest.CertiAkita.OuterCompression
+import CryptixTest.CertiAkita.OuterHash
 
 /-!
 # CertiAkita transcript, retry and encoding checks

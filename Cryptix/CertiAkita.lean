@@ -19,6 +19,7 @@ import Cryptix.CertiAkita.OuterPinned
 import Cryptix.CertiAkita.OuterGoldilocks
 import Cryptix.CertiAkita.OuterGkrProver
 import Cryptix.CertiAkita.Shallow
+import Cryptix.CertiAkita.OuterHash
 
 /-!
 # CertiAkita
@@ -59,7 +60,9 @@ The quadratic candidate adds canonical `Fp128.Ext` arithmetic with
 u² = 7. `Shallow` binds one or two nonterminal shell selections and the
 terminal. `OuterRound` verifies a full sum-check chain, `OuterGkr`
 reduces the public LogUp boundary to leaf claims, and `OuterGoldilocks`
-checks one multiplication row. `OuterPinned` tests the chain on a fixed
+checks one multiplication row. `OuterBlake.Hash` checks the sequence of
+G operations and chaining digests for a byte string.
+`OuterPinned` tests the chain on a fixed
 public polynomial. No Ix statement or production PCS is accepted here.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,

@@ -3,6 +3,7 @@ import CryptixProofs.CertiAkita.OuterPinned
 import CryptixProofs.CertiAkita.OuterGkrSecurity
 import CryptixProofs.CertiAkita.OuterGoldilocks
 import CryptixProofs.CertiAkita.Shallow
+import CryptixProofs.CertiAkita.OuterHash
 
 /-!
 # Statement locks for the quadratic components
@@ -249,6 +250,63 @@ info: OuterGkr.layer_reduction : ∀ (fan : OuterGkr.Fan) (n : ℕ) (ref : Crypt
 #check @OuterGkr.layer_reduction
 
 /--
+info: OuterGkr.fastMessage_eq : ∀ (fan : OuterGkr.Fan) (n : ℕ) (r : List Fp128.Ext) (lam : Fp128.Ext)
+  (f : ℕ → OuterLogUp.Node),
+  OuterGkr.fastMessage fan n r lam f = OuterRound.denseMessage fan.stage n (OuterGkr.summand fan r lam f)
+-/
+#guard_msgs (whitespace := lax) in
+#check @OuterGkr.fastMessage_eq
+
+/--
+info: OuterGkr.Cost.layer_reads : ∀ (n : ℕ) (past : Fin n → List Fp128.Ext),
+  (∀ (i : Fin n), (past i).length = ↑i) →
+    ∀ (sample : Fin n → Fp128.Ext), ∑ i, OuterGkr.Cost.cubeReads (n - ↑i - 1) (past i ++ [sample i]) ≤ n * 2 ^ n
+-/
+#guard_msgs (whitespace := lax) in
+#check @OuterGkr.Cost.layer_reads
+
+/--
+info: OuterBlake.Row.check_iff : ∀ (r : OuterBlake.Row) (a b c d x y : UInt64),
+  r.check a b c d x y = true ↔ r = OuterBlake.witness a b c d x y
+-/
+#guard_msgs (whitespace := lax) in
+#check @OuterBlake.Row.check_iff
+
+/--
+info: OuterBlake.Row.sound : ∀ (r : OuterBlake.Row) (a b c d x y : UInt64),
+  r.check a b c d x y = true → r.result = Cryptix.CertiBlake2b.mix a b c d x y
+-/
+#guard_msgs (whitespace := lax) in
+#check @OuterBlake.Row.sound
+
+/--
+info: OuterBlake.Compression.check_iff : ∀ (h : Cryptix.CertiBlake2b.Digest64) (m : Cryptix.CertiBlake2b.Block)
+  (lo hi : UInt64) (last : Bool) (ts : List OuterBlake.Compression.Round) (expected : Cryptix.CertiBlake2b.Digest64),
+  OuterBlake.Compression.check h m lo hi last ts expected = true ↔
+    ts = OuterBlake.Compression.trace h m lo hi last ∧ Cryptix.CertiBlake2b.compress h m lo hi last = expected
+-/
+#guard_msgs (whitespace := lax) in
+#check @OuterBlake.Compression.check_iff
+
+/--
+info: OuterBlake.Hash.check_iff : ∀ (init : Cryptix.CertiBlake2b.Digest64) (b : ByteArray) (ts : List OuterBlake.Hash.Segment)
+  (out : Cryptix.CertiBlake2b.Digest64),
+  OuterBlake.Hash.check init b ts out = true ↔
+    ts = OuterBlake.Hash.trace init b ∧ Cryptix.CertiBlake2b.hashWithInit init b = out
+-/
+#guard_msgs (whitespace := lax) in
+#check @OuterBlake.Hash.check_iff
+
+/--
+info: @OuterBlake.Hash.key_iff : ∀ {s : OuterRound.Stage} {n : ℕ} (k : OuterRound.Key s n) (ts : List OuterBlake.Hash.Segment)
+  (d : Cryptix.CertiBlake2b.Digest64),
+  have init := Cryptix.CertiBlake2b.initState512 ByteArray.empty OuterRound.personal;
+  OuterBlake.Hash.check init k.input ts d = true ↔ ts = OuterBlake.Hash.trace init k.input ∧ k.blake = d
+-/
+#guard_msgs (whitespace := lax) in
+#check @OuterBlake.Hash.key_iff
+
+/--
 info: 'Cryptix.CertiAkita.Fp128.Ext.seven_not_square' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
@@ -361,3 +419,45 @@ info: 'Cryptix.CertiAkita.OuterGkr.layer_reduction' depends on axioms: [propext,
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms OuterGkr.layer_reduction
+
+/--
+info: 'Cryptix.CertiAkita.OuterGkr.fastMessage_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms OuterGkr.fastMessage_eq
+
+/--
+info: 'Cryptix.CertiAkita.OuterGkr.Cost.layer_reads' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms OuterGkr.Cost.layer_reads
+
+/--
+info: 'Cryptix.CertiAkita.OuterBlake.Row.check_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms OuterBlake.Row.check_iff
+
+/--
+info: 'Cryptix.CertiAkita.OuterBlake.Row.sound' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms OuterBlake.Row.sound
+
+/--
+info: 'Cryptix.CertiAkita.OuterBlake.Compression.check_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms OuterBlake.Compression.check_iff
+
+/--
+info: 'Cryptix.CertiAkita.OuterBlake.Hash.check_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms OuterBlake.Hash.check_iff
+
+/--
+info: 'Cryptix.CertiAkita.OuterBlake.Hash.key_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms OuterBlake.Hash.key_iff

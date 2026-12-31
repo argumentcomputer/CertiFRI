@@ -6,6 +6,8 @@ import CryptixProofs.CertiAkita.AuditTerminal
 import CryptixProofs.CertiAkita.AuditRoot
 import CryptixProofs.CertiAkita.Fp128Ext
 import CryptixProofs.CertiAkita.ShellProfile
+import CryptixProofs.CertiAkita.OuterDense
+import CryptixProofs.CertiAkita.OuterPinned
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

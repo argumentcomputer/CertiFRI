@@ -28,3 +28,9 @@ root = "CryptixTest.CertiFRI.Bench"
 [[lean_exe]]
 name = "cryptix-fixedkeygen-bench"
 root = "CryptixTest.CertiFRI.BenchFixedKeygen"
+
+# Reproduce the public fp128² sum-check vector in compiled Lean.
+[[lean_exe]]
+name = "akita-outer-check"
+srcDir = "scripts"
+root = "CheckAkitaOuter"

@@ -17,6 +17,7 @@ import Cryptix.CertiWHIR.Zkml.JaggedPcs
 import Cryptix.CertiWHIR.Zkml.ThalerSumcheck
 import CryptixTest.CertiAkita.Fp128Ext
 import CryptixTest.CertiAkita.UnitShell
+import CryptixTest.CertiAkita.OuterPinned
 
 /-!
 # CertiAkita transcript, retry and encoding checks

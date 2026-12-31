@@ -14,6 +14,8 @@ import Cryptix.CertiAkita.RootGrid
 import Cryptix.CertiAkita.FusedTree
 import Cryptix.CertiAkita.Fp128ExtCodec
 import Cryptix.CertiAkita.ShellProfile
+import Cryptix.CertiAkita.OuterDense
+import Cryptix.CertiAkita.OuterPinned
 
 /-!
 # CertiAkita

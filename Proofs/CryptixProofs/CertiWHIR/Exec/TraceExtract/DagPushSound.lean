@@ -87,9 +87,6 @@ private theorem addVal_iv_safe_bound {p0 : ℕ} {v : ValDom}
     · simp [safeAddrVal] at h
   · simp [safeAddrVal] at h
 
-private theorem subMask_refl (a : ℕ) : subMask a a = true := by
-  unfold subMask; simp
-
 private theorem slotBitOfNat?_none_props {a : ℕ} (h : slotBitOfNat? a = none) :
     SlotId.ofNat? a = none ∧
     (∀ mask, hasSlotBit mask a = true) ∧
@@ -214,16 +211,14 @@ private theorem okEdge_step_sound {pt : Array PhaseEntry} {memSize : ℕ} {cert 
       · cases stk with
         | nil => unfold StackOk at hStk; omega
         | cons f rest =>
-          have hEqP : ∀ (l : List Frame) (x : Frame),
-              progressOf cert s' (x :: l) = progressOf cert s (x :: l) := by
-            intro l; induction l with
-            | nil => intro _; rfl
+          have hEqP : progressOf cert s' (f :: rest) = progressOf cert s (f :: rest) := by
+            clear hStk hSatOut; induction rest generalizing f with
+            | nil => rfl
             | cons f2 rest2 ih =>
-              intro x
               rw [progressOf_cons_nonempty _ _ _ _ (List.cons_ne_nil _ _),
                   progressOf_cons_nonempty _ _ _ _ (List.cons_ne_nil _ _)]
               exact ih f2
-          rw [hEqP rest f]; exact lex3Le_refl _
+          rw [hEqP]; exact lex3Le_refl _
       · have hLvl0 : cert.levelOf s.st = 0 := by omega
         have hNotSub : ¬ (cert.subInfo s.st).1 > 0 := by unfold DagPushCert.levelOf at hLvl0; omega
         cases stk with
@@ -270,6 +265,7 @@ private theorem okEdge_step_sound {pt : Array PhaseEntry} {memSize : ℕ} {cert 
                     cases hKind : pk.kind with
                     | single =>
                       have hPhEq : phU = 0 ∧ phD = 0 := by
+
                         -- For `.single`, `epochInfo.go` ALWAYS returns `ph = 0`!
                         have hGo0 : ∀ (u k : ℕ) (ps : List PushSpec) (ep ph : ℕ),
                             DagPushCert.epochInfo.go u k ps = (ep, ph, some pk) → ph = 0 := by
@@ -285,11 +281,10 @@ private theorem okEdge_step_sound {pt : Array PhaseEntry} {memSize : ℕ} {cert 
                                 rcases h with ⟨_, hph, rfl⟩; rw [hKind] at hph; exact hph.symm
                               · simp only [h2, ↓reduceIte] at h; exact ih (k + 1) ep ph h
                         exact ⟨hGo0 s.st 0 cert.pushes epU phU hEU, hGo0 s'.st 0 cert.pushes epD phD hED⟩
-                      dsimp only; rw [hEq, hPhEq.1, hPhEq.2, hKind]; exact lex3Le_refl _
+                      simp only [hEq, hPhEq.1, hPhEq.2, hKind]; exact lex3Le_refl _
                     | jLoop =>
-                      dsimp only at hOkEdge; rw [hKind] at hOkEdge
+                      simp only [hKind] at hOkEdge ⊢
                       simp only [Bool.or_eq_true, decide_eq_true_eq] at hOkEdge
-                      dsimp only; rw [hKind]
                       cases incIter
                       · simp only [Bool.false_eq_true, false_or] at hOkEdge
                         have hJLe := (hIt.1 hKind).2 rfl
@@ -298,9 +293,8 @@ private theorem okEdge_step_sound {pt : Array PhaseEntry} {memSize : ℕ} {cert 
                         · exact Or.inr ⟨hEq.symm, Or.inr ⟨hje, hOkEdge⟩⟩
                       · exact Or.inr ⟨hEq.symm, Or.inl ((hIt.1 hKind).1 rfl)⟩
                     | m570Loop =>
-                      dsimp only at hOkEdge; rw [hKind] at hOkEdge
+                      simp only [hKind] at hOkEdge ⊢
                       simp only [Bool.or_eq_true, decide_eq_true_eq] at hOkEdge
-                      dsimp only; rw [hKind]
                       cases incIter
                       · simp only [Bool.false_eq_true, false_or] at hOkEdge
                         have h570Le := (hIt.2 hKind).2 rfl
@@ -490,18 +484,14 @@ private theorem step_dagPush {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       | none => cases hSO
       | some pk =>
         dsimp only at hSO
-        cases hNxtBad : (decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt)
-        case true =>
-          rw [hNxtBad] at hSO
-          simp only [↓reduceIte, Bool.and_false, Bool.false_eq_true] at hSO
-          cases hSO
-        rw [hNxtBad] at hSO
-        simp only [Bool.false_eq_true, ↓reduceIte] at hSO
-        split_ifs at hSO with hOk
-        cases hSO
-        simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+        have hPair : ∀ (b : Bool) (x : List (ℕ × AbsState × Bool)),
+            (if b = true then some x else none) = some outs → b = true ∧ x = outs := by
+          intro b x hr; cases b; cases hr; exact ⟨rfl, Option.some.inj hr⟩
+        obtain ⟨hOk, hOutEq⟩ := hPair _ _ hSO
+        subst hOutEq
+        simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq,
           beq_iff_eq, bne_iff_ne] at hOk
-        obtain ⟨⟨⟨⟨⟨_, _⟩, hPkSt⟩, hLeReg⟩, hM570J⟩, hNxtLvl0, hProgKind⟩ := hOk
+        obtain ⟨⟨⟨⟨⟨_, _⟩, hPkSt⟩, hLeReg⟩, hM570J⟩, hProg⟩ := hOk
         have hP0Le : pt[s.st]!.p0.toNat ≤ maxBound := addVal_iv_le_bound hLeReg
         have hSatReg : SatV (.iv pk.p0 (pk.p0 + pk.bound - 1)) (pt[s.st]!.p0.add s.j) :=
           satV_of_le hLeReg (satV_add ⟨le_refl _, le_refl _, hP0Le⟩ hSat.2.1)
@@ -517,8 +507,15 @@ private theorem step_dagPush {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
         have hBnd := checkPushSpecs_bounds spec.hPushes pk hPkMem
         have hPhU0 : phU = 0 := hPh0 hPkSt.symm
         have hNxtOk : pt[s.st]!.nxt < pt.size ∧ pt[s.st]!.nxt ≠ cert.rejectSt := by
-          simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne] at hNxtBad
-          omega
+          by_contra hBad
+          have hT : pt[s.st]!.nxt ≥ pt.size ∨ pt[s.st]!.nxt = cert.rejectSt := by omega
+
+          rw [ite_eq_left hT] at hProg; cases hProg
+        have hNxtF : ¬(pt[s.st]!.nxt ≥ pt.size ∨ pt[s.st]!.nxt = cert.rejectSt) := by omega
+
+        rw [ite_eq_right hNxtF] at hProg
+        simp only [Bool.and_eq_true, beq_iff_eq] at hProg
+        obtain ⟨hNxtLvl0, hProgKind⟩ := hProg
         have hM570Eq : pk.kind = .m570Loop → s.j = s.mem0 570 := fun hk => by
           rcases hM570J with hne | hje
           · exact absurd hk hne
@@ -559,9 +556,9 @@ private theorem step_dagPush {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
                     have hEv := (epochInfo_none_spec (hpn ▸ hEN)).1
                     omega
                   | some pkN =>
-                    rw [hProgKind.1, hpn] at hEN
+                    rw [hpn, hProgKind.1] at hEN
                     exact congrArg some (epochInfo_eq_epoch_eq_pk hEN hEU)
-                subst hPkNEq; dsimp only; rw [hKind]
+                subst hPkNEq; simp only [hKind]
                 exact Or.inr ⟨hProgKind.1.symm, Or.inr ⟨rfl, hProgKind.2⟩⟩
               | m570Loop =>
                 rw [hKind] at hProgKind; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hProgKind
@@ -572,9 +569,9 @@ private theorem step_dagPush {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
                     have hEv := (epochInfo_none_spec (hpn ▸ hEN)).1
                     omega
                   | some pkN =>
-                    rw [hProgKind.1, hpn] at hEN
+                    rw [hpn, hProgKind.1] at hEN
                     exact congrArg some (epochInfo_eq_epoch_eq_pk hEN hEU)
-                subst hPkNEq; dsimp only; rw [hKind]
+                subst hPkNEq; simp only [hKind]
                 exact Or.inr ⟨hProgKind.1.symm, Or.inr ⟨rfl, hProgKind.2⟩⟩
           exact ⟨some (progressOf cert s' []),
             ExecInv.normal [] sd (hSt' ▸ hNxtOk.1) (hSt' ▸ hNxtOk.2) hRej1 (hSt' ▸ hsd)
@@ -668,8 +665,8 @@ private theorem step_call {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPus
         · rcases hPreSp with h0 | h0 <;> rw [h1'] at h0 <;> cases h0
         · rcases hPreSp2 with hne | hEqS
           · exact absurd h2' hne
-          · have hEqS' : entSlotOfLvl (cert.levelOf pt[s.st]!.nxt) = retSlotOfLvl (cert.levelOf pt[s.st]!.nxt) := hEqS
-            rw [← hEqS', hMem']; simp only [hAddrEq, ↓reduceIte]
+          · have he : retSlotOfLvl (cert.levelOf pt[s.st]!.nxt) = entSlotOfLvl (cert.levelOf pt[s.st]!.nxt) := hEqS.symm
+            rw [he, hMem']; simp only [hAddrEq, ↓reduceIte]
     let fNew : Frame :=
       { callerLvl := cert.levelOf s.st
         calleeLvl := cert.levelOf pt[s.st]!.nxt
@@ -686,16 +683,16 @@ private theorem step_call {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPus
         callerInM570 := (cert.epochInfo s.st).2.2.isSome }
     have hStkNew : StackOk spec (fNew :: stk) (cert.levelOf s'.st) (cert.modMaskOf s'.st) (cert.postTagOf s'.st) s' := by
       rw [hSt']
-      refine ⟨hLvlLt, hClvlLe, rfl, subMask_refl _, Or.inr rfl, hRetLt, hRetRej1, hRetRej2,
+      refine ⟨hLvlLt, hClvlLe, rfl, by simp [subMask, fNew], Or.inr rfl, hRetLt, hRetRej1, hRetRej2,
         hRetLvl, hsdRet, hImpRet, hSat, fun hPos => ?_, fun hZero => ?_, fun addr _ hne _ => ?_, hStk⟩
       · have hPos' : (cert.subInfo s.st).1 > 0 := hPos
         rcases hSubOk with hF | ⟨⟨⟨hSp2, hEntM⟩, hSubM⟩, hNoRet⟩
         · exact absurd (decide_eq_true hPos') (by rw [hF]; decide)
         · simp only [hPos', ↓reduceIte, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hOkE
           exact ⟨hSp2, hEntEq ▸ hEntM, hSubM, hNoRet, hOkE.1, hOkE.2⟩
-      · have hNotPos : ¬ (cert.subInfo s.st).1 > 0 := by dsimp only [fNew, DagPushCert.levelOf] at hZero; omega
-        have hStkNil : stk = [] := by
-          cases stk with | nil => rfl | cons _ _ => unfold StackOk at hStk; dsimp only [fNew, DagPushCert.levelOf] at hZero; unfold DagPushCert.levelOf at hStk; omega
+      · change cert.levelOf s.st = 0 at hZero
+        have hNotPos : ¬ (cert.subInfo s.st).1 > 0 := by unfold DagPushCert.levelOf at hZero; omega
+        have hStkNil : stk = [] := by cases stk with | nil => rfl | cons _ _ => unfold StackOk at hStk; omega
         simp only [hNotPos, ↓reduceIte] at hOkE
         have hEpLe : cert.epochOf s.st ≤ cert.epochOf pt[s.st]!.p2.toNat := by
           unfold DagPushCert.epochOf
@@ -710,8 +707,7 @@ private theorem step_call {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPus
             | some pk =>
               rw [hPk] at hM; simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', decide_eq_true_eq] at hM
               exact ⟨hM.1.1.2, hM.1.2, hM.2, pk, rfl, hM.1.1.1⟩
-        · dsimp only [fNew] at hOut
-          exact Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp hOut)
+        · dsimp only [fNew] at hOut ⊢; simpa using hOut
       · dsimp only [fNew] at hne ⊢; rw [hMem', hAddrEq]; simp [hne]
     refine ⟨some (progressOf cert s' (fNew :: stk)),
       ExecInv.normal (fNew :: stk) sdCal (hSt' ▸ hCalLt) (hSt' ▸ hCalRej1) (hSt' ▸ hCalRej2)
@@ -816,71 +812,69 @@ private theorem step_op3_loadA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
     (hStk : StackOk spec stk (cert.levelOf s.st) (cert.modMaskOf s.st) (cert.postTagOf s.st) s)
     (hOut :
       let s1 := clearA0Rels a
-      let emit1 := fun (sout : AbsState) =>
-        if (if decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt then true
-            else
-              let (dlvl, dptag, dmmask) := cert.subInfo pt[s.st]!.nxt
-              if dlvl != (cert.subInfo s.st).1 then false
-              else if (cert.subInfo s.st).1 > 0 then
-                subMask dmmask (cert.subInfo s.st).2.2 && ((cert.subInfo s.st).2.1 == .none || dptag == (cert.subInfo s.st).2.1)
-              else
-                let (epD, phD, _) := cert.epochInfo pt[s.st]!.nxt
-                let (epU, phU, pkU?) := if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st
-                if epD < epU then false
-                else if epD == epU then
-                  match pkU? with
-                  | some pk => match pk.kind with | .single => true | .jLoop | .m570Loop => false || phU ≤ phD
-                  | none => true
-                else true) = true
-        then some (if decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt then [] else [(pt[s.st]!.nxt, sout, false)])
-        else none
-      (if pt[s.st]!.p1.toNat == 0 && decide ((cert.subInfo s.st).1 > 0) &&
-          pt[s.st]!.p0.toNat == retSlotOfLvl (cert.subInfo s.st).1 && a.sp == .s2 then
-         emit1 { s1 with a0 := .top, a0EqRet := true }
-       else if pt[s.st]!.p1.toNat == 0 then
-         match SlotId.ofNat? pt[s.st]!.p0.toNat with
-         | none => emit1 { s1 with a0 := .top }
-         | some sl =>
-           let baseV := a.getSlot sl
-           let (a0V, le569) :=
-             match sl with
-             | .s561 =>
-               match a.rel561, a.m589, a.m570 with
-               | .r_i0, .iv _ h89, .iv _ h70 =>
-                 if 3 * h89 + h70 ≤ maxBound then (.iv 0 (3 * h89 + h70), none) else (baseV, none)
-               | .f_i0, _, .iv _ h70 =>
-                 if 18 + h70 ≤ maxBound then (.iv 0 (18 + h70), none) else (baseV, none)
-               | _, _, _ => (baseV, none)
-             | .s569 =>
-               match a.rel569, a.m571 with
-               | .l0, .iv _ h71 =>
-                 if 16 * h71 ≤ maxBound then (.iv 0 (16 * h71), some 0) else (baseV, some 0)
-               | .l0, _ => (baseV, some 0)
-               | _, _ => (baseV, none)
-             | .s374 =>
-               match a.rel374, a.m574, a.m575 with
-               | .s_i1, .iv _ h74, .iv _ h75 =>
-                 let lo := match a.m374 with | .iv l _ => max l 488 | _ => 488
-                 let hi := 536 + 4 * h74 + h75
-                 if hi ≤ maxBound then (.iv lo hi, none) else (baseV, none)
-               | _, _, _ => (baseV, none)
-             | _ => (baseV, none)
-           emit1 { s1 with a0 := a0V, a0Slot := some sl, a0Le569 := le569 }
-       else emit1 { s1 with a0 := .top }) = some outs)
+      let sout :=
+        if pt[s.st]!.p1.toNat == 0 && decide ((cert.subInfo s.st).1 > 0) &&
+           pt[s.st]!.p0.toNat == retSlotOfLvl (cert.subInfo s.st).1 && a.sp == .s2 then
+          { s1 with a0 := .top, a0EqRet := true }
+        else if pt[s.st]!.p1.toNat == 0 then
+          match SlotId.ofNat? pt[s.st]!.p0.toNat with
+          | none => { s1 with a0 := .top }
+          | some sl =>
+            let baseV := a.getSlot sl
+            let (a0V, le569) :=
+              match sl with
+              | .s561 =>
+                match a.rel561, a.m589, a.m570 with
+                | .r_i0, .iv _ h89, .iv _ h70 =>
+                  if 3 * h89 + h70 ≤ maxBound then (.iv 0 (3 * h89 + h70), none) else (baseV, none)
+                | .f_i0, _, .iv _ h70 =>
+                  if 18 + h70 ≤ maxBound then (.iv 0 (18 + h70), none) else (baseV, none)
+                | _, _, _ => (baseV, none)
+              | .s569 =>
+                match a.rel569, a.m571 with
+                | .l0, .iv _ h71 =>
+                  if 16 * h71 ≤ maxBound then (.iv 0 (16 * h71), some 0) else (baseV, some 0)
+                | .l0, _ => (baseV, some 0)
+                | _, _ => (baseV, none)
+              | .s374 =>
+                match a.rel374, a.m574, a.m575 with
+                | .s_i1, .iv _ h74, .iv _ h75 =>
+                  let lo := match a.m374 with | .iv l _ => max l 488 | _ => 488
+                  let hi := 536 + 4 * h74 + h75
+                  if hi ≤ maxBound then (.iv lo hi, none) else (baseV, none)
+                | _, _, _ => (baseV, none)
+              | _ => (baseV, none)
+            { s1 with a0 := a0V, a0Slot := some sl, a0Le569 := le569 }
+        else { s1 with a0 := .top }
+      (if (if decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt then true
+           else
+             let (dlvl, dptag, dmmask) := cert.subInfo pt[s.st]!.nxt
+             if dlvl != (cert.subInfo s.st).1 then false
+             else if (cert.subInfo s.st).1 > 0 then
+               subMask dmmask (cert.subInfo s.st).2.2 && ((cert.subInfo s.st).2.1 == .none || dptag == (cert.subInfo s.st).2.1)
+             else
+               let (epD, phD, _) := cert.epochInfo pt[s.st]!.nxt
+               let (epU, phU, pkU?) := if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st
+               if epD < epU then false
+               else if epD == epU then
+                 match pkU? with
+                 | some pk => match pk.kind with | .single => true | .jLoop | .m570Loop => false || phU ≤ phD
+                 | none => true
+               else true) = true
+       then some (if decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt then [] else [(pt[s.st]!.nxt, sout, false)])
+       else none) = some outs)
     (hOuts : ∀ p ∈ outs, ∃ sd, inv.get p.1 = some sd ∧ AbsImplies p.2.1 sd)
     (hStep : FsmScalarStep memSize pt[s.st]! s s') :
     ∃ p', ExecInv spec s' p' ∧ optLex3Le (some (progressOf cert s stk)) p' := by
   unfold FsmScalarStep at hStep; rw [hOp] at hStep; dsimp only at hStep
   obtain ⟨_, hSt', hIdx', hJ', hA0', hA1', hE0', hMem'⟩ := hStep
   have hBaseTop := satA_setA0 (vNew := .top) hSat hIdx' hJ' hA1' hE0' hMem' trivial
-  dsimp only at hOut
   rw [← hSt'] at hOut
-  by_cases hRet : (pt[s.st]!.p1.toNat == 0 && decide ((cert.subInfo s.st).1 > 0) &&
-      pt[s.st]!.p0.toNat == retSlotOfLvl (cert.subInfo s.st).1 && a.sp == .s2) = true
-  · simp only [hRet, ↓reduceIte] at hOut
-    refine emit1_step_sound hSt'Lt hStk ?_ hOut hOuts (fun _ _ _ _ => by rw [hMem'])
-      (mainIter_const hJ' (by rw [hMem']))
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hRet
+  refine emit1_step_sound hSt'Lt hStk ?_ hOut hOuts (fun _ _ _ _ => by rw [hMem'])
+    (mainIter_const hJ' (by rw [hMem']))
+  dsimp only
+  split_ifs with hRet hP10
+  · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hRet
     obtain ⟨⟨⟨hp10, hSub⟩, hP0Ret⟩, hSp2⟩ := hRet
     have hAddr : (pt[s.st]!.p0.add (pt[s.st]!.p1.mul s.a0)).toNat = retSlotOfLvl (cert.levelOf s.st) := by
       have h0 : pt[s.st]!.p1 = Goldilocks.zero := Goldilocks.toNat_injective hp10
@@ -890,92 +884,153 @@ private theorem step_op3_loadA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
     exact ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16,
       fun _ r hr => by rw [hA0', hAddr]; exact (hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hSub r hr).2.2 hSp2,
       rest⟩
-  · simp only [hRet] at hOut
-    by_cases hP10 : (pt[s.st]!.p1.toNat == 0) = true
-    · simp only [hP10, ↓reduceIte] at hOut
-      simp only [beq_iff_eq] at hP10
-      have hAddr : (pt[s.st]!.p0.add (pt[s.st]!.p1.mul s.a0)).toNat = pt[s.st]!.p0.toNat := by
-        have h0 : pt[s.st]!.p1 = Goldilocks.zero := Goldilocks.toNat_injective hP10
-        rw [h0, gl_zero_mul, gl_add_zero_right]
-      cases hSl : SlotId.ofNat? pt[s.st]!.p0.toNat with
-      | none =>
-        rw [hSl] at hOut; dsimp only at hOut
-        exact emit1_step_sound hSt'Lt hStk hBaseTop hOut hOuts (fun _ _ _ _ => by rw [hMem'])
-          (mainIter_const hJ' (by rw [hMem']))
-      | some sl =>
-        rw [hSl] at hOut; dsimp only at hOut
-        refine emit1_step_sound hSt'Lt hStk ?_ hOut hOuts (fun _ _ _ _ => by rw [hMem'])
-          (mainIter_const hJ' (by rw [hMem']))
-        have hSlNat : pt[s.st]!.p0.toNat = sl.toNat := (SlotId.ofNat?_eq_some hSl).symm
-        have hA0Sl : s'.a0 = s'.mem0 sl.toNat := by rw [hA0', hAddr, hSlNat, hMem']
-        have hSatSlot : ∀ (a0V : ValDom) (le569 : Option ℕ),
-            SatV a0V s'.a0 →
-            (∀ k, le569 = some k → s'.a0.toNat ≤ 16 * (s'.mem0 571).toNat + k ∧ k ≤ 16) →
-            SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-              { clearA0Rels a with a0 := a0V, a0Slot := some sl, a0Le569 := le569 } s' := by
-          intro a0V le569 hv hle
-          rcases satA_setA0 (vNew := a0V) hSat hIdx' hJ' hA1' hE0' hMem' hv with
-            ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
-             b16, b17, _, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, _, hsp⟩
-          exact ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
-            b16, b17, fun sl2 h => by cases Option.some.inj h; exact hA0Sl,
-            o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, hle, hsp⟩
-        have hBaseV : SatV (a.getSlot sl) s'.a0 := by rw [hA0Sl, hMem']; exact hSat.2.2.2.2.1 sl
-        cases sl with
-        | s374 =>
-          cases hr : a.rel374
-          all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-          cases h74 : a.m574 <;> cases h75 : a.m575
+  · simp only [beq_iff_eq] at hP10
+    have hAddr : (pt[s.st]!.p0.add (pt[s.st]!.p1.mul s.a0)).toNat = pt[s.st]!.p0.toNat := by
+      have h0 : pt[s.st]!.p1 = Goldilocks.zero := Goldilocks.toNat_injective hP10
+      rw [h0, gl_zero_mul, gl_add_zero_right]
+    cases hSl : SlotId.ofNat? pt[s.st]!.p0.toNat with
+    | none => exact hBaseTop
+    | some sl =>
+      have hSlNat : pt[s.st]!.p0.toNat = sl.toNat := (SlotId.ofNat?_eq_some hSl).symm
+      have hA0Sl : s'.a0 = s'.mem0 sl.toNat := by rw [hA0', hAddr, hSlNat, hMem']
+      have hSatSlot : ∀ (a0V : ValDom) (le569 : Option ℕ),
+          SatV a0V s'.a0 →
+          (∀ k, le569 = some k → s'.a0.toNat ≤ 16 * (s'.mem0 571).toNat + k ∧ k ≤ 16) →
+          SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
+            { clearA0Rels a with a0 := a0V, a0Slot := some sl, a0Le569 := le569 } s' := by
+        intro a0V le569 hv hle
+        rcases satA_setA0 (vNew := a0V) hSat hIdx' hJ' hA1' hE0' hMem' hv with
+          ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
+           b16, b17, _, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, _, hsp⟩
+        exact ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
+          b16, b17, fun sl2 h => by cases Option.some.inj h; exact hA0Sl,
+          o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, hle, hsp⟩
+      have hBaseV : SatV (a.getSlot sl) s'.a0 := by rw [hA0Sl, hMem']; exact hSat.2.2.2.2.1 sl
+      cases sl
+      all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
+      · -- `.s374`
+        cases hr : a.rel374
+        all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
+        cases h74 : a.m574 <;> cases h75 : a.m575
+        all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
+        dsimp only; split_ifs with hb
+        · have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
+          have hv74 := hSat.2.2.2.2.1 .s574; dsimp only [AbsState.getSlot, SlotId.toNat] at hv74; rw [h74] at hv74; dsimp only [SatV] at hv74
+          have hv75 := hSat.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot, SlotId.toNat] at hv75; rw [h75] at hv75; dsimp only [SatV] at hv75
+          have hLo : (match a.m374 with | .iv l _ => max l 488 | _ => 488) ≤ s'.a0.toNat := by
+            rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]
+            cases h374 : a.m374 with
+            | iv l h =>
+              have hv374 := hSat.2.2.2.2.1 .s374; dsimp only [AbsState.getSlot, SlotId.toNat] at hv374; rw [h374] at hv374; dsimp only [SatV] at hv374; dsimp only; omega
+            | _ => dsimp only; omega
+          exact hSatSlot _ none ⟨hLo, by rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega, hb⟩ (fun _ h => (nomatch h))
+        · exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
+      · -- `.s561`
+        cases hr : a.rel561
+        all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
+        · cases h89 : a.m589 <;> cases h70 : a.m570
           all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
           dsimp only; split_ifs with hb
-          · have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
-            have hv74 := hSat.2.2.2.2.1 .s574; dsimp only [AbsState.getSlot] at hv74; rw [h74] at hv74; dsimp only [SatV, SlotId.toNat] at hv74
-            have hv75 := hSat.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot] at hv75; rw [h75] at hv75; dsimp only [SatV, SlotId.toNat] at hv75
-            have hA0374 : s'.a0.toNat = (s.mem0 374).toNat := by rw [hA0Sl, hMem']; rfl
-            have hLo : (match a.m374 with | .iv l _ => max l 488 | _ => 488) ≤ s'.a0.toNat := by
-              rw [hA0374]
-              cases h374 : a.m374 with
-              | iv l h =>
-                dsimp only
-                have hv374 := hSat.2.2.2.2.1 .s374; dsimp only [AbsState.getSlot] at hv374; rw [h374] at hv374; dsimp only [SatV, SlotId.toNat] at hv374; omega
-              | _ => dsimp only; omega
-            exact hSatSlot _ none ⟨hLo, by rw [hA0374]; omega, hb⟩ (fun _ h => (nomatch h))
+          · have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
+            have hv89 := hSat.2.2.2.2.1 .s589; dsimp only [AbsState.getSlot, SlotId.toNat] at hv89; rw [h89] at hv89; dsimp only [SatV] at hv89
+            have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot, SlotId.toNat] at hv70; rw [h70] at hv70; dsimp only [SatV] at hv70
+            exact hSatSlot _ none ⟨Nat.zero_le _, by rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega, hb⟩ (fun _ h => (nomatch h))
           · exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-        | s561 =>
-          cases hr : a.rel561
+        · cases h70 : a.m570
           all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-          · cases h89 : a.m589 <;> cases h70 : a.m570
-            all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-            dsimp only; split_ifs with hb
-            · have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
-              have hv89 := hSat.2.2.2.2.1 .s589; dsimp only [AbsState.getSlot] at hv89; rw [h89] at hv89; dsimp only [SatV, SlotId.toNat] at hv89
-              have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot] at hv70; rw [h70] at hv70; dsimp only [SatV, SlotId.toNat] at hv70
-              exact hSatSlot _ none ⟨Nat.zero_le _, by rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega, hb⟩ (fun _ h => (nomatch h))
-            · exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-          · cases h70 : a.m570
-            all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-            dsimp only; split_ifs with hb
-            · have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
-              have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot] at hv70; rw [h70] at hv70; dsimp only [SatV, SlotId.toNat] at hv70
-              exact hSatSlot _ none ⟨Nat.zero_le _, by rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega, hb⟩ (fun _ h => (nomatch h))
-            · exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-        | s569 =>
-          cases hr : a.rel569
-          all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-          have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
-          have hLe0 : ∀ k, some 0 = some k → s'.a0.toNat ≤ 16 * (s'.mem0 571).toNat + k ∧ k ≤ 16 := by
-            intro k hk; cases Option.some.inj hk; rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega
-          cases h71 : a.m571
-          · dsimp only; split_ifs with hb
-            · have hv71 := hSat.2.2.2.2.1 .s571; dsimp only [AbsState.getSlot] at hv71; rw [h71] at hv71; dsimp only [SatV, SlotId.toNat] at hv71
-              exact hSatSlot _ (some 0) ⟨Nat.zero_le _, by rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega, hb⟩ hLe0
-            · exact hSatSlot _ (some 0) hBaseV hLe0
+          dsimp only; split_ifs with hb
+          · have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
+            have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot, SlotId.toNat] at hv70; rw [h70] at hv70; dsimp only [SatV] at hv70
+            exact hSatSlot _ none ⟨Nat.zero_le _, by rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega, hb⟩ (fun _ h => (nomatch h))
+          · exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
+      · -- `.s569`
+        cases hr : a.rel569
+        all_goals try exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
+        have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hr
+        have hLe0 : ∀ k, some 0 = some k → s'.a0.toNat ≤ 16 * (s'.mem0 571).toNat + k ∧ k ≤ 16 := by
+          intro k hk; cases Option.some.inj hk; rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega
+        cases h71 : a.m571
+        · dsimp only; split_ifs with hb
+          · have hv71 := hSat.2.2.2.2.1 .s571; dsimp only [AbsState.getSlot, SlotId.toNat] at hv71; rw [h71] at hv71; dsimp only [SatV] at hv71
+            exact hSatSlot _ (some 0) ⟨Nat.zero_le _, by rw [hA0Sl, hMem']; dsimp only [SlotId.toNat]; omega, hb⟩ hLe0
           · exact hSatSlot _ (some 0) hBaseV hLe0
-          · exact hSatSlot _ (some 0) hBaseV hLe0
-        | _ => exact hSatSlot _ none hBaseV (fun _ h => (nomatch h))
-    · simp only [hP10] at hOut
-      exact emit1_step_sound hSt'Lt hStk hBaseTop hOut hOuts (fun _ _ _ _ => by rw [hMem'])
-        (mainIter_const hJ' (by rw [hMem']))
+        · exact hSatSlot _ (some 0) hBaseV hLe0
+        · exact hSatSlot _ (some 0) hBaseV hLe0
+  · exact hBaseTop
+
+/-- Move the common edge operation outside the source branch to use its transfer lemma. -/
+private theorem step_op3_enter {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
+    {inv : BinMap AbsState} {spec : CheckSafeSpec pt memSize cert inv}
+    {stk : List Frame} {a : AbsState} {s s' : FsmSnap} {outs : List (ℕ × AbsState × Bool)}
+    (hOp : pt[s.st]!.op = opMLoadA0) (hSt'Lt : s'.st < pt.size)
+    (hSat : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) a s)
+    (hStk : StackOk spec stk (cert.levelOf s.st) (cert.modMaskOf s.st) (cert.postTagOf s.st) s)
+    (hOut :
+      let s1 := clearA0Rels a
+      let emit := fun (sout : AbsState) =>
+        (if (if decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt then true
+             else
+               let (dlvl, dptag, dmmask) := cert.subInfo pt[s.st]!.nxt
+               if dlvl != (cert.subInfo s.st).1 then false
+               else if (cert.subInfo s.st).1 > 0 then
+                 subMask dmmask (cert.subInfo s.st).2.2 && ((cert.subInfo s.st).2.1 == .none || dptag == (cert.subInfo s.st).2.1)
+               else
+                 let (epD, phD, _) := cert.epochInfo pt[s.st]!.nxt
+                 let (epU, phU, pkU?) := if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st
+                 if epD < epU then false
+                 else if epD == epU then
+                   match pkU? with
+                   | some pk => match pk.kind with | .single => true | .jLoop | .m570Loop => false || phU ≤ phD
+                   | none => true
+                 else true) = true
+         then some (if decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt then [] else [(pt[s.st]!.nxt, sout, false)])
+         else none)
+      (if pt[s.st]!.p1.toNat == 0 && decide ((cert.subInfo s.st).1 > 0) &&
+         pt[s.st]!.p0.toNat == retSlotOfLvl (cert.subInfo s.st).1 && a.sp == .s2 then
+        emit { s1 with a0 := .top, a0EqRet := true }
+      else if pt[s.st]!.p1.toNat == 0 then
+        match SlotId.ofNat? pt[s.st]!.p0.toNat with
+        | none => emit { s1 with a0 := .top }
+        | some sl =>
+          let baseV := a.getSlot sl
+          let (a0V, le569) :=
+            match sl with
+            | .s561 =>
+              match a.rel561, a.m589, a.m570 with
+              | .r_i0, .iv _ h89, .iv _ h70 =>
+                if 3 * h89 + h70 ≤ maxBound then (.iv 0 (3 * h89 + h70), none) else (baseV, none)
+              | .f_i0, _, .iv _ h70 =>
+                if 18 + h70 ≤ maxBound then (.iv 0 (18 + h70), none) else (baseV, none)
+              | _, _, _ => (baseV, none)
+            | .s569 =>
+              match a.rel569, a.m571 with
+              | .l0, .iv _ h71 =>
+                if 16 * h71 ≤ maxBound then (.iv 0 (16 * h71), some 0) else (baseV, some 0)
+              | .l0, _ => (baseV, some 0)
+              | _, _ => (baseV, none)
+            | .s374 =>
+              match a.rel374, a.m574, a.m575 with
+              | .s_i1, .iv _ h74, .iv _ h75 =>
+                let lo := match a.m374 with | .iv l _ => max l 488 | _ => 488
+                let hi := 536 + 4 * h74 + h75
+                if hi ≤ maxBound then (.iv lo hi, none) else (baseV, none)
+              | _, _, _ => (baseV, none)
+            | _ => (baseV, none)
+          emit { s1 with a0 := a0V, a0Slot := some sl, a0Le569 := le569 }
+      else emit { s1 with a0 := .top }) = some outs)
+    (hOuts : ∀ p ∈ outs, ∃ sd, inv.get p.1 = some sd ∧ AbsImplies p.2.1 sd)
+    (hStep : FsmScalarStep memSize pt[s.st]! s s') :
+    ∃ p', ExecInv spec s' p' ∧ optLex3Le (some (progressOf cert s stk)) p' := by
+  refine step_op3_loadA0 hOp hSt'Lt hSat hStk ?_ hOuts hStep
+  dsimp only at hOut ⊢
+  by_cases hRet : (pt[s.st]!.p1.toNat == 0 && decide ((cert.subInfo s.st).1 > 0) &&
+      pt[s.st]!.p0.toNat == retSlotOfLvl (cert.subInfo s.st).1 && a.sp == .s2) = true
+  · rw [ite_eq_left hRet] at hOut ⊢; exact hOut
+  · rw [ite_eq_right hRet] at hOut ⊢
+    by_cases hP10 : (pt[s.st]!.p1.toNat == 0) = true
+    · rw [ite_eq_left hP10] at hOut ⊢
+      cases hSl : SlotId.ofNat? pt[s.st]!.p0.toNat <;> rw [hSl] at hOut <;> exact hOut
+    · rw [ite_eq_right hP10] at hOut ⊢; exact hOut
 
 /-- `opMStoreImm` (5, non-call): writes immediate `e.p2` to `mem[p0]`, updating slot relations. -/
 private theorem step_op5_storeImm {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
@@ -1101,198 +1156,139 @@ private theorem step_op5_storeImm {pt : Array PhaseEntry} {memSize : ℕ} {cert 
       have hNe570 : sl ≠ .s570 := by
         intro hEq; subst hEq
         simp only [hNotSub, decide_false, bne_self_eq_false, Bool.or_false, ↓reduceIte,
-          hPk, hKind] at hOk570
+          hPk, hKind, Bool.not_false] at hOk570
         cases hOk570
       have h570 : s'.mem0 570 = s.mem0 570 := hMemNe 570 (by rw [hSlNat]; exact fun heq => hNe570 (SlotId.toNat_inj heq.symm))
       rw [h570]
     rw [← hSt'] at hBranch
     refine emit1_step_sound hSt'Lt hStk ?_ hBranch hOuts hSubM hMainIt
-    clear hBranch hOuts hSubM hMainIt hStk hOk570
-    suffices hGen : ∀ (sl' : SlotId) (s1' : AbsState), sl' = sl →
-        SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) s1' s' →
-        SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-          (match sl' with
-           | .s383 => { s1' with ev383 := (pt[s.st]!.p2.toNat % 2 == 0) }
-           | .s567 => match a.m568 with | .iv l68 _ => { s1' with ord567 := if pt[s.st]!.p2.toNat ≤ l68 then .le else .none } | _ => s1'
-           | .s589 => match a.m561 with | .iv _ h61 => { s1' with rel561 := if pt[s.st]!.p2.toNat == 0 && h61 == 0 then .r0 else .none } | _ => s1'
-           | .s570 =>
-             let r' := if pt[s.st]!.p2.toNat == 0 && a.rel561 == .r0 then .r_i0
-                       else if a.rel561 == .r_p3 then .r_p3
-                       else if pt[s.st]!.p2.toNat == 0 then match a.m561 with | .iv _ h61 => if h61 ≤ 18 then .f_i0 else .none | _ => .none
-                       else .none
-             { s1' with rel561 := r' }
-           | .s569 => match a.m571 with | .iv _ h71 => { s1' with rel569 := if pt[s.st]!.p2.toNat == 0 && h71 == 0 then .l0 else .none } | _ => s1'
-           | .s574 => match a.m374 with | .iv l374 h374 => { s1' with rel374 := if pt[s.st]!.p2.toNat == 0 && 488 ≤ l374 && h374 ≤ 536 then .s0 else .none } | _ => s1'
-           | .s575 =>
-             let r' := if pt[s.st]!.p2.toNat == 0 && a.rel374 == .s0 then .s_i1
-                       else if a.rel374 == .s_p4 then .s_p4 else .none
-             { s1' with rel374 := r' }
-           | _ => s1') s' from hGen sl _ rfl hSat1
-    intro sl' s1' hslEq hSat1'
-    subst hslEq
-    clear hSat1
-    cases sl' with
-    | s383 =>
-      dsimp only
-      rcases hSat1' with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, _, rest⟩
-      exact ⟨s1, s2, s3, s4, ssl, b1, b2, b3, fun h => by dsimp only [SlotId.toNat] at hMemAt; rw [hMemAt]; exact beq_iff_eq.mp h, rest⟩
-    | s567 =>
-      dsimp only
+
+    cases sl
+    all_goals try exact hSat1
+    all_goals dsimp only [SlotId.toNat] at hMemAt
+    all_goals dsimp only
+    · -- `.s383`
+      rcases hSat1 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, _, rest⟩
+      exact ⟨s1, s2, s3, s4, ssl, b1, b2, b3, fun h => by rw [hMemAt]; exact beq_iff_eq.mp h, rest⟩
+    · -- `.s567`
       cases h68 : a.m568 with
-      | top | mh _ _ _ _ => exact hSat1'
+      | top | mh _ _ _ _ => exact hSat1
       | iv l68 h68' =>
-        dsimp only
-        rcases hSat1' with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+        rcases hSat1 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, _, _, rest⟩
         refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
-          b14, b15, b16, b17, o1, fun h => ?_, fun h => (by split_ifs at h), rest⟩
-        split_ifs at h with hle
-        · have hv68 := hSat.2.2.2.2.1 .s568; dsimp only [AbsState.getSlot] at hv68; rw [h68] at hv68; dsimp only [SatV, SlotId.toNat] at hv68
-          dsimp only [SlotId.toNat] at hMemAt
+          b14, b15, b16, b17, o1, fun h => ?_, fun h => (by dsimp only at h; split_ifs at h), rest⟩
+        dsimp only at h; split_ifs at h with hle
+        · have hv68 := hSat.2.2.2.2.1 .s568; dsimp only [AbsState.getSlot, SlotId.toNat] at hv68; rw [h68] at hv68; dsimp only [SatV] at hv68
           rw [hMemAt, hMemNe 568 (by rw [hSlNat]; decide)]; omega
-    | s569 =>
-      dsimp only
+
+    · -- `.s569`
       cases h71 : a.m571 with
-      | top | mh _ _ _ _ => exact hSat1'
+      | top | mh _ _ _ _ => exact hSat1
       | iv l71 h71' =>
-        dsimp only
-        rcases hSat1' with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+        rcases hSat1 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, _, _, p3, hsp⟩
         refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4,
-          fun h => ?_, fun h => (by split_ifs at h), p3, hsp⟩
-        split_ifs at h with hc
+          fun h => ?_, fun h => (by dsimp only at h; split_ifs at h), p3, hsp⟩
+        dsimp only at h; split_ifs at h with hc
         · simp only [Bool.and_eq_true, beq_iff_eq] at hc
-          dsimp only [SlotId.toNat] at hMemAt
           rw [hMemAt, hc.1]; exact Nat.zero_le _
-    | s570 =>
-      dsimp only
-      rcases hSat1' with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+
+    · -- `.s570`
+      rcases hSat1 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, _, _, _, _, _, _, rest⟩
       have hM561 : s'.mem0 561 = s.mem0 561 := hMemNe 561 (by rw [hSlNat]; decide)
       have hM589 : s'.mem0 589 = s.mem0 589 := hMemNe 589 (by rw [hSlNat]; decide)
-      dsimp only [SlotId.toNat] at hMemAt
-      have hRel :
-          let r' : Rel561 := if pt[s.st]!.p2.toNat == 0 && a.rel561 == .r0 then .r_i0
-                    else if a.rel561 == .r_p3 then .r_p3
-                    else if pt[s.st]!.p2.toNat == 0 then match a.m561 with | .iv _ h61 => if h61 ≤ 18 then .f_i0 else .none | _ => .none
-                    else .none;
-          (r' = .r0 → (s'.mem0 561).toNat ≤ 3 * (s'.mem0 589).toNat) ∧
-          (r' = .r_i0 → (s'.mem0 561).toNat ≤ 3 * (s'.mem0 589).toNat + (s'.mem0 570).toNat) ∧
-          (r' = .r_i0p1 → (s'.mem0 561).toNat ≤ 3 * (s'.mem0 589).toNat + (s'.mem0 570).toNat + 1) ∧
-          (r' = .r_p3 → (s'.mem0 561).toNat ≤ 3 * (s'.mem0 589).toNat + 3) ∧
-          (r' = .f_i0 → (s'.mem0 561).toNat ≤ 18 + (s'.mem0 570).toNat) ∧
-          (r' = .f_i0p1 → (s'.mem0 561).toNat ≤ 18 + (s'.mem0 570).toNat + 1) := by
-        dsimp only
-        by_cases c1 : (pt[s.st]!.p2.toNat == 0 && a.rel561 == .r0) = true
-        · simp only [c1, ↓reduceIte]
-          simp only [Bool.and_eq_true, beq_iff_eq] at c1
+      refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+        b14, b15, b16, b17, o1, o2a, o2b,
+        fun h => (by dsimp only at h; split_ifs at h; cases h61 : a.m561 <;> simp [h61] at h; split_ifs at h),
+
+        fun h => ?_,
+        fun h => (by dsimp only at h; split_ifs at h; cases h61 : a.m561 <;> simp [h61] at h; split_ifs at h),
+
+        fun h => ?_, fun h => ?_,
+        fun h => (by dsimp only at h; split_ifs at h; cases h61 : a.m561 <;> simp [h61] at h; split_ifs at h),
+
+        rest⟩
+      · dsimp only at h; split_ifs at h with c1 c2 c3
+        · simp only [Bool.and_eq_true, beq_iff_eq] at c1
           have hr0 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 c1.2
-          exact ⟨fun h => (nomatch h), fun _ => by rw [hM561, hM589, hMemAt]; omega,
-            fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h)⟩
-        · simp only [c1]
-          by_cases c2 : (a.rel561 == .r_p3) = true
-          · simp only [c2, ↓reduceIte]
-            have hr3 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c2)
-            exact ⟨fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-              fun _ => by rw [hM561, hM589]; exact hr3,
-              fun h => (nomatch h), fun h => (nomatch h)⟩
-          · simp only [c2]
-            by_cases c3 : (pt[s.st]!.p2.toNat == 0) = true
-            · simp only [c3, ↓reduceIte]
-              cases h61 : a.m561 with
-              | top | mh _ _ _ _ =>
-                exact ⟨fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-                  fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h)⟩
-              | iv l61 h61' =>
-                dsimp only
-                by_cases hle : h61' ≤ 18
-                · simp only [hle, ↓reduceIte]
-                  have hv61 := hSat.2.2.2.2.1 .s561; dsimp only [AbsState.getSlot] at hv61; rw [h61] at hv61; dsimp only [SatV, SlotId.toNat] at hv61
-                  exact ⟨fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-                    fun _ => by rw [hM561, hMemAt]; omega, fun h => (nomatch h)⟩
-                · simp only [hle, ↓reduceIte]
-                  exact ⟨fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-                    fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h)⟩
-            · simp only [c3]
-              exact ⟨fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-                fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h)⟩
-      exact ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
-        b14, b15, b16, b17, o1, o2a, o2b, hRel.1, hRel.2.1, hRel.2.2.1, hRel.2.2.2.1,
-        hRel.2.2.2.2.1, hRel.2.2.2.2.2, rest⟩
-    | s574 =>
-      dsimp only
+          rw [hM561, hM589]; omega
+
+        · cases h61 : a.m561 <;> simp [h61] at h; split_ifs at h
+
+      · dsimp only at h; split_ifs at h with c1 c2 c3
+
+        · have hr3 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c2)
+          rw [hM561, hM589]; exact hr3
+        · cases h61 : a.m561 <;> simp [h61] at h; split_ifs at h
+
+      · dsimp only at h; split_ifs at h with c1 c2 c3
+
+        · cases h61 : a.m561 with
+          | top | mh _ _ _ _ => rw [h61] at h; cases h
+          | iv l61 h61' =>
+            rw [h61] at h; dsimp only at h; split_ifs at h with hle
+            · have hv61 := hSat.2.2.2.2.1 .s561; dsimp only [AbsState.getSlot, SlotId.toNat] at hv61; rw [h61] at hv61; dsimp only [SatV] at hv61
+              rw [hM561]; omega
+
+    · -- `.s574`
       cases h374 : a.m374 with
-      | top | mh _ _ _ _ => exact hSat1'
+      | top | mh _ _ _ _ => exact hSat1
       | iv l374 h374' =>
-        dsimp only
-        rcases hSat1' with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+        rcases hSat1 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, _, _, _, _, rest⟩
         refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6,
           fun h => ?_,
-          fun h => (by split_ifs at h),
-          fun h => (by split_ifs at h),
-          fun h => (by split_ifs at h), rest⟩
-        split_ifs at h with hc
+          fun h => (by dsimp only at h; split_ifs at h),
+          fun h => (by dsimp only at h; split_ifs at h),
+          fun h => (by dsimp only at h; split_ifs at h), rest⟩
+        dsimp only at h; split_ifs at h with hc
         · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
-          have hv374 := hSat.2.2.2.2.1 .s374; dsimp only [AbsState.getSlot] at hv374; rw [h374] at hv374; dsimp only [SatV, SlotId.toNat] at hv374
-          dsimp only [SlotId.toNat] at hMemAt
+          have hv374 := hSat.2.2.2.2.1 .s374; dsimp only [AbsState.getSlot, SlotId.toNat] at hv374; rw [h374] at hv374; dsimp only [SatV] at hv374
           rw [hMemNe 374 (by rw [hSlNat]; decide), hMemAt, hc.1.1]; omega
-    | s575 =>
-      dsimp only
-      rcases hSat1' with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+
+    · -- `.s575`
+      rcases hSat1 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, _, _, _, _, rest⟩
       have hM374 : s'.mem0 374 = s.mem0 374 := hMemNe 374 (by rw [hSlNat]; decide)
       have hM574 : s'.mem0 574 = s.mem0 574 := hMemNe 574 (by rw [hSlNat]; decide)
-      dsimp only [SlotId.toNat] at hMemAt
-      have hRel :
-          let r' : Rel374 := if pt[s.st]!.p2.toNat == 0 && a.rel374 == .s0 then .s_i1
-                    else if a.rel374 == .s_p4 then .s_p4 else .none;
-          (r' = .s0 → 488 ≤ (s'.mem0 374).toNat ∧ (s'.mem0 374).toNat ≤ 536 + 4 * (s'.mem0 574).toNat) ∧
-          (r' = .s_i1 → 488 ≤ (s'.mem0 374).toNat ∧ (s'.mem0 374).toNat ≤ 536 + 4 * (s'.mem0 574).toNat + (s'.mem0 575).toNat) ∧
-          (r' = .s_i1p1 → 488 ≤ (s'.mem0 374).toNat ∧ (s'.mem0 374).toNat ≤ 536 + 4 * (s'.mem0 574).toNat + (s'.mem0 575).toNat + 1) ∧
-          (r' = .s_p4 → 488 ≤ (s'.mem0 374).toNat ∧ (s'.mem0 374).toNat ≤ 536 + 4 * (s'.mem0 574).toNat + 4) := by
-        dsimp only
-        by_cases c1 : (pt[s.st]!.p2.toNat == 0 && a.rel374 == .s0) = true
-        · simp only [c1, ↓reduceIte]
-          simp only [Bool.and_eq_true, beq_iff_eq] at c1
-          have hu0 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 c1.2
-          exact ⟨fun h => (nomatch h), fun _ => by rw [hM374, hM574, hMemAt]; omega,
-            fun h => (nomatch h), fun h => (nomatch h)⟩
-        · simp only [c1]
-          by_cases c2 : (a.rel374 == .s_p4) = true
-          · simp only [c2, ↓reduceIte]
-            have hu4 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c2)
-            exact ⟨fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-              fun _ => by rw [hM374, hM574]; exact hu4⟩
-          · simp only [c2]
-            exact ⟨fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h)⟩
-      exact ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+      refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6,
-        hRel.1, hRel.2.1, hRel.2.2.1, hRel.2.2.2, rest⟩
-    | s589 =>
-      dsimp only
+        fun h => (by dsimp only at h; split_ifs at h),
+        fun h => ?_,
+        fun h => (by dsimp only at h; split_ifs at h),
+        fun h => ?_, rest⟩
+      · dsimp only at h; split_ifs at h with c1 c2
+        · simp only [Bool.and_eq_true, beq_iff_eq] at c1
+          have hu0 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 c1.2
+          rw [hM374, hM574]; omega
+
+      · dsimp only at h; split_ifs at h with c1 c2
+
+        · have hu4 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c2)
+          rw [hM374, hM574]; exact hu4
+
+    · -- `.s589`
       cases h61 : a.m561 with
-      | top | mh _ _ _ _ => exact hSat1'
+      | top | mh _ _ _ _ => exact hSat1
       | iv l61 h61' =>
-        dsimp only
-        rcases hSat1' with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
+        rcases hSat1 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, _, _, _, _, _, _, rest⟩
         refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b,
           fun h => ?_,
-          fun h => (by split_ifs at h),
-          fun h => (by split_ifs at h),
-          fun h => (by split_ifs at h),
-          fun h => (by split_ifs at h),
-          fun h => (by split_ifs at h), rest⟩
-        split_ifs at h with hc
+          fun h => (by dsimp only at h; split_ifs at h),
+          fun h => (by dsimp only at h; split_ifs at h),
+          fun h => (by dsimp only at h; split_ifs at h),
+          fun h => (by dsimp only at h; split_ifs at h),
+          fun h => (by dsimp only at h; split_ifs at h), rest⟩
+        dsimp only at h; split_ifs at h with hc
         · simp only [Bool.and_eq_true, beq_iff_eq] at hc
-          have hv61 := hSat.2.2.2.2.1 .s561; dsimp only [AbsState.getSlot] at hv61; rw [h61] at hv61; dsimp only [SatV, SlotId.toNat] at hv61
-          dsimp only [SlotId.toNat] at hMemAt
-          rw [hMemNe 561 (by rw [hSlNat]; decide), hMemAt]; omega
-    | _ => exact hSat1'
+          have hv61 := hSat.2.2.2.2.1 .s561; dsimp only [AbsState.getSlot, SlotId.toNat] at hv61; rw [h61] at hv61; dsimp only [SatV] at hv61
+          rw [hMemNe 561 (by rw [hSlNat]; decide)]; omega
 
 /-- `opMRegLin` (6): linear combination updating `a0` + tracking 5 relational flags. -/
 private theorem step_op6_regLin {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
@@ -1352,60 +1348,39 @@ private theorem step_op6_regLin {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
     else if p0 == 2 && p1 == 1 && p2 == 0 then mulVal a.a0 2
     else if p1 ≤ 8 && p2 ≤ maxBound then addVal (addVal a.a0 (.iv p2 p2)) (mulVal rVal p1)
     else .top
-  have hA0_0 : pt[s.st]!.p0.toNat = 0 → s'.a0 = (s.a0.add pt[s.st]!.p2).add (pt[s.st]!.p1.mul s.idx) :=
-    fun h => by rw [hA0', h]; rfl
-  have hA0_2 : pt[s.st]!.p0.toNat = 2 → s'.a0 = (s.a0.add pt[s.st]!.p2).add (pt[s.st]!.p1.mul s.a0) :=
-    fun h => by rw [hA0', h]; rfl
-  have hA0_3 : pt[s.st]!.p0.toNat = 3 → s'.a0 = (s.a0.add pt[s.st]!.p2).add (pt[s.st]!.p1.mul s.a1) :=
-    fun h => by rw [hA0', h]; rfl
   have hA0V : SatV a0New s'.a0 := by
     dsimp only [a0New, rVal, p0, p1, p2]
-    cases c1 : (pt[s.st]!.p0.toNat == 2 && pt[s.st]!.p1.toNat == glP - 1)
-    case true =>
-      simp only [↓reduceIte]
-      simp only [Bool.and_eq_true, beq_iff_eq] at c1
-      split_ifs with hp2
-      · rw [hA0_2 c1.1, gl_add_add_pSub1_mul_self s.a0 pt[s.st]!.p2 pt[s.st]!.p1 c1.2]
-        exact ⟨le_refl _, le_refl _, hp2⟩
-      · trivial
-    case false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      cases c2 : (pt[s.st]!.p0.toNat == 2 && pt[s.st]!.p1.toNat == 0 && pt[s.st]!.p2.toNat == glP - 4)
-      case true =>
-        simp only [↓reduceIte]
-        simp only [Bool.and_eq_true, beq_iff_eq] at c2
-        cases ha0 : a.a0 with
-        | top | mh _ _ _ _ => trivial
-        | iv l h =>
-          dsimp only; split_ifs with hb
-          · simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
-            have hv0 := hSat.2.2.1; rw [ha0] at hv0; dsimp only [SatV] at hv0
-            have hp10 : pt[s.st]!.p1 = Goldilocks.zero := Goldilocks.toNat_injective c2.1.2
-            rw [hA0_2 c2.1.1, hp10, gl_zero_mul, gl_add_zero_right]
-            dsimp only [SatV]
-            rw [gl_add_pSubK_toNat (by omega) (by omega) c2.2]; omega
-          · trivial
-      case false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        cases c3 : (pt[s.st]!.p0.toNat == 2 && pt[s.st]!.p1.toNat == 1 && pt[s.st]!.p2.toNat == 0)
-        case true =>
-          simp only [↓reduceIte]
-          simp only [Bool.and_eq_true, beq_iff_eq] at c3
-          have hp11 : pt[s.st]!.p1 = Goldilocks.one := Goldilocks.toNat_injective c3.1.2
-          have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective c3.2
-          rw [hA0_2 c3.1.1, hp11, hp20, gl_add_zero_right, gl_one_mul, ← gl_mul_two_eq_add]
-          have h2Eq : (Goldilocks.ofNat 2).toNat = 2 := gl_ofNat_toNat_eq (by decide)
-          rw [← h2Eq]; exact satV_mul hSat.2.2.1
-        case false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          cases c4 : (pt[s.st]!.p1.toNat ≤ 8 && pt[s.st]!.p2.toNat ≤ maxBound)
-          case true =>
-            simp only [↓reduceIte]
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at c4
-            rw [hA0']
-            exact satV_add (satV_add hSat.2.2.1 ⟨le_refl _, le_refl _, c4.2⟩) (satV_mul hSatR)
-          case false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]; trivial
+    split_ifs with c1 hp2 c2 c3 c4
+    · simp only [Bool.and_eq_true, beq_iff_eq] at c1
+
+      rw [hA0', c1.1]
+      erw [gl_add_add_pSub1_mul_self s.a0 pt[s.st]!.p2 pt[s.st]!.p1 c1.2]
+      exact ⟨le_refl _, le_refl _, hp2⟩
+    · trivial
+    · simp only [Bool.and_eq_true, beq_iff_eq] at c2
+      cases ha0 : a.a0 with
+      | top | mh _ _ _ _ => trivial
+      | iv l h =>
+        dsimp only; split_ifs with hb
+        · simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
+          have hv0 := hSat.2.2.1; rw [ha0] at hv0; dsimp only [SatV] at hv0
+          have hp10 : pt[s.st]!.p1 = Goldilocks.zero := Goldilocks.toNat_injective c2.1.2
+          rw [hA0', c2.1.1, hp10]; rw [gl_zero_mul, gl_add_zero_right]
+          dsimp only [SatV]
+          rw [gl_add_pSubK_toNat (by omega) (by omega) c2.2]; omega
+        · trivial
+    · simp only [Bool.and_eq_true, beq_iff_eq] at c3
+      have hp11 : pt[s.st]!.p1 = Goldilocks.one := Goldilocks.toNat_injective c3.1.2
+      have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective c3.2
+      rw [hA0', c3.1.1, hp11, hp20, gl_add_zero_right, gl_one_mul]
+      change SatV (mulVal a.a0 2) (s.a0.add s.a0)
+      rw [← gl_mul_two_eq_add]
+      have h2Eq : (Goldilocks.ofNat 2).toNat = 2 := gl_ofNat_toNat_eq (by decide)
+      rw [← h2Eq]; exact satV_mul hSat.2.2.1
+    · simp only [Bool.and_eq_true, decide_eq_true_eq] at c4
+      rw [hA0']
+      exact satV_add (satV_add hSat.2.2.1 ⟨le_refl _, le_refl _, c4.2⟩) (satV_mul hSatR)
+    · trivial
   have hSat1 := satA_setA0 hSat hIdx' hJ' hA1' hE0' hMem' hA0V
   rw [← hSt'] at hEmit
   refine emit1_step_sound hSt'Lt hStk ?_ hEmit hOuts (fun _ _ _ _ => by rw [hMem'])
@@ -1429,13 +1404,14 @@ private theorem step_op6_regLin {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
       | _ => rw [ha0] at haz; cases haz
     have hp11 : pt[s.st]!.p1 = Goldilocks.one := Goldilocks.toNat_injective hp1
     have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective hp2
-    rw [hA0_3 hp0, hp11, hp20, ha0Eq, gl_add_zero_right, gl_one_mul, gl_zero_add, hMem']
+    rw [hA0', hp0, hp11, hp20, ha0Eq]
+    rw [gl_add_zero_right, gl_one_mul, gl_zero_add, hMem']
     exact hSat.2.2.2.2.2.2.2.2.2.2.2.1 hdiv
   · simp only [Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨⟨⟨hp0, hp1⟩, hp2⟩, hsl⟩ := h
     have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective hp2
     have ha575 : s.a0 = s.mem0 575 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s575 hsl
-    rw [hA0_0 hp0, hp20, ha575, hMem', hIdx', gl_add_zero_right]
+    rw [hA0', hp0, hp20, ha575, hMem', hIdx']; rw [gl_add_zero_right]
     exact gl_add_pSub1_mul_eq_zero_iff (s.mem0 575) s.idx pt[s.st]!.p1 hp1
   · simp only [Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨⟨⟨⟨hp0, hp1⟩, hp2⟩, hsl⟩, ha1⟩ := h
@@ -1443,26 +1419,20 @@ private theorem step_op6_regLin {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
     have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective hp2
     have ha575 : s.a0 = s.mem0 575 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s575 hsl
     have ha373 : s.a1 = s.mem0 373 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ha1
-    rw [hA0_3 hp0, hp11, hp20, ha575, ha373, hMem', gl_add_zero_right, gl_one_mul]
+    rw [hA0', hp0, hp11, hp20, ha575, ha373, hMem']; rw [gl_add_zero_right, gl_one_mul]; rfl
   · simp only [Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨⟨⟨hp0, hp1⟩, hp2⟩, hsum⟩ := h
     have hp11 : pt[s.st]!.p1 = Goldilocks.one := Goldilocks.toNat_injective hp1
     have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective hp2
     have ha3 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hsum
-    rw [hA0_0 hp0, hp11, hp20, ha3, hMem', hIdx', gl_add_zero_right, gl_one_mul]
+    rw [hA0', hp0, hp11, hp20, ha3, hMem', hIdx']; rw [gl_add_zero_right, gl_one_mul]; rfl
   · simp only [Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨⟨⟨hp0, hp1⟩, hp2⟩, heqj⟩ := h
     have hp10 : pt[s.st]!.p1 = Goldilocks.zero := Goldilocks.toNat_injective hp1
     have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
     have haj := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 heqj
-    rw [hA0_2 hp0, hp10, hp21, haj, hJ', gl_zero_mul, gl_add_zero_right]
+    rw [hA0', hp0, hp10, hp21, haj, hJ']; rw [gl_zero_mul, gl_add_zero_right]
 
-private def op21VNew (p2 : ℕ) (a0 : ValDom) : ValDom :=
-  if p2 == glP - 1 then
-    match a0 with | .iv l h => if 1 ≤ l && h ≤ maxBound then .iv (l - 1) (h - 1) else .top | _ => .top
-  else if p2 ≤ maxBound then addVal a0 (.iv p2 p2) else .top
-
-set_option maxRecDepth 2000 in
 /-- `opChStoreA0` (21): updates `a0` & `mem[p0]` to `a0 + p2`, preserving all 11 slot relations & `inc570`. -/
 private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
     {inv : BinMap AbsState} {spec : CheckSafeSpec pt memSize cert inv}
@@ -1475,7 +1445,10 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
     (hStk : StackOk spec stk (cert.levelOf s.st) (cert.modMaskOf s.st) (cert.postTagOf s.st) s)
     (hBranch :
       let p0 := pt[s.st]!.p0.toNat; let p2 := pt[s.st]!.p2.toNat; let nxt := pt[s.st]!.nxt
-      let vNew := op21VNew p2 a.a0
+      let vNew :=
+        if p2 == glP - 1 then
+          match a.a0 with | .iv l h => if 1 ≤ l && h ≤ maxBound then .iv (l - 1) (h - 1) else .top | _ => .top
+        else if p2 ≤ maxBound then addVal a.a0 (.iv p2 p2) else .top
       let s1 := clearA0Rels { a with a0 := vNew }
       (match SlotId.ofNat? p0 with
        | none =>
@@ -1580,10 +1553,12 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
     ∃ p', ExecInv spec s' p' ∧ optLex3Le (some (progressOf cert s stk)) p' := by
   unfold FsmScalarStep at hStep; rw [hOp] at hStep; dsimp only at hStep
   obtain ⟨_, hSt', hIdx', hJ', hA0', hA1', hE0', hMem'⟩ := hStep
-  let vNew := op21VNew pt[s.st]!.p2.toNat a.a0
-  let sMid : FsmSnap := { s with a0 := s.a0.add pt[s.st]!.p2 }
-  have hvNew : SatV vNew sMid.a0 := by
-    dsimp only [sMid, vNew, op21VNew]
+  let vNew :=
+    if pt[s.st]!.p2.toNat == glP - 1 then
+      match a.a0 with | .iv l h => if 1 ≤ l && h ≤ maxBound then .iv (l - 1) (h - 1) else .top | _ => .top
+    else if pt[s.st]!.p2.toNat ≤ maxBound then addVal a.a0 (.iv pt[s.st]!.p2.toNat pt[s.st]!.p2.toNat) else .top
+  have hvNew : SatV vNew (s.a0.add pt[s.st]!.p2) := by
+    dsimp only [vNew]
     split_ifs with hSub1 hp2
     · cases ha0 : a.a0 with
       | top | mh _ _ _ _ => trivial
@@ -1596,24 +1571,13 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
         · trivial
     · exact satV_add hSat.2.2.1 ⟨le_refl _, le_refl _, hp2⟩
     · trivial
-  have hMid : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) (clearA0Rels { a with a0 := vNew }) sMid := by
-    have hIdxM : sMid.idx = s.idx := rfl
-    have hJM : sMid.j = s.j := rfl
-    have hA1M : sMid.a1 = s.a1 := rfl
-    have hE0M : sMid.e0 = s.e0 := rfl
-    have hMemM : sMid.mem0 = s.mem0 := rfl
-    rcases hSat with ⟨s1, s2, _, s4, ssl, b1, b2, _, b4, _, b6, b7, _, _, _, b11, _, _, _, _, b16, _,
-      _, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, _, hsp⟩
-    unfold SatA clearA0Rels
-    simp only [hIdxM, hJM, hA1M, hE0M, hMemM]
-    exact ⟨s1, s2, hvNew, s4, fun sl => by have h := ssl sl; cases sl <;> exact h,
-      b1, b2, fun h => (nomatch h), b4, fun h => (nomatch h), b6, b7, fun h => (nomatch h),
-      fun h => (nomatch h), fun h => (nomatch h), b11, fun h => (nomatch h), fun h => (nomatch h),
-      fun h => (nomatch h), fun h => (nomatch h), b16, fun h => (nomatch h), fun _ h => (nomatch h),
-      o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, fun _ h => (nomatch h), hsp⟩
+  let sMid : FsmSnap := { s with a0 := s'.a0 }
+  have hMid : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) (clearA0Rels { a with a0 := vNew }) sMid :=
+    satA_setA0 (s' := sMid) (s := s) (vNew := vNew) hSat rfl rfl rfl rfl rfl (by
+      dsimp only [sMid]; rw [hA0']
+      exact hvNew)
   have hMemNe : ∀ addr, addr ≠ pt[s.st]!.p0.toNat → s'.mem0 addr = sMid.mem0 addr := fun addr hne => by
-    rw [hMem']; simp [hne]; rfl
-  have hA0M : s'.a0 = sMid.a0 := by dsimp only [sMid]; exact hA0'
+    rw [hMem']; simp [hne, sMid]
   have hSubM : cert.levelOf s.st > 0 → ∀ addr, (slotBitOfNat? addr).isSome = true →
       hasSlotBit (cert.modMaskOf s.st) addr = false → s'.mem0 addr = s.mem0 addr :=
     fun hl addr _ hfa => hMemNe addr fun hEq => by subst hEq; rw [(hSubWr hl).2] at hfa; cases hfa
@@ -1626,7 +1590,7 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
   | none =>
     rw [hSl] at hBranch; dsimp only at hBranch
     have hSat' : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) (clearA0Rels { a with a0 := vNew }) s' :=
-      satA_writeNonSlot hMid hIdx' hJ' hA0M hA1' hE0' hMemNe hSl
+      satA_writeNonSlot hMid hIdx' hJ' rfl hA1' hE0' hMemNe hSl
         (fun hl _ => (hSubWr hl).1) (fun hl hsp0 => absurd hsp0 (hNotSp0 hl))
     have h570 : s'.mem0 570 = s.mem0 570 := hMemNe 570 (SlotId.ofNat?_eq_none hSl .s570)
     rw [← hSt'] at hBranch
@@ -1642,14 +1606,13 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
                 (sl == .s570 && a.a0Slot == some .s570 && pt[s.st]!.p2.toNat == 1 &&
                   match a.m570 with | .iv _ h70 => decide (h70 < maxBound) | _ => false)
             | none => true))
-    case true => rw [hBad] at hBranch; cases hBranch
-    rw [hBad] at hBranch; simp only [Bool.false_eq_true, ↓reduceIte] at hBranch
+    case true => erw [hBad] at hBranch; cases hBranch
+    erw [hBad] at hBranch; simp only [Bool.false_eq_true, ↓reduceIte] at hBranch
     have hMemAt : s'.mem0 sl.toNat = s.a0.add pt[s.st]!.p2 := by rw [hMem', hSlNat]; simp
-    have hMemAtM : s'.mem0 sl.toNat = sMid.a0 := by dsimp only [sMid]; exact hMemAt
     have hSat2Base : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
         (clearSlotRels ((clearA0Rels { a with a0 := vNew }).setSlot sl vNew) sl) s' :=
-      satA_writeSlot hMid hIdx' hJ' hA0M hA1' hE0' (fun addr hne => hMemNe addr (hSlNat ▸ hne))
-        (hMemAtM ▸ hvNew) (fun hl => hSlNat ▸ (hSubWr hl).1) (fun hl => entSlot_not_slotId hl hLvlLe5 sl)
+      satA_writeSlot hMid hIdx' hJ' rfl hA1' hE0' (fun addr hne => hMemNe addr (hSlNat ▸ hne))
+        (hMemAt ▸ hvNew) (fun hl => hSlNat ▸ (hSubWr hl).1) (fun hl => entSlot_not_slotId hl hLvlLe5 sl)
     have hSat2 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
         { clearSlotRels ((clearA0Rels { a with a0 := vNew }).setSlot sl vNew) sl with a0Slot := some sl } s' := by
       rcases hSat2Base with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
@@ -1674,16 +1637,14 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
         cases h70 : a.m570 <;> rw [h70] at h70c <;> try cases h70c
         simp only [decide_eq_true_eq] at h70c
         have ha70 : s.a0 = s.mem0 570 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s570 hsl
-        have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot] at hv70; rw [h70] at hv70; dsimp only [SatV, SlotId.toNat] at hv70
+        have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot, SlotId.toNat] at hv70; rw [h70] at hv70; dsimp only [SatV] at hv70
         have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-        dsimp only [SlotId.toNat] at hMemAt
-        rw [hMemAt, ha70, hp21, gl_add_one_toNat (by omega)]; omega
+        dsimp only [SlotId.toNat] at hMemAt; rw [hMemAt, ha70, hp21, gl_add_one_toNat (by omega)]; omega
       refine ⟨fun hKind => ⟨fun hi => ?_, fun _ => by rw [hJ']⟩,
               fun hKind => ⟨fun hi => ?_, fun hNo => ?_⟩⟩
       · dsimp only [inc570IterB] at hi
-        simp only [hNotSub, decide_false, Bool.not_false, Bool.true_and, ↓reduceIte, hPk, hKind,
-          show (PushKind.jLoop == PushKind.m570Loop) = false from rfl, Bool.and_false] at hi
-        cases hi
+        simp [hNotSub, hPk, hKind] at hi
+
       · dsimp only [inc570IterB] at hi
         simp only [Bool.and_eq_true] at hi
         exact hInc570 hi.1.2
@@ -1694,44 +1655,47 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
           exact hNo
         have hNe570 : sl ≠ .s570 := by
           intro hEq; subst hEq
-          have h2 := hBad.2; rw [hKind] at h2
-          dsimp only [inc570B] at hNoB
-          cases h70 : a.m570 <;> simp only [h70] at hNoB h2 <;> simp_all
+          have h2 := hBad.2
+          change (false || SlotId.s570 != SlotId.s570 || (pk.kind != .m570Loop || inc570B)) = true at h2
+          simp [hKind, hNoB] at h2
         rw [hMemNe 570 (by rw [hSlNat]; exact fun heq => hNe570 (SlotId.toNat_inj heq.symm))]
-    have hMemNeS : ∀ addr, addr ≠ pt[s.st]!.p0.toNat → s'.mem0 addr = s.mem0 addr := hMemNe
     rw [← hSt'] at hBranch
     refine emit1_step_sound hSt'Lt hStk ?_ hBranch hOuts hSubM hMainIt
+
+    dsimp only [sMid] at hMemNe
     cases sl
     all_goals try exact hSat2
+    all_goals dsimp only [SlotId.toNat] at hMemAt
+    all_goals dsimp only
     · -- `.s374`
-      dsimp only
-      split_ifs with hc
-      · simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      by_cases hc : (a.a0Slot == some .s374 && pt[s.st]!.p2.toNat == 1 && a.rel374 == .s_i1 &&
+          (match a.m574, a.m575 with | .iv _ h74, .iv _ h75 => decide (536 + 4 * h74 + h75 + 1 ≤ 559) | _, _ => false)) = true
+      · rw [ite_eq_left hc]
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc
         obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h745⟩ := hc
         cases h74 : a.m574 <;> cases h75 : a.m575 <;> rw [h74, h75] at h745 <;> try cases h745
         simp only [decide_eq_true_eq] at h745
         have ha374 : s.a0 = s.mem0 374 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s374 hsl
         have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-        have hv74 := hSat.2.2.2.2.1 .s574; dsimp only [AbsState.getSlot] at hv74; rw [h74] at hv74; dsimp only [SatV, SlotId.toNat] at hv74
-        have hv75 := hSat.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot] at hv75; rw [h75] at hv75; dsimp only [SatV, SlotId.toNat] at hv75
+        have hv74 := hSat.2.2.2.2.1 .s574; dsimp only [AbsState.getSlot, SlotId.toNat] at hv74; rw [h74] at hv74; dsimp only [SatV] at hv74
+        have hv75 := hSat.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot, SlotId.toNat] at hv75; rw [h75] at hv75; dsimp only [SatV] at hv75
         have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-        dsimp only [SlotId.toNat] at hMemAt
         have hNew374 : (s'.mem0 374).toNat = (s.mem0 374).toNat + 1 := by
           rw [hMemAt, ha374, hp21]; exact gl_add_one_toNat (by unfold maxBound; omega)
-        rw [h74, h75] at hSat2
         rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, _, _, _, _, rest⟩
         refine ⟨s1, s2, s3, s4, fun sl2 => ?_, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6,
           fun h => (nomatch h), fun h => (nomatch h), fun _ => ?_, fun h => (nomatch h), rest⟩
-        · have h := ssl sl2
-          cases sl2 with
-          | s374 => dsimp only [AbsState.getSlot, SatV, SlotId.toNat]; exact ⟨by omega, by omega, by decide⟩
-          | _ => exact h
-        · rw [hNew374, hMemNeS 574 (by rw [hSlNat]; decide), hMemNeS 575 (by rw [hSlNat]; decide)]; omega
-      · exact hSat2
+        · have hs := ssl sl2
+          cases sl2 <;> try exact hs
+          dsimp only [AbsState.getSlot, SlotId.toNat, SatV]
+          unfold maxBound; omega
+          · rw [← h74]; exact hs
+          · rw [← h75]; exact hs
+        · rw [hNew374, hMemNe 574 (by rw [hSlNat]; decide), hMemNe 575 (by rw [hSlNat]; decide)]; omega
+      · rw [ite_eq_right hc]; exact hSat2
     · -- `.s383`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, _, rest⟩
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, fun h => ?_, rest⟩
       simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
@@ -1739,18 +1703,15 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
       cases h83 : a.m383 <;> rw [h83] at hh <;> try cases hh
       simp only [decide_eq_true_eq] at hh
       have ha383 : s.a0 = s.mem0 383 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s383 hsl
-      have hv83 := hSat.2.2.2.2.1 .s383; dsimp only [AbsState.getSlot] at hv83; rw [h83] at hv83; dsimp only [SatV, SlotId.toNat] at hv83
+      have hv83 := hSat.2.2.2.2.1 .s383; dsimp only [AbsState.getSlot, SlotId.toNat] at hv83; rw [h83] at hv83; dsimp only [SatV] at hv83
       have hev' := hSat.2.2.2.2.2.2.2.2.1 hev
-      dsimp only [SlotId.toNat] at hMemAt
       rw [hMemAt, ha383, gl_toNat_add_of_lt (by unfold glP maxBound at *; rw [Goldilocks.order]; omega)]
       omega
     · -- `.s561`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, _, _, _, _, _, _, rest⟩
       have hM589 : s'.mem0 589 = s.mem0 589 := hMemNe 589 (by rw [hSlNat]; decide)
       have hM570 : s'.mem0 570 = s.mem0 570 := hMemNe 570 (by rw [hSlNat]; decide)
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b,
         fun h => (by dsimp only at h; split_ifs at h),
@@ -1760,72 +1721,65 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
         fun h => (by dsimp only at h; split_ifs at h),
         fun h => ?_, rest⟩
       · dsimp only at h; split_ifs at h with c1 c2
-        simp only [Bool.and_eq_true, beq_iff_eq] at c1
-        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h8970⟩ := c1
-        cases h89 : a.m589 <;> cases h70 : a.m570 <;> rw [h89, h70] at h8970 <;> try cases h8970
-        simp only [decide_eq_true_eq] at h8970
-        have ha61 : s.a0 = s.mem0 561 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s561 hsl
-        have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-        have hv89 := hSat.2.2.2.2.1 .s589; dsimp only [AbsState.getSlot] at hv89; rw [h89] at hv89; dsimp only [SatV, SlotId.toNat] at hv89
-        have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot] at hv70; rw [h70] at hv70; dsimp only [SatV, SlotId.toNat] at hv70
-        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-        rw [hMemAt, ha61, hp21, gl_add_one_toNat (by omega), hM589, hM570]; omega
+        · simp only [Bool.and_eq_true, beq_iff_eq] at c1
+          obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h8970⟩ := c1
+          cases h89 : a.m589 <;> cases h70 : a.m570 <;> rw [h89, h70] at h8970 <;> try cases h8970
+          simp only [decide_eq_true_eq] at h8970
+          have ha61 : s.a0 = s.mem0 561 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s561 hsl
+          have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
+          have hv89 := hSat.2.2.2.2.1 .s589; dsimp only [AbsState.getSlot, SlotId.toNat] at hv89; rw [h89] at hv89; dsimp only [SatV] at hv89
+          have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot, SlotId.toNat] at hv70; rw [h70] at hv70; dsimp only [SatV] at hv70
+          have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+          rw [hMemAt, ha61, hp21, gl_add_one_toNat (by omega), hM589, hM570]; omega
+
       · dsimp only at h; split_ifs at h with c1 c2
-        simp only [Bool.and_eq_true, beq_iff_eq] at c2
-        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h70c⟩ := c2
-        cases h70 : a.m570 <;> rw [h70] at h70c <;> try cases h70c
-        simp only [decide_eq_true_eq] at h70c
-        have ha61 : s.a0 = s.mem0 561 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s561 hsl
-        have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-        have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot] at hv70; rw [h70] at hv70; dsimp only [SatV, SlotId.toNat] at hv70
-        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-        rw [hMemAt, ha61, hp21, gl_add_one_toNat (by omega), hM570]; omega
+
+        · simp only [Bool.and_eq_true, beq_iff_eq] at c2
+          obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h70c⟩ := c2
+          cases h70 : a.m570 <;> rw [h70] at h70c <;> try cases h70c
+          simp only [decide_eq_true_eq] at h70c
+          have ha61 : s.a0 = s.mem0 561 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s561 hsl
+          have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
+          have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot, SlotId.toNat] at hv70; rw [h70] at hv70; dsimp only [SatV] at hv70
+          have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+          rw [hMemAt, ha61, hp21, gl_add_one_toNat (by omega), hM570]; omega
+
     · -- `.s567`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, _, _, rest⟩
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, fun h => ?_, fun h => (by split_ifs at h), rest⟩
-      split_ifs at h with hc
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc
-      obtain ⟨⟨⟨hsl, hp2⟩, hlt⟩, h68c⟩ := hc
-      cases h68 : a.m568 <;> rw [h68] at h68c <;> try cases h68c
-      simp only [decide_eq_true_eq] at h68c
-      have ha67 : s.a0 = s.mem0 567 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s567 hsl
-      have ho := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hlt
-      have hv68 := hSat.2.2.2.2.1 .s568; dsimp only [AbsState.getSlot] at hv68; rw [h68] at hv68; dsimp only [SatV, SlotId.toNat] at hv68
-      have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-      rw [hMemAt, ha67, hp21, gl_add_one_toNat (by omega), hMemNeS 568 (by rw [hSlNat]; decide)]; omega
+      dsimp only at h; split_ifs at h with hc
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hc
+        obtain ⟨⟨⟨hsl, hp2⟩, hlt⟩, h68c⟩ := hc
+        cases h68 : a.m568 <;> rw [h68] at h68c <;> try cases h68c
+        simp only [decide_eq_true_eq] at h68c
+        have ha67 : s.a0 = s.mem0 567 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s567 hsl
+        have ho := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hlt
+        have hv68 := hSat.2.2.2.2.1 .s568; dsimp only [AbsState.getSlot, SlotId.toNat] at hv68; rw [h68] at hv68; dsimp only [SatV] at hv68
+        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+        rw [hMemAt, ha67, hp21, gl_add_one_toNat (by omega), hMemNe 568 (by rw [hSlNat]; decide)]; omega
+
     · -- `.s569`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, _, _, p3, hsp⟩
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4,
-        fun h => ?_, fun h => ?_, p3, hsp⟩
-      · dsimp only at h
-        cases h1 : a.rel569 with
-        | l0 =>
-          cases h2 : a.a0Le569 with
-          | none => simp [h1, h2] at h
-          | some k => rw [h1, h2] at h; dsimp only at h; split_ifs at h
-        | _ => simp [h1] at h
-      · dsimp only at h
-        cases h1 : a.rel569 <;> cases h2 : a.a0Le569 <;> rw [h1, h2] at h <;> try cases h
-        dsimp only at h; split_ifs at h with hc
+        fun h => (by dsimp only at h; split at h <;> simp at h; split_ifs at h),
+        fun h => ?_, p3, hsp⟩
+      dsimp only at h
+      split at h
+      · rename_i k h1 h2; split_ifs at h with hc
         simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
         have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective hc.1
         have hle := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 _ h2
-        rw [hMemAt, hp20, gl_add_zero_right, hMemNeS 571 (by rw [hSlNat]; decide)]; omega
+        rw [hMemAt, hp20, gl_add_zero_right, hMemNe 571 (by rw [hSlNat]; decide)]; omega
+      · cases h
     · -- `.s570`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, _, _, _, _, _, _, rest⟩
       have hM561 : s'.mem0 561 = s.mem0 561 := hMemNe 561 (by rw [hSlNat]; decide)
       have hM589 : s'.mem0 589 = s.mem0 589 := hMemNe 589 (by rw [hSlNat]; decide)
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b,
         fun h => (by dsimp only at h; split_ifs at h),
@@ -1834,53 +1788,55 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
         fun h => ?_, fun h => ?_,
         fun h => (by dsimp only at h; split_ifs at h), rest⟩
       · dsimp only at h; split_ifs at h with c1 c2 c3
-        simp only [Bool.and_eq_true, beq_iff_eq] at c1
-        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h70c⟩ := c1
-        cases h70 : a.m570 <;> rw [h70] at h70c <;> try cases h70c
-        simp only [decide_eq_true_eq] at h70c
-        have ha70 : s.a0 = s.mem0 570 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s570 hsl
-        have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-        have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot] at hv70; rw [h70] at hv70; dsimp only [SatV, SlotId.toNat] at hv70
-        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-        rw [hMemAt, ha70, hp21, gl_add_one_toNat (by omega), hM561, hM589]; omega
+        · simp only [Bool.and_eq_true, beq_iff_eq] at c1
+          obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h70c⟩ := c1
+          cases h70 : a.m570 <;> rw [h70] at h70c <;> try cases h70c
+          simp only [decide_eq_true_eq] at h70c
+          have ha70 : s.a0 = s.mem0 570 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s570 hsl
+          have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
+          have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot, SlotId.toNat] at hv70; rw [h70] at hv70; dsimp only [SatV] at hv70
+          have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+          rw [hMemAt, ha70, hp21, gl_add_one_toNat (by omega), hM561, hM589]; omega
+
       · dsimp only at h; split_ifs at h with c1 c2 c3
-        have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c3)
-        rw [hM561, hM589]; exact hr
+
+        · have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c3)
+          rw [hM561, hM589]; exact hr
+
       · dsimp only at h; split_ifs at h with c1 c2 c3
-        simp only [Bool.and_eq_true, beq_iff_eq] at c2
-        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h70c⟩ := c2
-        cases h70 : a.m570 <;> rw [h70] at h70c <;> try cases h70c
-        simp only [decide_eq_true_eq] at h70c
-        have ha70 : s.a0 = s.mem0 570 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s570 hsl
-        have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-        have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot] at hv70; rw [h70] at hv70; dsimp only [SatV, SlotId.toNat] at hv70
-        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-        rw [hMemAt, ha70, hp21, gl_add_one_toNat (by omega), hM561]; omega
+
+        · simp only [Bool.and_eq_true, beq_iff_eq] at c2
+          obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h70c⟩ := c2
+          cases h70 : a.m570 <;> rw [h70] at h70c <;> try cases h70c
+          simp only [decide_eq_true_eq] at h70c
+          have ha70 : s.a0 = s.mem0 570 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s570 hsl
+          have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
+          have hv70 := hSat.2.2.2.2.1 .s570; dsimp only [AbsState.getSlot, SlotId.toNat] at hv70; rw [h70] at hv70; dsimp only [SatV] at hv70
+          have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+          rw [hMemAt, ha70, hp21, gl_add_one_toNat (by omega), hM561]; omega
+
     · -- `.s571`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, _, _, p3, hsp⟩
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4,
         fun h => ?_, fun h => (by dsimp only at h; split_ifs at h), p3, hsp⟩
       dsimp only at h; split_ifs at h with hc
-      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
-      obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h71c⟩ := hc
-      cases h71 : a.m571 <;> rw [h71] at h71c <;> try cases h71c
-      simp only [decide_eq_true_eq] at h71c
-      have ha71 : s.a0 = s.mem0 571 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s571 hsl
-      have hv71 := hSat.2.2.2.2.1 .s571; dsimp only [AbsState.getSlot] at hv71; rw [h71] at hv71; dsimp only [SatV, SlotId.toNat] at hv71
-      have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-      rw [hMemAt, ha71, hp21, gl_add_one_toNat (by omega), hMemNeS 569 (by rw [hSlNat]; decide)]
-      rcases hrel with h16 | h0
-      · exact hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h16
-      · have := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h0; omega
+      · simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h71c⟩ := hc
+        cases h71 : a.m571 <;> rw [h71] at h71c <;> try cases h71c
+        simp only [decide_eq_true_eq] at h71c
+        have ha71 : s.a0 = s.mem0 571 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s571 hsl
+        have hv71 := hSat.2.2.2.2.1 .s571; dsimp only [AbsState.getSlot, SlotId.toNat] at hv71; rw [h71] at hv71; dsimp only [SatV] at hv71
+        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+        rw [hMemAt, ha71, hp21, gl_add_one_toNat (by omega), hMemNe 569 (by rw [hSlNat]; decide)]
+        rcases hrel with h16 | h0
+        · exact hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h16
+        · have := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h0; omega
+
     · -- `.s574`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, _, _, _, _, rest⟩
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6,
         fun h => ?_,
@@ -1888,22 +1844,21 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
         fun h => (by dsimp only at h; split_ifs at h),
         fun h => (by dsimp only at h; split_ifs at h), rest⟩
       dsimp only at h; split_ifs at h with hc
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc
-      obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h74c⟩ := hc
-      cases h74 : a.m574 <;> rw [h74] at h74c <;> try cases h74c
-      simp only [decide_eq_true_eq] at h74c
-      have ha74 : s.a0 = s.mem0 574 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s574 hsl
-      have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-      have hv74 := hSat.2.2.2.2.1 .s574; dsimp only [AbsState.getSlot] at hv74; rw [h74] at hv74; dsimp only [SatV, SlotId.toNat] at hv74
-      have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-      rw [hMemAt, ha74, hp21, gl_add_one_toNat (by omega), hMemNe 374 (by rw [hSlNat]; decide)]; omega
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hc
+        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h74c⟩ := hc
+        cases h74 : a.m574 <;> rw [h74] at h74c <;> try cases h74c
+        simp only [decide_eq_true_eq] at h74c
+        have ha74 : s.a0 = s.mem0 574 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s574 hsl
+        have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
+        have hv74 := hSat.2.2.2.2.1 .s574; dsimp only [AbsState.getSlot, SlotId.toNat] at hv74; rw [h74] at hv74; dsimp only [SatV] at hv74
+        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+        rw [hMemAt, ha74, hp21, gl_add_one_toNat (by omega), hMemNe 374 (by rw [hSlNat]; decide)]; omega
+
     · -- `.s575`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, _, _, _, _, rest⟩
       have hM374 : s'.mem0 374 = s.mem0 374 := hMemNe 374 (by rw [hSlNat]; decide)
       have hM574 : s'.mem0 574 = s.mem0 574 := hMemNe 574 (by rw [hSlNat]; decide)
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6,
         fun h => (by dsimp only at h; split_ifs at h),
@@ -1911,23 +1866,24 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
         fun h => (by dsimp only at h; split_ifs at h),
         fun h => ?_, rest⟩
       · dsimp only at h; split_ifs at h with c1 c2
-        simp only [Bool.and_eq_true, beq_iff_eq] at c1
-        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h75c⟩ := c1
-        cases h75 : a.m575 <;> rw [h75] at h75c <;> try cases h75c
-        simp only [decide_eq_true_eq] at h75c
-        have ha75 : s.a0 = s.mem0 575 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s575 hsl
-        have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-        have hv75 := hSat.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot] at hv75; rw [h75] at hv75; dsimp only [SatV, SlotId.toNat] at hv75
-        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-        rw [hMemAt, ha75, hp21, gl_add_one_toNat (by omega), hM374, hM574]; omega
+        · simp only [Bool.and_eq_true, beq_iff_eq] at c1
+          obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h75c⟩ := c1
+          cases h75 : a.m575 <;> rw [h75] at h75c <;> try cases h75c
+          simp only [decide_eq_true_eq] at h75c
+          have ha75 : s.a0 = s.mem0 575 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s575 hsl
+          have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
+          have hv75 := hSat.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot, SlotId.toNat] at hv75; rw [h75] at hv75; dsimp only [SatV] at hv75
+          have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+          rw [hMemAt, ha75, hp21, gl_add_one_toNat (by omega), hM374, hM574]; omega
+
       · dsimp only at h; split_ifs at h with c1 c2
-        have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c2)
-        rw [hM374, hM574]; exact hu
+
+        · have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (beq_iff_eq.mp c2)
+          rw [hM374, hM574]; exact hu
+
     · -- `.s589`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b, _, _, _, _, _, _, rest⟩
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
         b14, b15, b16, b17, o1, o2a, o2b,
         fun h => ?_,
@@ -1937,55 +1893,202 @@ private theorem step_op21_storeA0 {pt : Array PhaseEntry} {memSize : ℕ} {cert 
         fun h => (by dsimp only at h; split_ifs at h),
         fun h => (by dsimp only at h; split_ifs at h), rest⟩
       dsimp only at h; split_ifs at h with hc
-      simp only [Bool.and_eq_true, beq_iff_eq] at hc
-      obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h89c⟩ := hc
-      cases h89 : a.m589 <;> rw [h89] at h89c <;> try cases h89c
-      simp only [decide_eq_true_eq] at h89c
-      have ha89 : s.a0 = s.mem0 589 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s589 hsl
-      have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
-      have hv89 := hSat.2.2.2.2.1 .s589; dsimp only [AbsState.getSlot] at hv89; rw [h89] at hv89; dsimp only [SatV, SlotId.toNat] at hv89
-      have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
-      rw [hMemAt, ha89, hp21, gl_add_one_toNat (by omega), hMemNe 561 (by rw [hSlNat]; decide)]; omega
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hc
+        obtain ⟨⟨⟨hsl, hp2⟩, hrel⟩, h89c⟩ := hc
+        cases h89 : a.m589 <;> rw [h89] at h89c <;> try cases h89c
+        simp only [decide_eq_true_eq] at h89c
+        have ha89 : s.a0 = s.mem0 589 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s589 hsl
+        have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hrel
+        have hv89 := hSat.2.2.2.2.1 .s589; dsimp only [AbsState.getSlot, SlotId.toNat] at hv89; rw [h89] at hv89; dsimp only [SatV] at hv89
+        have hp21 : pt[s.st]!.p2 = Goldilocks.one := Goldilocks.toNat_injective hp2
+        rw [hMemAt, ha89, hp21, gl_add_one_toNat (by omega), hMemNe 561 (by rw [hSlNat]; decide)]; omega
+
     · -- `.s595`
-      dsimp only
       rcases hSat2 with ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, _, rest⟩
-      dsimp only [SlotId.toNat] at hMemAt
       refine ⟨s1, s2, s3, s4, ssl, b1, b2, b3, b4, b5, fun h => ?_, rest⟩
       simp only [Bool.and_eq_true, beq_iff_eq] at h
       have hp20 : pt[s.st]!.p2 = Goldilocks.zero := Goldilocks.toNat_injective h.2
       rw [hMemAt, hp20, gl_add_zero_right]; exact hSat.2.2.2.2.2.2.2.2.2.1 h.1
 
-private def tightenStoreE (memSize p0 : ℕ) (s1 : AbsState) : AbsState :=
-  if p0 < memSize then
-    let maxa := memSize - 1 - p0
-    let sa := match s1.a0 with
-      | .iv l h => if l ≤ maxa && maxa ≤ maxBound then { s1 with a0 := .iv l (min h maxa) } else s1
-      | _ => s1
-    let sb :=
-      if s1.a0Sum973 then
-        match sa.m373, sa.m575, sa.idx with
-        | .iv l373 _, .iv l575 h575, .iv lidx hidx =>
-          if l373 < memSize then
-            let max575 := memSize - 1 - l373
-            let s' := if l575 ≤ max575 && max575 ≤ maxBound then { sa with m575 := .iv l575 (min h575 max575) } else sa
-            if lidx ≤ max575 && max575 ≤ maxBound then { s' with idx := .iv lidx (min hidx max575) } else s'
-          else sa
-        | _, _, _ => sa
-      else sa
-    let sc := match s1.a0Slot with
-      | some sl =>
-        match sb.getSlot sl with
-        | .iv ls hs => if ls ≤ maxa && maxa ≤ maxBound then sb.setSlot sl (.iv ls (min hs maxa)) else sb
-        | _ => sb
-      | none => sb
-    if s1.a0IdxM1 then
-      match sc.idx with
-      | .iv li hi => if li ≤ maxa + 1 && maxa + 1 ≤ maxBound then { sc with idx := .iv li (min hi (maxa + 1)) } else sc
-      | _ => sc
-    else sc
+private def tightenStore (memSize : ℕ) (p0 : Goldilocks) (s1 : AbsState) : AbsState :=
+  if p0.toNat < memSize then
+     let maxa := memSize - 1 - p0.toNat
+     let sa := match s1.a0 with
+       | .iv l h => if l ≤ maxa && maxa ≤ maxBound then { s1 with a0 := .iv l (min h maxa) } else s1
+       | _ => s1
+     let sb :=
+       if s1.a0Sum973 then
+         match sa.m373, sa.m575, sa.idx with
+         | .iv l373 _, .iv l575 h575, .iv lidx hidx =>
+           if l373 < memSize then
+             let max575 := memSize - 1 - l373
+             let s' := if l575 ≤ max575 && max575 ≤ maxBound then { sa with m575 := .iv l575 (min h575 max575) } else sa
+             if lidx ≤ max575 && max575 ≤ maxBound then { s' with idx := .iv lidx (min hidx max575) } else s'
+           else sa
+         | _, _, _ => sa
+       else sa
+     let sc := match s1.a0Slot with
+       | some sl =>
+         match sb.getSlot sl with
+         | .iv ls hs => if ls ≤ maxa && maxa ≤ maxBound then sb.setSlot sl (.iv ls (min hs maxa)) else sb
+         | _ => sb
+       | none => sb
+     if s1.a0IdxM1 then
+       match sc.idx with
+       | .iv li hi => if li ≤ maxa + 1 && maxa + 1 ≤ maxBound then { sc with idx := .iv li (min hi (maxa + 1)) } else sc
+       | _ => sc
+     else sc
   else s1
 
-set_option maxHeartbeats 800000 in
+/-- Tightening the tracked index and slot intervals for an indexed RAM store preserves satisfaction. -/
+private theorem step_tighten {memSize lvl : ℕ} {ret : Option ℕ} {p0 x : Goldilocks} {s' : FsmSnap}
+    (hMemLe : memSize ≤ 65536) (hAddrLt : (p0.add x).toNat < memSize) (hA0' : s'.a0 = x) :
+    ∀ (s1 : AbsState), SatA lvl ret s1 s' →
+    SatA lvl ret (tightenStore memSize p0 s1) s' := by
+
+  intro s1 hS1
+  unfold tightenStore
+  by_cases hp0Lt : p0.toNat < memSize
+  · simp only [hp0Lt, ↓reduceIte]
+    have hA0LeMax : s'.a0.toNat ≤ maxBound → s'.a0.toNat ≤ memSize - 1 - p0.toNat := by
+      intro hle
+      have hNoW : (p0.add x).toNat = p0.toNat + x.toNat :=
+        gl_toNat_add_of_lt (by rw [← hA0']; unfold glP maxBound at *; rw [Goldilocks.order]; omega)
+      rw [hNoW, ← hA0'] at hAddrLt; omega
+    have hSa : SatA lvl ret
+        (match s1.a0 with
+         | .iv l h => if l ≤ memSize - 1 - p0.toNat && memSize - 1 - p0.toNat ≤ maxBound
+                      then { s1 with a0 := .iv l (min h (memSize - 1 - p0.toNat)) } else s1
+         | _ => s1) s' := by
+      cases ha0 : s1.a0 with
+      | top | mh _ _ _ _ => exact hS1
+      | iv l h =>
+        dsimp only; split_ifs with hc
+        · simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+          have hv := hS1.2.2.1; rw [ha0] at hv; dsimp only [SatV] at hv
+          have hle := hA0LeMax (by omega)
+          rcases hS1 with ⟨a1, a2, _, rest⟩
+          exact ⟨a1, a2, ⟨hv.1, by omega, by omega⟩, rest⟩
+        · exact hS1
+    let sa := match s1.a0 with
+      | .iv l h => if l ≤ memSize - 1 - p0.toNat && memSize - 1 - p0.toNat ≤ maxBound
+                   then { s1 with a0 := .iv l (min h (memSize - 1 - p0.toNat)) } else s1
+      | _ => s1
+    have hSb : SatA lvl ret
+        (if s1.a0Sum973 then
+           match sa.m373, sa.m575, sa.idx with
+           | .iv l373 _, .iv l575 h575, .iv lidx hidx =>
+             if l373 < memSize then
+               let max575 := memSize - 1 - l373
+               let s' := if l575 ≤ max575 && max575 ≤ maxBound then { sa with m575 := .iv l575 (min h575 max575) } else sa
+               if lidx ≤ max575 && max575 ≤ maxBound then { s' with idx := .iv lidx (min hidx max575) } else s'
+             else sa
+           | _, _, _ => sa
+         else sa) s' := by
+      by_cases h973 : s1.a0Sum973 = true
+      · simp only [h973, ↓reduceIte]
+        split
+        all_goals try exact hSa
+        rename_i l373 hh373 l575 hh575 lidx hhidx h373 h575 hidx
+        by_cases hl373 : l373 < memSize
+        · rw [ite_eq_left hl373]
+          have hv373 := hSa.2.2.2.2.1 .s373; dsimp only [AbsState.getSlot, SlotId.toNat] at hv373; rw [h373] at hv373; dsimp only [SatV] at hv373
+          have hv575 := hSa.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot, SlotId.toNat] at hv575; rw [h575] at hv575; dsimp only [SatV] at hv575
+          have hvIdx := hSa.1; rw [hidx] at hvIdx; dsimp only [SatV] at hvIdx
+          have hA0Eq : s'.a0 = ((s'.mem0 575).add (s'.mem0 373)).add s'.idx :=
+            hS1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h973
+          have hSumNoW1 : ((s'.mem0 575).add (s'.mem0 373)).toNat = (s'.mem0 575).toNat + (s'.mem0 373).toNat :=
+            gl_toNat_add_of_lt (by unfold glP maxBound at *; rw [Goldilocks.order]; omega)
+          have hSumNoW2 : s'.a0.toNat = (s'.mem0 575).toNat + (s'.mem0 373).toNat + s'.idx.toNat := by
+            rw [hA0Eq, gl_toNat_add_of_lt (by rw [hSumNoW1]; unfold glP maxBound at *; rw [Goldilocks.order]; omega), hSumNoW1]
+          have hAddrNoW : (p0.add x).toNat = p0.toNat + s'.a0.toNat := by
+            rw [← hA0']; exact gl_toNat_add_of_lt (by unfold glP maxBound at *; rw [Goldilocks.order]; omega)
+          rw [hAddrNoW, hSumNoW2] at hAddrLt
+          have h575Le : (s'.mem0 575).toNat ≤ memSize - 1 - l373 := by omega
+          have hIdxLe : s'.idx.toNat ≤ memSize - 1 - l373 := by omega
+          have hSa1 : SatA lvl ret
+              (if l575 ≤ memSize - 1 - l373 && memSize - 1 - l373 ≤ maxBound then { sa with m575 := .iv l575 (min hh575 (memSize - 1 - l373)) } else sa) s' := by
+            split_ifs with c1
+            · simp only [Bool.and_eq_true, decide_eq_true_eq] at c1
+              rcases hSa with ⟨a1, a2, a3, a4, ssl, rest⟩
+              refine ⟨a1, a2, a3, a4, fun sl => ?_, rest⟩
+              have hs := ssl sl
+              cases sl <;> try exact hs
+              dsimp only [AbsState.getSlot, SlotId.toNat, SatV]; omega
+            · exact hSa
+          by_cases c2 : (decide (lidx ≤ memSize - 1 - l373) && decide (memSize - 1 - l373 ≤ maxBound)) = true
+          · rw [ite_eq_left c2]; simp only [Bool.and_eq_true, decide_eq_true_eq] at c2
+            rcases hSa1 with ⟨_, rest⟩
+            exact ⟨⟨hvIdx.1, by omega, by omega⟩, rest⟩
+          · rw [ite_eq_right c2]; exact hSa1
+        · rw [ite_eq_right hl373]; exact hSa
+      · rw [ite_eq_right h973]; exact hSa
+    let sb := if s1.a0Sum973 then
+      match sa.m373, sa.m575, sa.idx with
+      | .iv l373 _, .iv l575 h575, .iv lidx hidx =>
+        if l373 < memSize then
+          let max575 := memSize - 1 - l373
+          let s' := if l575 ≤ max575 && max575 ≤ maxBound then { sa with m575 := .iv l575 (min h575 max575) } else sa
+          if lidx ≤ max575 && max575 ≤ maxBound then { s' with idx := .iv lidx (min hidx max575) } else s'
+        else sa
+      | _, _, _ => sa else sa
+    have hSc : SatA lvl ret
+        (match s1.a0Slot with
+         | some sl => match sb.getSlot sl with
+           | .iv ls hs => if ls ≤ memSize - 1 - p0.toNat && memSize - 1 - p0.toNat ≤ maxBound
+                          then sb.setSlot sl (.iv ls (min hs (memSize - 1 - p0.toNat))) else sb
+           | _ => sb
+         | none => sb) s' := by
+      cases hsl : s1.a0Slot with
+      | none => exact hSb
+      | some sl =>
+        dsimp only
+        cases hg : sb.getSlot sl with
+        | top | mh _ _ _ _ => exact hSb
+        | iv ls hs =>
+          dsimp only; split_ifs with hc
+          · simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+            have hvSl := hSb.2.2.2.2.1 sl; rw [hg] at hvSl; dsimp only [SatV] at hvSl
+            have ha0Eq : s'.a0 = s'.mem0 sl.toNat := hS1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 sl hsl
+            have hle := hA0LeMax (by rw [ha0Eq]; omega)
+            rw [ha0Eq] at hle
+            rcases hSb with ⟨a1, a2, a3, a4, ssl, rest⟩
+            refine ⟨by cases sl <;> exact a1, by cases sl <;> exact a2, by cases sl <;> exact a3,
+              by cases sl <;> exact a4, fun sl2 => ?_, ?_⟩
+            · rw [AbsState.getSlot_setSlot]; split_ifs with hEq
+              · subst hEq; exact ⟨hvSl.1, by omega, by omega⟩
+              · exact ssl sl2
+            · cases sl <;> exact rest
+          · exact hSb
+    let sc := match s1.a0Slot with
+      | some sl => match sb.getSlot sl with
+        | .iv ls hs => if ls ≤ memSize - 1 - p0.toNat && memSize - 1 - p0.toNat ≤ maxBound
+                       then sb.setSlot sl (.iv ls (min hs (memSize - 1 - p0.toNat))) else sb
+        | _ => sb
+      | none => sb
+    change SatA _ _ sc s' at hSc
+    change SatA _ _ (if s1.a0IdxM1 then
+      match sc.idx with
+      | .iv li hi => if li ≤ (memSize - 1 - p0.toNat) + 1 && (memSize - 1 - p0.toNat) + 1 ≤ maxBound
+          then { sc with idx := .iv li (min hi ((memSize - 1 - p0.toNat) + 1)) } else sc
+      | _ => sc
+    else sc) s'
+    by_cases hM1 : s1.a0IdxM1 = true
+    · rw [ite_eq_left hM1]
+      cases hidx : sc.idx with
+      | top | mh _ _ _ _ => exact hSc
+      | iv li hi =>
+        dsimp only; split_ifs with hc
+        · simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+          have hvIdx := hSc.1; rw [hidx] at hvIdx; dsimp only [SatV] at hvIdx
+          have hm1 := hS1.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hM1
+          have hle := hA0LeMax (by omega)
+          rcases hSc with ⟨_, rest⟩
+          exact ⟨⟨hvIdx.1, by omega, by omega⟩, rest⟩
+        · exact hSc
+    · rw [ite_eq_right hM1]; exact hSc
+  · simp only [hp0Lt, ↓reduceIte]; exact hS1
+
 /-- `opMStoreE` (2, normal mode): stores `e0` to RAM (`p1 = 0` static slot or `p1 = 1` indexed write + tightening). -/
 private theorem step_op2_storeE {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
     {inv : BinMap AbsState} {spec : CheckSafeSpec pt memSize cert inv}
@@ -2028,7 +2131,9 @@ private theorem step_op2_storeE {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
            else if (if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st).2.2.isSome then (false, a)
            else (true, havocAllSlots a)
          if !okWr then none
-         else emit1 (tightenStoreE memSize p0 s1)) = some outs)
+         else
+           emit1 (tightenStore memSize pt[s.st]!.p0 s1)) = some outs)
+
     (hOuts : ∀ p ∈ outs, ∃ sd, inv.get p.1 = some sd ∧ AbsImplies p.2.1 sd)
     (hStep : FsmScalarStep memSize pt[s.st]! s s') :
     ∃ p', ExecInv spec s' p' ∧ optLex3Le (some (progressOf cert s stk)) p' := by
@@ -2094,169 +2199,15 @@ private theorem step_op2_storeE {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
     rw [hp11, gl_one_mul] at hAddrLt hMem'
     have hMemNe : ∀ addr, addr ≠ (pt[s.st]!.p0.add s.a0).toNat → s'.mem0 addr = s.mem0 addr := fun addr hne => by
       rw [hMem']; simp [hne]
-    -- Helper proving `tightenStoreE` preserves `SatA` whenever `s1` already satisfies `SatA` on `s'`
-    have hTighten : ∀ (s1 : AbsState), SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) s1 s' →
-        SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-          (tightenStoreE memSize pt[s.st]!.p0.toNat s1) s' := by
-      intro s1 hS1
-      unfold tightenStoreE
-      by_cases hp0Lt : pt[s.st]!.p0.toNat < memSize
-      · simp only [hp0Lt, ↓reduceIte]
-        have hMemLe := spec.hMemLe
-        have hA0LeMax : s'.a0.toNat ≤ maxBound → s'.a0.toNat ≤ memSize - 1 - pt[s.st]!.p0.toNat := by
-          intro hle
-          have hNoW : (pt[s.st]!.p0.add s.a0).toNat = pt[s.st]!.p0.toNat + s.a0.toNat :=
-            gl_toNat_add_of_lt (by rw [← hA0']; unfold glP maxBound at *; rw [Goldilocks.order]; omega)
-          rw [hNoW, ← hA0'] at hAddrLt; omega
-        have hSa : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-            (match s1.a0 with
-             | .iv l h => if l ≤ memSize - 1 - pt[s.st]!.p0.toNat && memSize - 1 - pt[s.st]!.p0.toNat ≤ maxBound
-                          then { s1 with a0 := .iv l (min h (memSize - 1 - pt[s.st]!.p0.toNat)) } else s1
-             | _ => s1) s' := by
-          cases ha0 : s1.a0 with
-          | top | mh _ _ _ _ => exact hS1
-          | iv l h =>
-            dsimp only; split_ifs with hc
-            · simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-              have hv := hS1.2.2.1; rw [ha0] at hv; dsimp only [SatV] at hv
-              have hle := hA0LeMax (by omega)
-              rcases hS1 with ⟨a1, a2, _, rest⟩
-              exact ⟨a1, a2, ⟨hv.1, by omega, by omega⟩, rest⟩
-            · exact hS1
-        set sa := match s1.a0 with
-          | .iv l h => if l ≤ memSize - 1 - pt[s.st]!.p0.toNat && memSize - 1 - pt[s.st]!.p0.toNat ≤ maxBound
-                       then { s1 with a0 := .iv l (min h (memSize - 1 - pt[s.st]!.p0.toNat)) } else s1
-          | _ => s1
-        have hSb : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-            (if s1.a0Sum973 then
-               match sa.m373, sa.m575, sa.idx with
-               | .iv l373 _, .iv l575 h575, .iv lidx hidx =>
-                 if l373 < memSize then
-                   let max575 := memSize - 1 - l373
-                   let s' := if l575 ≤ max575 && max575 ≤ maxBound then { sa with m575 := .iv l575 (min h575 max575) } else sa
-                   if lidx ≤ max575 && max575 ≤ maxBound then { s' with idx := .iv lidx (min hidx max575) } else s'
-                 else sa
-               | _, _, _ => sa
-             else sa) s' := by
-          by_cases h973 : s1.a0Sum973 = true
-          · simp only [h973, ↓reduceIte]
-            cases h373 : sa.m373 with
-            | top | mh _ _ _ _ => exact hSa
-            | iv l373 h373' =>
-              cases h575 : sa.m575 with
-              | top | mh _ _ _ _ => exact hSa
-              | iv l575 h575' =>
-                cases hidx : sa.idx with
-                | top | mh _ _ _ _ => exact hSa
-                | iv lidx hidx' =>
-                  dsimp only
-                  by_cases hl373 : l373 < memSize
-                  · simp only [hl373, ↓reduceIte]
-                    have hv373 := hSa.2.2.2.2.1 .s373; dsimp only [AbsState.getSlot] at hv373; rw [h373] at hv373; dsimp only [SatV, SlotId.toNat] at hv373
-                    have hv575 := hSa.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot] at hv575; rw [h575] at hv575; dsimp only [SatV, SlotId.toNat] at hv575
-                    have hvIdx := hSa.1; rw [hidx] at hvIdx; dsimp only [SatV] at hvIdx
-                    have hA0Eq : s'.a0 = ((s'.mem0 575).add (s'.mem0 373)).add s'.idx :=
-                      hS1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h973
-                    have hSumNoW1 : ((s'.mem0 575).add (s'.mem0 373)).toNat = (s'.mem0 575).toNat + (s'.mem0 373).toNat :=
-                      gl_toNat_add_of_lt (by unfold glP maxBound at *; rw [Goldilocks.order]; omega)
-                    have hSumNoW2 : s'.a0.toNat = (s'.mem0 575).toNat + (s'.mem0 373).toNat + s'.idx.toNat := by
-                      rw [hA0Eq, gl_toNat_add_of_lt (by rw [hSumNoW1]; unfold glP maxBound at *; rw [Goldilocks.order]; omega), hSumNoW1]
-                    have hAddrNoW : (pt[s.st]!.p0.add s.a0).toNat = pt[s.st]!.p0.toNat + s'.a0.toNat := by
-                      rw [← hA0']; exact gl_toNat_add_of_lt (by unfold glP maxBound at *; rw [Goldilocks.order]; omega)
-                    rw [hAddrNoW, hSumNoW2] at hAddrLt
-                    have h575Le : (s'.mem0 575).toNat ≤ memSize - 1 - l373 := by omega
-                    have hIdxLe : s'.idx.toNat ≤ memSize - 1 - l373 := by omega
-                    have hSa1 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-                        (if l575 ≤ memSize - 1 - l373 && memSize - 1 - l373 ≤ maxBound then { sa with m575 := .iv l575 (min h575' (memSize - 1 - l373)) } else sa) s' := by
-                      split_ifs with c1
-                      · simp only [Bool.and_eq_true, decide_eq_true_eq] at c1
-                        rcases hSa with ⟨a1, a2, a3, a4, ssl, rest⟩
-                        refine ⟨a1, a2, a3, a4, fun sl => ?_, rest⟩
-                        have h := ssl sl
-                        cases sl with
-                        | s575 => dsimp only [AbsState.getSlot, SatV, SlotId.toNat]; exact ⟨hv575.1, by omega, by omega⟩
-                        | _ => exact h
-                      · exact hSa
-                    suffices hStep2 : ∀ (sMid : AbsState),
-                        SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) sMid s' →
-                        SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-                          (if lidx ≤ memSize - 1 - l373 && memSize - 1 - l373 ≤ maxBound
-                           then { sMid with idx := .iv lidx (min hidx' (memSize - 1 - l373)) } else sMid) s'
-                      from hStep2 _ (by rw [← h373, ← hidx]; exact hSa1)
-                    intro sMid hSMid
-                    by_cases c2 : (lidx ≤ memSize - 1 - l373 && memSize - 1 - l373 ≤ maxBound) = true
-                    · simp only [c2, ↓reduceIte]
-                      simp only [Bool.and_eq_true, decide_eq_true_eq] at c2
-                      rcases hSMid with ⟨_, rest⟩
-                      exact ⟨⟨hvIdx.1, by omega, by omega⟩, rest⟩
-                    · simp only [c2]; exact hSMid
-                  · simp only [hl373, ↓reduceIte]; exact hSa
-          · simp only [h973]; exact hSa
-        set sb := if s1.a0Sum973 then
-          match sa.m373, sa.m575, sa.idx with
-          | .iv l373 _, .iv l575 h575, .iv lidx hidx =>
-            if l373 < memSize then
-              let max575 := memSize - 1 - l373
-              let s' := if l575 ≤ max575 && max575 ≤ maxBound then { sa with m575 := .iv l575 (min h575 max575) } else sa
-              if lidx ≤ max575 && max575 ≤ maxBound then { s' with idx := .iv lidx (min hidx max575) } else s'
-            else sa
-          | _, _, _ => sa else sa
-        have hSc : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-            (match s1.a0Slot with
-             | some sl => match sb.getSlot sl with
-               | .iv ls hs => if ls ≤ memSize - 1 - pt[s.st]!.p0.toNat && memSize - 1 - pt[s.st]!.p0.toNat ≤ maxBound
-                              then sb.setSlot sl (.iv ls (min hs (memSize - 1 - pt[s.st]!.p0.toNat))) else sb
-               | _ => sb
-             | none => sb) s' := by
-          cases hsl : s1.a0Slot with
-          | none => exact hSb
-          | some sl =>
-            dsimp only
-            cases hg : sb.getSlot sl with
-            | top | mh _ _ _ _ => exact hSb
-            | iv ls hs =>
-              dsimp only; split_ifs with hc
-              · simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-                have hvSl := hSb.2.2.2.2.1 sl; rw [hg] at hvSl; dsimp only [SatV] at hvSl
-                have ha0Eq : s'.a0 = s'.mem0 sl.toNat := hS1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 sl hsl
-                have hle := hA0LeMax (by rw [ha0Eq]; omega)
-                rw [ha0Eq] at hle
-                rcases hSb with ⟨a1, a2, a3, a4, ssl, rest⟩
-                refine ⟨by cases sl <;> exact a1, by cases sl <;> exact a2, by cases sl <;> exact a3,
-                  by cases sl <;> exact a4, fun sl2 => ?_, ?_⟩
-                · rw [AbsState.getSlot_setSlot]; split_ifs with hEq
-                  · subst hEq; exact ⟨hvSl.1, by omega, by omega⟩
-                  · exact ssl sl2
-                · cases sl <;> exact rest
-              · exact hSb
-        set sc := match s1.a0Slot with
-          | some sl => match sb.getSlot sl with
-            | .iv ls hs => if ls ≤ memSize - 1 - pt[s.st]!.p0.toNat && memSize - 1 - pt[s.st]!.p0.toNat ≤ maxBound
-                           then sb.setSlot sl (.iv ls (min hs (memSize - 1 - pt[s.st]!.p0.toNat))) else sb
-            | _ => sb
-          | none => sb
-        by_cases hM1 : s1.a0IdxM1 = true
-        · simp only [hM1, ↓reduceIte]
-          cases hidx : sc.idx with
-          | top | mh _ _ _ _ => exact hSc
-          | iv li hi =>
-            dsimp only; split_ifs with hc
-            · simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-              have hvIdx := hSc.1; rw [hidx] at hvIdx; dsimp only [SatV] at hvIdx
-              have hm1 := hS1.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hM1
-              have hle := hA0LeMax (by omega)
-              rcases hSc with ⟨_, rest⟩
-              exact ⟨⟨hvIdx.1, by omega, by omega⟩, rest⟩
-            · exact hSc
-        · simp only [hM1]; exact hSc
-      · simp only [hp0Lt, ↓reduceIte]; exact hS1
+    have hTighten := step_tighten (lvl := cert.levelOf s.st) (ret := stk.head?.map Frame.retSt) spec.hMemLe hAddrLt hA0'
+
     cases hSafe : safeAddrVal (addVal (.iv pt[s.st]!.p0.toNat pt[s.st]!.p0.toNat) a.a0)
     case true =>
       rw [hSafe] at hBranch; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hBranch
       have hp0B : pt[s.st]!.p0.toNat ≤ maxBound := addVal_iv_safe_bound hSafe
       have hDisj : slotBitOfNat? (pt[s.st]!.p0.add s.a0).toNat = none :=
         safeAddrVal_disjoint_satV hSafe (satV_add ⟨le_refl _, le_refl _, hp0B⟩ hSat.2.2.1)
-      obtain ⟨hNonSl, _, hNotSlot, hNe570⟩ := slotBitOfNat?_none_props hDisj
+      obtain ⟨hNonSl, hHasF, hNotSlot, hNe570⟩ := slotBitOfNat?_none_props hDisj
       have hSat1 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) a s' :=
         satA_writeNonSlot hSat hIdx' hJ' hA0' hA1' hE0' hMemNe hNonSl
           (fun hl _ => (hNotSlot (cert.levelOf s.st) hl hLvlLe5).1)
@@ -2271,29 +2222,33 @@ private theorem step_op2_storeE {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
       rw [hSafe] at hBranch; simp only [Bool.false_eq_true, ↓reduceIte] at hBranch
       by_cases hSub : (cert.subInfo s.st).1 > 0
       · simp only [hSub, ↓reduceIte, Bool.not_false] at hBranch; cases hBranch
-      · have hLvl0 : cert.levelOf s.st = 0 := by unfold DagPushCert.levelOf; omega
-        cases stk with
-        | cons f rest => unfold StackOk at hStk; omega
-        | nil =>
-          cases hPk : (cert.epochInfo s.st).2.2 with
-          | some pk =>
-            simp only [hSub, ↓reduceIte, hPk, Option.isSome_some, Bool.not_false] at hBranch; cases hBranch
-          | none =>
-            have hWrOk : (if (cert.subInfo s.st).1 > 0 then (false, a)
-                else if (if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st).2.2.isSome then (false, a)
-                else (true, havocAllSlots a)) = (true, havocAllSlots a) := by
-              simp only [hSub, ↓reduceIte, hPk, Option.isSome_none, Bool.false_eq_true]
-            rw [hWrOk] at hBranch; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hBranch
-            have hSat1 : SatA (cert.levelOf s.st) none (havocAllSlots a) s' := by
-              rw [hLvl0]; exact satA_havocAllSlots (hLvl0 ▸ hSat) hIdx' hJ' hA0' hA1'
-            have hMainIt : cert.levelOf s.st = 0 → ∀ pk, (cert.epochInfo s.st).2.2 = some pk →
-                (pk.kind = .jLoop → (false = true → s.j.toNat < s'.j.toNat) ∧ (false = false → s.j.toNat ≤ s'.j.toNat)) ∧
-                (pk.kind = .m570Loop → (false = true → (s.mem0 570).toNat < (s'.mem0 570).toNat) ∧
-                                       (false = false → (s.mem0 570).toNat ≤ (s'.mem0 570).toNat)) :=
-              fun _ _ hpk' => by rw [hPk] at hpk'; cases hpk'
-            rw [← hSt'] at hBranch
-            exact emit1_step_sound hSt'Lt hStk (hTighten (havocAllSlots a) hSat1) hBranch hOuts
-              (fun hl => absurd hLvl0 (by omega)) hMainIt
+      have hLvl0 : cert.levelOf s.st = 0 := by
+        unfold DagPushCert.levelOf; omega
+      have hNotSub : ¬ (cert.subInfo s.st).1 > 0 := by unfold DagPushCert.levelOf at hLvl0; omega
+      cases stk with
+      | cons f rest => unfold StackOk at hStk; omega
+      | nil =>
+        cases hPk : (cert.epochInfo s.st).2.2 with
+        | some pk =>
+          simp only [hNotSub, ↓reduceIte, hPk, Option.isSome_some] at hBranch; simp at hBranch
+        | none =>
+          have hchoice :
+              (if (cert.subInfo s.st).1 > 0 then (false, a)
+               else if (if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st).2.2.isSome
+                    then (false, a) else (true, havocAllSlots a)) = (true, havocAllSlots a) := by
+            simp [hNotSub, hPk]
+          rw [hchoice] at hBranch
+          simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hBranch
+          have hSat1 : SatA (cert.levelOf s.st) none (havocAllSlots a) s' := by
+            rw [hLvl0]; exact satA_havocAllSlots (hLvl0 ▸ hSat) hIdx' hJ' hA0' hA1'
+          have hMainIt : cert.levelOf s.st = 0 → ∀ pk, (cert.epochInfo s.st).2.2 = some pk →
+              (pk.kind = .jLoop → (false = true → s.j.toNat < s'.j.toNat) ∧ (false = false → s.j.toNat ≤ s'.j.toNat)) ∧
+              (pk.kind = .m570Loop → (false = true → (s.mem0 570).toNat < (s'.mem0 570).toNat) ∧
+                                     (false = false → (s.mem0 570).toNat ≤ (s'.mem0 570).toNat)) :=
+            fun _ _ hpk' => by rw [hPk] at hpk'; cases hpk'
+          rw [← hSt'] at hBranch
+          exact emit1_step_sound hSt'Lt hStk (hTighten (havocAllSlots a) hSat1) hBranch hOuts
+            (fun hl => absurd hLvl0 (by omega)) hMainIt
 
 /-- `opMHorner` (7): two-edge step (`j = 0 → nxt`, `j ≠ 0 → u` with `j - 1`), forbidden inside `.jLoop`. -/
 private theorem step_op7_horner {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
@@ -2351,7 +2306,7 @@ private theorem step_op7_horner {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
     intro hLvl0 pk hPk
     have hNotSub : ¬ (cert.subInfo s.st).1 > 0 := by unfold DagPushCert.levelOf at hLvl0; omega
     refine ⟨fun hKind => ?_, fun _ => ⟨fun h => (nomatch h), fun _ => by rw [hMem']⟩⟩
-    exfalso; simp only [hNotSub, decide_false, Bool.false_or, ↓reduceIte, hPk, hKind, bne_self_eq_false, Bool.not_false] at hOkH
+    exfalso; simp only [hNotSub, decide_false, ↓reduceIte, hPk, hKind, bne_self_eq_false] at hOkH
     cases hOkH
   have hSatBase : ∀ (jV : ValDom), SatV jV s'.j →
       SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
@@ -2371,81 +2326,25 @@ private theorem step_op7_horner {pt : Array PhaseEntry} {memSize : ℕ} {cert : 
   subst hOutEq
   simp only [Bool.and_eq_true] at hOkE
   rcases hJCase with ⟨_, hSt', hJ'⟩ | ⟨hJNe, hSt', hJ'⟩
-  · refine okEdge_step_sound hSt'Lt hStk (hSatBase (.iv 0 0) (by dsimp only [SatV]; rw [hJ', gl_toNat_zero]; exact ⟨le_refl _, le_refl _, by decide⟩))
+  · refine okEdge_step_sound hSt'Lt hStk (hSatBase (.iv 0 0) (by rw [hJ']; exact ⟨le_refl _, le_refl _, by decide⟩))
       (hSt' ▸ hOkE.2) (fun hNeRej => ?_) (fun _ _ _ _ => by rw [hMem']) hMainIt
-    rw [hSt'] at hSt'Lt hNeRej ⊢
     have hF : (decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt) = false := by
       simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne]; omega
-    exact hOuts (pt[s.st]!.nxt, { a with e568 := false, diff568 := false, j := .iv 0 0, a0EqJ := false, a0EqJP1 := false, jEq570 := false }, false)
-      (List.mem_append_right _ (by simp [hF]))
+    rw [hSt']; exact hOuts _ (List.mem_append_right _ (by rw [hF]; exact List.mem_singleton.mpr rfl))
   · have hjLoop : SatV (match a.j with | .iv _ hj => if hj ≤ maxBound then .iv 0 hj else .top | _ => .top) s'.j := by
       cases hj : a.j with
       | top | mh _ _ _ _ => trivial
       | iv lj hj' =>
         dsimp only; split_ifs with hb
         · have hv := hSat.2.1; rw [hj] at hv; dsimp only [SatV] at hv
-          dsimp only [SatV]; rw [hJ', gl_sub_one_toNat hJNe]; exact ⟨Nat.zero_le _, by omega, hb⟩
+          rw [hJ']; dsimp only [SatV]; rw [gl_sub_one_toNat hJNe]; exact ⟨Nat.zero_le _, by omega, hb⟩
         · trivial
     refine okEdge_step_sound hSt'Lt hStk (hSatBase _ hjLoop)
       (hSt' ▸ hOkE.1) (fun hNeRej => ?_) (fun _ _ _ _ => by rw [hMem']) hMainIt
-    rw [hSt'] at hSt'Lt hNeRej ⊢
     have hF : (decide (s.st ≥ pt.size) || s.st == cert.rejectSt) = false := by
       simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne]; omega
-    exact hOuts (s.st, { a with e568 := false, diff568 := false, j := match a.j with | .iv _ hj => if hj ≤ maxBound then .iv 0 hj else .top | _ => .top, a0EqJ := false, a0EqJP1 := false, jEq570 := false }, false)
-      (List.mem_append_left _ (by simp [hF]))
+    rw [hSt']; exact hOuts _ (List.mem_append_left _ (by rw [hF]; exact List.mem_singleton.mpr rfl))
 
-private def brEqTaken (p1 : ℕ) (a : AbsState) : Bool × AbsState :=
-  let sT0 := if p1 ≤ maxBound then { a with a0 := .iv p1 p1 } else a
-  let (deadT, sT1) :=
-    if a.a0Diff575 && p1 == 0 then
-      match sT0.m575, sT0.idx with
-      | .iv l1 h1, .iv l2 h2 =>
-        let lo := max l1 l2; let hi := min h1 h2
-        if lo > hi then (true, sT0)
-        else if hi ≤ maxBound then (false, { sT0 with m575 := .iv lo hi, idx := .iv lo hi })
-        else (false, sT0)
-      | _, _ => (false, sT0)
-    else (false, sT0)
-  let sT2 := if a.a0Div595 && p1 == 0 && a.nz595 then { sT1 with m595 := .iv 1 255 } else sT1
-  let sT3 :=
-    if a.a0Slot == some .s570 && p1 == 3 && a.rel561 == .r_i0 then { sT2 with rel561 := .r_p3 }
-    else if a.a0Slot == some .s589 && p1 ≤ 6 && a.rel561 == .r0 then { sT2 with m561 := .iv 0 (3 * p1), rel561 := .none }
-    else sT2
-  let sT4 := if a.a0Slot == some .s575 && p1 == 4 && a.rel374 == .s_i1 then { sT3 with rel374 := .s_p4 } else sT3
-  let sT := if a.a0Slot == some .s571 && p1 ≤ maxBound then { sT4 with m571 := .iv p1 p1 } else sT4
-  (deadT, sT)
-
-private def brEqNotTaken (p1 : ℕ) (a : AbsState) : AbsState :=
-  let sF0 := if p1 == 0 then { a with a0Nz := true } else a
-  let sF1 :=
-    if a.a0diff568 && p1 == 0 && (a.ord567 == .le || a.ord567 == .lt) then
-      match sF0.m568, sF0.m567 with
-      | .iv _ h68, .iv l67 h67 =>
-        if 1 ≤ h68 && l67 ≤ h68 - 1 && h68 ≤ maxBound then { sF0 with ord567 := .lt, m567 := .iv l67 (min h67 (h68 - 1)) }
-        else { sF0 with ord567 := .lt }
-      | _, _ => { sF0 with ord567 := .lt }
-    else sF0
-  match sF1.a0 with
-  | .iv la ha =>
-    if 1 ≤ p1 && p1 ≤ maxBound && ha == p1 then
-      let dec := if a.a0Slot == some .s383 && a.ev383 && 2 ≤ p1 && p1 % 2 == 0 then 2 else 1
-      let sFa := if la ≤ p1 - dec then { sF1 with a0 := .iv la (p1 - dec) } else sF1
-      let sFb :=
-        if a.a0EqJ then
-          match sFa.j with
-          | .iv lj hj => if hj == p1 && lj ≤ p1 - dec then { sFa with j := .iv lj (p1 - dec) } else sFa
-          | _ => sFa
-        else sFa
-      match a.a0Slot with
-      | some sl =>
-        match sFb.getSlot sl with
-        | .iv ls hs => if hs == p1 && ls ≤ p1 - dec then sFb.setSlot sl (.iv ls (p1 - dec)) else sFb
-        | _ => sFb
-      | none => sFb
-    else sF1
-  | _ => sF1
-
-set_option maxHeartbeats 800000 in
 /-- `opMBrEq` (11): conditional branch refining `sT` (taken) and `sF` (not-taken). -/
 private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
     {inv : BinMap AbsState} {spec : CheckSafeSpec pt memSize cert inv}
@@ -2466,9 +2365,53 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
                   if epD < epU then false else if epD == epU then
                     match pkU? with | some pk => (match pk.kind with | .single => true | .jLoop | .m570Loop => false || phU ≤ phD) | none => true
                   else true
-      let deadT := (brEqTaken p1 a).1
-      let sT := (brEqTaken p1 a).2
-      let sF := brEqNotTaken p1 a
+      let sT0 := if p1 ≤ maxBound then { a with a0 := .iv p1 p1 } else a
+      let (deadT, sT1) :=
+        if a.a0Diff575 && p1 == 0 then
+          match sT0.m575, sT0.idx with
+          | .iv l1 h1, .iv l2 h2 =>
+            let lo := max l1 l2; let hi := min h1 h2
+            if lo > hi then (true, sT0)
+            else if hi ≤ maxBound then (false, { sT0 with m575 := .iv lo hi, idx := .iv lo hi })
+            else (false, sT0)
+          | _, _ => (false, sT0)
+        else (false, sT0)
+      let sT2 := if a.a0Div595 && p1 == 0 && a.nz595 then { sT1 with m595 := .iv 1 255 } else sT1
+      let sT3 :=
+        if a.a0Slot == some .s570 && p1 == 3 && a.rel561 == .r_i0 then { sT2 with rel561 := .r_p3 }
+        else if a.a0Slot == some .s589 && p1 ≤ 6 && a.rel561 == .r0 then { sT2 with m561 := .iv 0 (3 * p1), rel561 := .none }
+        else sT2
+      let sT4 := if a.a0Slot == some .s575 && p1 == 4 && a.rel374 == .s_i1 then { sT3 with rel374 := .s_p4 } else sT3
+      let sT := if a.a0Slot == some .s571 && p1 ≤ maxBound then { sT4 with m571 := .iv p1 p1 } else sT4
+      let sF0 := if p1 == 0 then { a with a0Nz := true } else a
+      let sF1 :=
+        if a.a0diff568 && p1 == 0 && (a.ord567 == .le || a.ord567 == .lt) then
+          match sF0.m568, sF0.m567 with
+          | .iv _ h68, .iv l67 h67 =>
+            if 1 ≤ h68 && l67 ≤ h68 - 1 && h68 ≤ maxBound then { sF0 with ord567 := .lt, m567 := .iv l67 (min h67 (h68 - 1)) }
+            else { sF0 with ord567 := .lt }
+          | _, _ => { sF0 with ord567 := .lt }
+        else sF0
+      let sF :=
+        match sF1.a0 with
+        | .iv la ha =>
+          if 1 ≤ p1 && p1 ≤ maxBound && ha == p1 then
+            let dec := if a.a0Slot == some .s383 && a.ev383 && 2 ≤ p1 && p1 % 2 == 0 then 2 else 1
+            let sFa := if la ≤ p1 - dec then { sF1 with a0 := .iv la (p1 - dec) } else sF1
+            let sFb :=
+              if a.a0EqJ then
+                match sFa.j with
+                | .iv lj hj => if hj == p1 && lj ≤ p1 - dec then { sFa with j := .iv lj (p1 - dec) } else sFa
+                | _ => sFa
+              else sFa
+            match a.a0Slot with
+            | some sl =>
+              match sFb.getSlot sl with
+              | .iv ls hs => if hs == p1 && ls ≤ p1 - dec then sFb.setSlot sl (.iv ls (p1 - dec)) else sFb
+              | _ => sFb
+            | none => sFb
+          else sF1
+        | _ => sF1
       let okT := deadT || okEdge p2
       let okF := okEdge nxt
       (if okT && okF then
@@ -2492,17 +2435,17 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
     intro b x hr; cases b; cases hr; exact ⟨rfl, Option.some.inj hr⟩
   obtain ⟨hOkTF, hOutEq⟩ := hPair _ _ hBranch
   subst hOutEq
-  obtain ⟨hOkT0, hOkF⟩ := Bool.and_eq_true _ _ |>.mp hOkTF
+  have hOkTF := Bool.and_eq_true _ _ |>.mp hOkTF
   rcases hBr with ⟨hEqA0, hSt'⟩ | ⟨hNeA0, hSt'⟩
   · -- Taken branch (`s.a0 = e.p1`, `s'.st = e.p2.toNat`)
-    set p1 := pt[s.st]!.p1.toNat
+    let p1 := pt[s.st]!.p1.toNat
     have hSatT0 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
         (if p1 ≤ maxBound then { a with a0 := .iv p1 p1 } else a) s' := by
       split_ifs with hb
       · rcases hSat' with ⟨a1, a2, _, rest⟩
-        exact ⟨a1, a2, by dsimp only [SatV]; exact ⟨by rw [hA0', hEqA0], by rw [hA0', hEqA0], hb⟩, rest⟩
+        exact ⟨a1, a2, ⟨by rw [hA0', hEqA0], by rw [hA0', hEqA0], hb⟩, rest⟩
       · exact hSat'
-    set sT0 := if p1 ≤ maxBound then { a with a0 := .iv p1 p1 } else a
+    let sT0 := if p1 ≤ maxBound then { a with a0 := .iv p1 p1 } else a
     have hDeadAndT1 :
         (if a.a0Diff575 && p1 == 0 then
            match sT0.m575, sT0.idx with
@@ -2529,28 +2472,22 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
         have hA0Zero : s.a0 = Goldilocks.zero := hEqA0.trans (Goldilocks.toNat_injective hd5.2)
         have h575Idx : s'.mem0 575 = s'.idx := by
           rw [hMem', hIdx']; exact (hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hd5.1).mp hA0Zero
-        cases h1 : sT0.m575 with
-        | top | mh _ _ _ _ => exact ⟨rfl, hSatT0⟩
-        | iv l1 h1' =>
-          cases h2 : sT0.idx with
-          | top | mh _ _ _ _ => exact ⟨rfl, hSatT0⟩
-          | iv l2 h2' =>
-            have hv1 := hSatT0.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot] at hv1; rw [h1] at hv1; dsimp only [SatV, SlotId.toNat] at hv1
-            have hv2 := hSatT0.1; rw [h2] at hv2; dsimp only [SatV] at hv2
-            have hNotGt : ¬ max l1 l2 > min h1' h2' := by rw [h575Idx] at hv1; omega
-            dsimp only; simp only [hNotGt, ↓reduceIte]
-            split_ifs with hb
-            · refine ⟨rfl, ?_⟩
-              rw [h575Idx] at hv1
-              rcases hSatT0 with ⟨_, a2, a3, a4, ssl, rest⟩
-              refine ⟨⟨by omega, by omega, hb⟩, a2, a3, a4, fun sl => ?_, rest⟩
-              have h := ssl sl
-              cases sl with
-              | s575 => dsimp only [AbsState.getSlot, SatV, SlotId.toNat]; rw [h575Idx]; exact ⟨by omega, by omega, hb⟩
-              | _ => exact h
-            · exact ⟨rfl, hSatT0⟩
-      · simp only [hd5]; exact ⟨rfl, hSatT0⟩
-    set pair1 := if a.a0Diff575 && p1 == 0 then
+        split
+        all_goals try exact ⟨rfl, hSatT0⟩
+        rename_i l1 h1 l2 h2 hh1 hh2
+        have hv1 := hSatT0.2.2.2.2.1 .s575; dsimp only [AbsState.getSlot, SlotId.toNat] at hv1; erw [hh1] at hv1; dsimp only [SatV] at hv1
+        have hv2 := hSatT0.1; erw [hh2] at hv2; dsimp only [SatV] at hv2
+        have hNotGt : ¬ max l1 l2 > min h1 h2 := by rw [h575Idx] at hv1; omega
+        simp only [hNotGt, ↓reduceIte]
+        split_ifs with hb
+        · refine ⟨rfl, ?_⟩
+          rcases hSatT0 with ⟨_, a2, a3, a4, ssl, rest⟩
+          refine ⟨⟨by rw [h575Idx] at hv1; omega, by rw [h575Idx] at hv1; omega, hb⟩, a2, a3, a4,
+            fun sl => ?_, rest⟩
+          have h := ssl sl; cases sl <;> first | exact h | (dsimp only [AbsState.getSlot, SlotId.toNat, SatV]; exact ⟨by rw [h575Idx] at hv1 ⊢; omega, by rw [h575Idx] at hv1 ⊢; omega, hb⟩)
+        · exact ⟨rfl, hSatT0⟩
+      · rw [ite_eq_right hd5]; exact ⟨rfl, hSatT0⟩
+    let pair1 := if a.a0Diff575 && p1 == 0 then
       match sT0.m575, sT0.idx with
       | .iv l1 h1, .iv l2 h2 =>
         let lo := max l1 l2; let hi := min h1 h2
@@ -2570,13 +2507,10 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
         have hPos : 1 ≤ (s.mem0 595).toNat := by
           by_contra hlt; exact hnz (Goldilocks.toNat_injective (by rw [gl_toNat_zero]; omega))
         rcases hSatT1 with ⟨a1, a2, a3, a4, ssl, rest⟩
-        refine ⟨a1, a2, a3, a4, fun sl => ?_, rest⟩
-        have h := ssl sl
-        cases sl with
-        | s595 => dsimp only [AbsState.getSlot, SatV, SlotId.toNat]; exact ⟨by rw [hMem']; omega, by rw [hMem']; omega, by decide⟩
-        | _ => exact h
+        exact ⟨a1, a2, a3, a4, fun sl => by have h := ssl sl; cases sl <;>
+          first | exact h | (dsimp only [AbsState.getSlot, SlotId.toNat, SatV]; exact ⟨by rw [hMem']; omega, by rw [hMem']; omega, by decide⟩), rest⟩
       · exact hSatT1
-    set sT2 := if a.a0Div595 && p1 == 0 && a.nz595 then { pair1.2 with m595 := .iv 1 255 } else pair1.2
+    let sT2 := if a.a0Div595 && p1 == 0 && a.nz595 then { pair1.2 with m595 := .iv 1 255 } else pair1.2
     have hSatT3 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
         (if a.a0Slot == some .s570 && p1 == 3 && a.rel561 == .r_i0 then { sT2 with rel561 := .r_p3 }
          else if a.a0Slot == some .s589 && p1 ≤ 6 && a.rel561 == .r0 then { sT2 with m561 := .iv 0 (3 * p1), rel561 := .none }
@@ -2584,9 +2518,8 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
       split_ifs with c1 c2
       · simp only [Bool.and_eq_true, beq_iff_eq] at c1
         have ha70 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s570 c1.1.1
-        dsimp only [SlotId.toNat] at ha70
         have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 c1.2
-        have h70Eq : (s.mem0 570).toNat = 3 := by rw [← ha70, hEqA0]; exact c1.1.2
+        have h70Eq : (s.mem0 570).toNat = 3 := by erw [← ha70, hEqA0]; exact c1.1.2
         rcases hSatT2 with ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, _, _, _, _, _, _, rest⟩
         exact ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
@@ -2594,21 +2527,17 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
           fun h => (nomatch h), fun _ => by rw [hMem']; omega, fun h => (nomatch h), fun h => (nomatch h), rest⟩
       · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at c2
         have ha89 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s589 c2.1.1
-        dsimp only [SlotId.toNat] at ha89
         have hr := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 c2.2
-        have h89Eq : (s.mem0 589).toNat = p1 := by rw [← ha89, hEqA0]
+        have h89Eq : (s.mem0 589).toNat = p1 := by erw [← ha89, hEqA0]
         rcases hSatT2 with ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, _, _, _, _, _, _, rest⟩
-        refine ⟨a1, a2, a3, a4, fun sl => ?_,
+        exact ⟨a1, a2, a3, a4, fun sl => by have h := ssl sl; cases sl <;>
+          first | exact h | (dsimp only [AbsState.getSlot, SlotId.toNat, SatV]; exact ⟨Nat.zero_le _, by rw [hMem']; omega, by unfold maxBound; omega⟩),
           b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, o1, o2a, o2b,
           fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
           fun h => (nomatch h), fun h => (nomatch h), rest⟩
-        have h := ssl sl
-        cases sl with
-        | s561 => dsimp only [AbsState.getSlot, SatV, SlotId.toNat]; exact ⟨Nat.zero_le _, by rw [hMem']; omega, by unfold maxBound; omega⟩
-        | _ => exact h
       · exact hSatT2
-    set sT3 := if a.a0Slot == some .s570 && p1 == 3 && a.rel561 == .r_i0 then { sT2 with rel561 := .r_p3 }
+    let sT3 := if a.a0Slot == some .s570 && p1 == 3 && a.rel561 == .r_i0 then { sT2 with rel561 := .r_p3 }
       else if a.a0Slot == some .s589 && p1 ≤ 6 && a.rel561 == .r0 then { sT2 with m561 := .iv 0 (3 * p1), rel561 := .none }
       else sT2
     have hSatT4 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
@@ -2616,9 +2545,8 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
       split_ifs with hc
       · simp only [Bool.and_eq_true, beq_iff_eq] at hc
         have ha75 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s575 hc.1.1
-        dsimp only [SlotId.toNat] at ha75
         have hu := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hc.2
-        have h75Eq : (s.mem0 575).toNat = 4 := by rw [← ha75, hEqA0]; exact hc.1.2
+        have h75Eq : (s.mem0 575).toNat = 4 := by erw [← ha75, hEqA0]; exact hc.1.2
         rcases hSatT3 with ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
           b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, _, _, _, _, rest⟩
         exact ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
@@ -2626,32 +2554,24 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
           fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
           fun _ => by rw [hMem']; omega, rest⟩
       · exact hSatT3
-    set sT4 := if a.a0Slot == some .s575 && p1 == 4 && a.rel374 == .s_i1 then { sT3 with rel374 := .s_p4 } else sT3
+    let sT4 := if a.a0Slot == some .s575 && p1 == 4 && a.rel374 == .s_i1 then { sT3 with rel374 := .s_p4 } else sT3
     have hSatT : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
         (if a.a0Slot == some .s571 && p1 ≤ maxBound then { sT4 with m571 := .iv p1 p1 } else sT4) s' := by
       split_ifs with hc
       · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
         have ha71 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s571 hc.1
-        dsimp only [SlotId.toNat] at ha71
         rcases hSatT4 with ⟨a1, a2, a3, a4, ssl, rest⟩
-        refine ⟨a1, a2, a3, a4, fun sl => ?_, rest⟩
-        have h := ssl sl
-        cases sl with
-        | s571 => dsimp only [AbsState.getSlot, SatV, SlotId.toNat]; exact ⟨by rw [hMem', ← ha71, hEqA0], by rw [hMem', ← ha71, hEqA0], hc.2⟩
-        | _ => exact h
+        exact ⟨a1, a2, a3, a4, fun sl => by have h := ssl sl; cases sl <;>
+          first | exact h | (dsimp only [AbsState.getSlot, SlotId.toNat, SatV]; exact ⟨by erw [hMem', ← ha71, hEqA0], by erw [hMem', ← ha71, hEqA0], hc.2⟩), rest⟩
       · exact hSatT4
-    have hBrT : (brEqTaken p1 a).1 = false ∧
-        SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) (brEqTaken p1 a).2 s' := by
-      unfold brEqTaken; exact ⟨hDeadF, hSatT⟩
-    have hOkT : _ = true := (Bool.or_eq_true _ _ |>.mp hOkT0).resolve_left (by rw [hBrT.1]; decide)
-    refine okEdge_step_sound hSt'Lt hStk hBrT.2 (hSt' ▸ hOkT) (fun hNeRej => ?_)
+    have hOkT := (Bool.or_eq_true _ _ |>.mp hOkTF.1).resolve_left (by change pair1.1 ≠ true; rw [hDeadF]; decide)
+    refine okEdge_step_sound hSt'Lt hStk hSatT (hSt' ▸ hOkT) (fun hNeRej => ?_)
       (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem']))
-    rw [hSt'] at hSt'Lt hNeRej ⊢
-    have hF : ((brEqTaken p1 a).1 || decide (pt[s.st]!.p2.toNat ≥ pt.size) || pt[s.st]!.p2.toNat == cert.rejectSt) = false := by
-      rw [hBrT.1]; simp only [Bool.false_or, Bool.or_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne]; omega
-    exact hOuts (pt[s.st]!.p2.toNat, (brEqTaken p1 a).2, false) (List.mem_append_left _ (by simp [hF]))
+    have hF : (pair1.1 || decide (pt[s.st]!.p2.toNat ≥ pt.size) || pt[s.st]!.p2.toNat == cert.rejectSt) = false := by
+      rw [hDeadF]; simp only [Bool.false_or, Bool.or_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne]; omega
+    rw [hSt']; exact hOuts _ (List.mem_append_left _ (by erw [hF]; exact List.mem_singleton.mpr rfl))
   · -- Not-taken branch (`s.a0 ≠ e.p1`, `s'.st = e.nxt`)
-    set p1 := pt[s.st]!.p1.toNat
+    let p1 := pt[s.st]!.p1.toNat
     have hNeNat : s'.a0.toNat ≠ p1 := fun heq => hNeA0 (Goldilocks.toNat_injective (by rw [← hA0']; exact heq))
     have hSatF0 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
         (if p1 == 0 then { a with a0Nz := true } else a) s' := by
@@ -2660,7 +2580,7 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
         rcases hSat' with ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, _, rest⟩
         exact ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, fun _ => by rw [hA0', ← hp1z]; exact hNeA0, rest⟩
       · exact hSat'
-    set sF0 := if p1 == 0 then { a with a0Nz := true } else a
+    let sF0 := if p1 == 0 then { a with a0Nz := true } else a
     have hSatF1 : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
         (if a.a0diff568 && p1 == 0 && (a.ord567 == .le || a.ord567 == .lt) then
            match sF0.m568, sF0.m567 with
@@ -2686,22 +2606,19 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
             b14, b15, b16, b17, o1, _, _, rest⟩
           exact ⟨a1, a2, a3, a4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
             b14, b15, b16, b17, o1, fun h => (nomatch h), fun _ => hlt67, rest⟩
-        cases h68 : sF0.m568 <;> cases h67 : sF0.m567
-        all_goals try (dsimp only; rw [h68, h67] at hSetLt; exact hSetLt)
-        dsimp only; split_ifs with hb
+        split
+        all_goals try exact hSetLt
+        rename_i l68 hh68 l67 hh67 h68 h67
+        split_ifs with hb
         · simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
-          have hv68 := hSatF0.2.2.2.2.1 .s568; dsimp only [AbsState.getSlot] at hv68; rw [h68] at hv68; dsimp only [SatV, SlotId.toNat] at hv68
-          have hv67 := hSatF0.2.2.2.2.1 .s567; dsimp only [AbsState.getSlot] at hv67; rw [h67] at hv67; dsimp only [SatV, SlotId.toNat] at hv67
-          rw [h68] at hSetLt
+          have hv68 := hSatF0.2.2.2.2.1 .s568; dsimp only [AbsState.getSlot, SlotId.toNat] at hv68; erw [h68] at hv68; dsimp only [SatV] at hv68
+          have hv67 := hSatF0.2.2.2.2.1 .s567; dsimp only [AbsState.getSlot, SlotId.toNat] at hv67; erw [h67] at hv67; dsimp only [SatV] at hv67
           rcases hSetLt with ⟨a1, a2, a3, a4, ssl, rest⟩
-          refine ⟨a1, a2, a3, a4, fun sl => ?_, rest⟩
-          have h := ssl sl
-          cases sl with
-          | s567 => dsimp only [AbsState.getSlot, SatV, SlotId.toNat]; exact ⟨hv67.1, by omega, by omega⟩
-          | _ => dsimp only [AbsState.getSlot] at h ⊢; exact h
-        · rw [h68, h67] at hSetLt; exact hSetLt
+          exact ⟨a1, a2, a3, a4, fun sl => by have h := ssl sl; cases sl <;>
+            first | exact h | (dsimp only [AbsState.getSlot, SlotId.toNat, SatV]; exact ⟨hv67.1, by omega, by omega⟩), rest⟩
+        · exact hSetLt
       · exact hSatF0
-    set sF1 := if a.a0diff568 && p1 == 0 && (a.ord567 == .le || a.ord567 == .lt) then
+    let sF1 := if a.a0diff568 && p1 == 0 && (a.ord567 == .le || a.ord567 == .lt) then
       match sF0.m568, sF0.m567 with
       | .iv _ h68, .iv l67 h67 =>
         if 1 ≤ h68 && l67 ≤ h68 - 1 && h68 ≤ maxBound then { sF0 with ord567 := .lt, m567 := .iv l67 (min h67 (h68 - 1)) }
@@ -2730,9 +2647,8 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
       cases ha0 : sF1.a0 with
       | top | mh _ _ _ _ => exact hSatF1
       | iv la ha =>
-        dsimp only
-        by_cases hc : (1 ≤ p1 && p1 ≤ maxBound && ha == p1) = true
-        · simp only [hc, ↓reduceIte]
+        dsimp only; split
+        · rename_i hc
           simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
           have hv0 := hSatF1.2.2.1; rw [ha0] at hv0; dsimp only [SatV] at hv0
           let dec := if a.a0Slot == some .s383 && a.ev383 && 2 ≤ p1 && p1 % 2 == 0 then 2 else 1
@@ -2740,9 +2656,8 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
             dsimp only [dec]; split_ifs with hev
             · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hev
               have ha383 := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 .s383 hev.1.1.1
-              dsimp only [SlotId.toNat] at ha383
               have hev383 := hSat.2.2.2.2.2.2.2.2.1 hev.1.1.2
-              rw [hA0', ha383] at hNeNat hv0 ⊢; omega
+              dsimp only [SlotId.toNat] at ha383; rw [hA0', ha383] at hNeNat hv0 ⊢; omega
             · omega
           have hSa : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
               (if la ≤ p1 - dec then { sF1 with a0 := .iv la (p1 - dec) } else sF1) s' := by
@@ -2750,21 +2665,7 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
             · rcases hSatF1 with ⟨a1, a2, _, rest⟩
               exact ⟨a1, a2, ⟨hv0.1, hA0Le, by omega⟩, rest⟩
             · exact hSatF1
-          suffices hStepJ : ∀ (sFa : AbsState), SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) sFa s' →
-              let sFb :=
-                if a.a0EqJ then
-                  match sFa.j with
-                  | .iv lj hj => if hj == p1 && lj ≤ p1 - dec then { sFa with j := .iv lj (p1 - dec) } else sFa
-                  | _ => sFa
-                else sFa
-              SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-                (match a.a0Slot with
-                 | some sl =>
-                   match sFb.getSlot sl with
-                   | .iv ls hs => if hs == p1 && ls ≤ p1 - dec then sFb.setSlot sl (.iv ls (p1 - dec)) else sFb
-                   | _ => sFb
-                 | none => sFb) s' from hStepJ _ hSa
-          intro sFa hSFa
+          let sFa := if la ≤ p1 - dec then { sF1 with a0 := .iv la (p1 - dec) } else sF1
           have hSb : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
               (if a.a0EqJ then
                  match sFa.j with
@@ -2775,51 +2676,49 @@ private theorem step_op11_brEq {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
             · simp only [hjEq, ↓reduceIte]
               have hjeq := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hjEq
               cases hj : sFa.j with
-              | top | mh _ _ _ _ => exact hSFa
+              | top | mh _ _ _ _ => exact hSa
               | iv lj hj' =>
                 dsimp only; split_ifs with hjc
                 · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hjc
-                  have hvj := hSFa.2.1; rw [hj] at hvj; dsimp only [SatV] at hvj
-                  rcases hSFa with ⟨a1, _, rest⟩
+                  have hvj := hSa.2.1; rw [hj] at hvj; dsimp only [SatV] at hvj
+                  rcases hSa with ⟨a1, _, rest⟩
                   exact ⟨a1, ⟨hvj.1, by rw [hJ', ← hjeq, ← hA0']; exact hA0Le, by omega⟩, rest⟩
-                · exact hSFa
-            · simp only [hjEq]; exact hSFa
-          suffices hStepSl : ∀ (sFb : AbsState), SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) sFb s' →
-              SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
-                (match a.a0Slot with
-                 | some sl =>
-                   match sFb.getSlot sl with
-                   | .iv ls hs => if hs == p1 && ls ≤ p1 - dec then sFb.setSlot sl (.iv ls (p1 - dec)) else sFb
-                   | _ => sFb
-                 | none => sFb) s' from hStepSl _ hSb
-          intro sFb hSFb
+                · exact hSa
+            · rw [ite_eq_right hjEq]; exact hSa
+          let sFb := if a.a0EqJ then
+            match sFa.j with
+            | .iv lj hj => if hj == p1 && lj ≤ p1 - dec then { sFa with j := .iv lj (p1 - dec) } else sFa
+            | _ => sFa else sFa
+          change SatA _ _ (match a.a0Slot with
+            | some sl =>
+              match sFb.getSlot sl with
+              | .iv ls hs => if hs == p1 && ls ≤ p1 - dec then sFb.setSlot sl (.iv ls (p1 - dec)) else sFb
+              | _ => sFb
+            | none => sFb) s'
           cases hsl : a.a0Slot with
-          | none => exact hSFb
+          | none => exact hSb
           | some sl =>
             dsimp only
             have haSl := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 sl hsl
             cases hg : sFb.getSlot sl with
-            | top | mh _ _ _ _ => exact hSFb
+            | top | mh _ _ _ _ => exact hSb
             | iv ls hs =>
               dsimp only; split_ifs with hsc
               · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hsc
-                have hvsl := hSFb.2.2.2.2.1 sl; rw [hg] at hvsl; dsimp only [SatV] at hvsl
-                rcases hSFb with ⟨a1, a2, a3, a4, ssl, rest⟩
+                have hvsl := hSb.2.2.2.2.1 sl; rw [hg] at hvsl; dsimp only [SatV] at hvsl
+                rcases hSb with ⟨a1, a2, a3, a4, ssl, rest⟩
                 refine ⟨by cases sl <;> exact a1, by cases sl <;> exact a2, by cases sl <;> exact a3,
                   by cases sl <;> exact a4, fun sl2 => ?_, by cases sl <;> exact rest⟩
                 rw [AbsState.getSlot_setSlot]; split_ifs with hEq
                 · subst hEq; exact ⟨hvsl.1, by rw [hMem', ← haSl, ← hA0']; exact hA0Le, by omega⟩
                 · exact ssl sl2
-              · exact hSFb
-        · simp only [hc]; exact hSatF1
-    have hBrF : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt) (brEqNotTaken p1 a) s' := by
-      unfold brEqNotTaken; exact hSatF
-    refine okEdge_step_sound hSt'Lt hStk hBrF (hSt' ▸ hOkF) (fun hNeRej => ?_)
+              · exact hSb
+        · exact hSatF1
+    refine okEdge_step_sound hSt'Lt hStk hSatF (hSt' ▸ hOkTF.2) (fun hNeRej => ?_)
       (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem']))
-    rw [hSt'] at hSt'Lt hNeRej ⊢
     have hF : (decide (pt[s.st]!.nxt ≥ pt.size) || pt[s.st]!.nxt == cert.rejectSt) = false := by
       simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, beq_eq_false_iff_ne]; omega
-    exact hOuts (pt[s.st]!.nxt, brEqNotTaken p1 a, false) (List.mem_append_right _ (by simp [hF]))
+    rw [hSt']; exact hOuts _ (List.mem_append_right _ (by erw [hF]; exact List.mem_singleton.mpr rfl))
 
 /-- `opMrkLeafR0Even` (12) / `opMrkLeafR0Odd` (13): safe non-slot Merkle leaf write + `j/a0` increment. -/
 private theorem step_op12_13_mrkLeaf {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
@@ -2895,8 +2794,6 @@ private theorem step_op12_13_mrkLeaf {pt : Array PhaseEntry} {memSize : ℕ} {ce
   obtain ⟨hSt', hIdx', hJ', hA0', hEvenE0, hOddA1, hMemNe⟩ := hUnpack
   have hSl : ∀ sl : SlotId, s'.mem0 sl.toNat = s.mem0 sl.toNat := fun sl =>
     hMemNe sl.toNat (SlotId.ofNat?_eq_none hNonSl sl)
-  have hSlN : ∀ n, (slotBitOfNat? n).isSome = true → s'.mem0 n = s.mem0 n := fun n hs =>
-    hMemNe n (fun hEq => by rw [hEq, hDisj] at hs; cases hs)
   have hSubM : cert.levelOf s.st > 0 → ∀ addr, (slotBitOfNat? addr).isSome = true →
       hasSlotBit (cert.modMaskOf s.st) addr = false → s'.mem0 addr = s.mem0 addr :=
     fun _ addr hSome _ => hMemNe addr fun hEq => by rw [hEq, hDisj] at hSome; cases hSome
@@ -2907,7 +2804,7 @@ private theorem step_op12_13_mrkLeaf {pt : Array PhaseEntry} {memSize : ℕ} {ce
     intro hLvl0 pk hPk
     have hNotSub : ¬ (cert.subInfo s.st).1 > 0 := by unfold DagPushCert.levelOf at hLvl0; omega
     refine ⟨fun hKind => ?_, fun _ => ⟨fun h => (nomatch h), fun _ => by rw [hMemNe 570 hNe570.symm]⟩⟩
-    exfalso; simp only [hNotSub, decide_false, Bool.false_or, ↓reduceIte, hPk, hKind, bne_self_eq_false] at hOkL
+    exfalso; simp only [hNotSub, decide_false, ↓reduceIte, hPk, hKind, bne_self_eq_false] at hOkL
     cases hOkL
   rw [← hSt'] at hBranch
   refine emit1_step_sound hSt'Lt hStk ?_ hBranch hOuts hSubM hMainIt
@@ -2918,25 +2815,25 @@ private theorem step_op12_13_mrkLeaf {pt : Array PhaseEntry} {memSize : ℕ} {ce
   refine ⟨s1, satV_add s2 ⟨le_refl _, le_refl _, by decide⟩, satV_add s3 ⟨le_refl _, le_refl _, by decide⟩,
     ?_, fun sl => by rw [hSl sl]; exact ssl sl,
     fun h => ?_, fun h => ?_, fun h => (nomatch h),
-    fun h => by rw [hSlN 383 rfl]; exact b4 h, fun h => (nomatch h),
-    fun h => by rw [hSlN 595 rfl]; exact b6 h,
+    fun h => by erw [hSl .s383]; exact b4 h, fun h => (nomatch h),
+    fun h => by erw [hSl .s595]; exact b6 h,
     fun h => ?_, fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
     fun h => ?_, fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
     fun h => (nomatch h), fun h => (nomatch h), fun _ h => (nomatch h),
-    fun h => by rw [hSlN 567 rfl, hSlN 568 rfl]; exact o2a h,
-    fun h => by rw [hSlN 567 rfl, hSlN 568 rfl]; exact o2b h,
-    fun h => by rw [hSlN 561 rfl, hSlN 589 rfl]; exact r1 h,
-    fun h => by rw [hSlN 561 rfl, hSlN 589 rfl, hSlN 570 rfl]; exact r2 h,
-    fun h => by rw [hSlN 561 rfl, hSlN 589 rfl, hSlN 570 rfl]; exact r3 h,
-    fun h => by rw [hSlN 561 rfl, hSlN 589 rfl]; exact r4 h,
-    fun h => by rw [hSlN 561 rfl, hSlN 570 rfl]; exact r5 h,
-    fun h => by rw [hSlN 561 rfl, hSlN 570 rfl]; exact r6 h,
-    fun h => by rw [hSlN 374 rfl, hSlN 574 rfl]; exact u1 h,
-    fun h => by rw [hSlN 374 rfl, hSlN 574 rfl, hSlN 575 rfl]; exact u2 h,
-    fun h => by rw [hSlN 374 rfl, hSlN 574 rfl, hSlN 575 rfl]; exact u3 h,
-    fun h => by rw [hSlN 374 rfl, hSlN 574 rfl]; exact u4 h,
-    fun h => by rw [hSlN 569 rfl, hSlN 571 rfl]; exact p1 h,
-    fun h => by rw [hSlN 569 rfl, hSlN 571 rfl]; exact p2 h,
+    fun h => by erw [hSl .s567, hSl .s568]; exact o2a h,
+    fun h => by erw [hSl .s567, hSl .s568]; exact o2b h,
+    fun h => by erw [hSl .s561, hSl .s589]; exact r1 h,
+    fun h => by erw [hSl .s561, hSl .s589, hSl .s570]; exact r2 h,
+    fun h => by erw [hSl .s561, hSl .s589, hSl .s570]; exact r3 h,
+    fun h => by erw [hSl .s561, hSl .s589]; exact r4 h,
+    fun h => by erw [hSl .s561, hSl .s570]; exact r5 h,
+    fun h => by erw [hSl .s561, hSl .s570]; exact r6 h,
+    fun h => by erw [hSl .s374, hSl .s574]; exact u1 h,
+    fun h => by erw [hSl .s374, hSl .s574, hSl .s575]; exact u2 h,
+    fun h => by erw [hSl .s374, hSl .s574, hSl .s575]; exact u3 h,
+    fun h => by erw [hSl .s374, hSl .s574]; exact u4 h,
+    fun h => by erw [hSl .s569, hSl .s571]; exact p1 h,
+    fun h => by erw [hSl .s569, hSl .s571]; exact p2 h,
     fun k hk => ?_, fun hl r hr => ?_⟩
   · rcases hOp with h12 | h13
     · rw [h12]; trivial
@@ -2944,20 +2841,20 @@ private theorem step_op12_13_mrkLeaf {pt : Array PhaseEntry} {memSize : ℕ} {ce
       rw [hOddA1 h13]; exact s4
   · rcases hOp with h12 | h13
     · rw [h12] at h; simp only [opMrkLeafR0Even, opMrkLeafR0Odd, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte] at h
-      rw [hEvenE0 h12, hSlN 568 rfl]; exact b1 h
+      erw [hEvenE0 h12, hSl .s568]; exact b1 h
     · rw [h13] at h; simp at h
   · rcases hOp with h12 | h13
     · rw [h12] at h; simp only [opMrkLeafR0Even, opMrkLeafR0Odd, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte] at h
-      rw [hEvenE0 h12, hSlN 568 rfl, hSlN 567 rfl]; exact b2 h
+      erw [hEvenE0 h12, hSl .s568, hSl .s567]; exact b2 h
     · rw [h13] at h; simp at h
   · rcases hOp with h12 | h13
     · rw [h12] at h; simp at h
     · rw [h13] at h; simp only [opMrkLeafR0Odd, opMrkLeafR0Even, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte] at h
-      rw [hOddA1 h13, hSlN 595 rfl]; exact b7 h
+      erw [hOddA1 h13, hSl .s595]; exact b7 h
   · rcases hOp with h12 | h13
     · rw [h12] at h; simp at h
     · rw [h13] at h; simp only [opMrkLeafR0Odd, opMrkLeafR0Even, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte] at h
-      rw [hOddA1 h13, hSlN 373 rfl]; exact b11 h
+      erw [hOddA1 h13, hSl .s373]; exact b11 h
   · cases hle : a.a0Le569 with
     | none => rw [hle] at hk; cases hk
     | some k0 =>
@@ -2966,17 +2863,26 @@ private theorem step_op12_13_mrkLeaf {pt : Array PhaseEntry} {memSize : ℕ} {ce
         simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
         cases h71 : a.m571 <;> rw [h71] at hc <;> try cases hc.2
         simp only [decide_eq_true_eq] at hc
-        have hv71 := ssl .s571; dsimp only [AbsState.getSlot] at hv71; rw [h71] at hv71; dsimp only [SatV, SlotId.toNat] at hv71
+        have hv71 := ssl .s571; dsimp only [AbsState.getSlot, SlotId.toNat] at hv71; rw [h71] at hv71; dsimp only [SatV] at hv71
         have hpk := p3 k0 hle
-        rw [gl_add_one_toNat (by omega), hSlN 571 rfl]; omega
+        erw [gl_add_one_toNat (by omega), hSl .s571]; dsimp only [SlotId.toNat]; omega
+
   · have hsp' := hsp hl r hr
     refine ⟨fun h => by rw [hMemNe _ (Ne.symm (hNotSlot (cert.levelOf s.st) hl hLvlLe5).2)]; exact hsp'.1 h,
             fun h1 => absurd h1 (hNotSp1 hl),
             fun h => by rw [hMemNe _ (Ne.symm (hNotSlot (cert.levelOf s.st) hl hLvlLe5).1)]; exact hsp'.2.2 h⟩
 
 /-! ## 4. Complete Single-Step Invariant Preservation (`execInv_step`) & Master Theorem (`checkDagPushSafe_sound`) -/
+private theorem step_pos {b : Bool} {x y : StepResult} {outs : List (ℕ × AbsState × Bool)}
+    (h : (if b then x else y) = some outs) (hb : b = true) : x = some outs := by
+  rw [ite_eq_left hb] at h
+  exact h
 
-set_option maxHeartbeats 800000 in
+private theorem step_neg {b : Bool} {x y : StepResult} {outs : List (ℕ × AbsState × Bool)}
+    (h : (if b then x else y) = some outs) (hb : b = false) : y = some outs := by
+  rw [ite_eq_right (Bool.eq_false_iff.mp hb)] at h
+  exact h
+
 /-- Complete single-step invariant preservation across ALL 39 opcodes (`InReject` and `Normal`)! -/
 private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : DagPushCert}
     {inv : BinMap AbsState} {spec : CheckSafeSpec pt memSize cert inv}
@@ -3050,11 +2956,11 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
     -- 5. Prologue `isSub && a.sp == .s0`
     cases hSp0 : (decide ((cert.subInfo s.st).1 > 0) && (a.sp == .s0))
     case true =>
-      rw [hSp0] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hSp0
       simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hSp0
       cases hOk : (pt[s.st]!.op == opMLoadE && pt[s.st]!.p0.toNat == entSlotOfLvl (cert.subInfo s.st).1 && pt[s.st]!.p1.toNat == 0)
       · rw [hOk] at hSO; cases hSO
-      · rw [hOk] at hSO; simp only [↓reduceIte] at hSO
+      · replace hSO := step_pos hSO hOk
         simp only [Bool.and_eq_true, beq_iff_eq] at hOk
         obtain ⟨⟨hOp0, hP0⟩, hP1⟩ := hOk
         unfold FsmScalarStep at hStep; rw [hOp0] at hStep; dsimp only at hStep
@@ -3075,16 +2981,16 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
         exact hWrap (by rw [hOp0]; decide)
           (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem'])
             (mainIter_const hJ' (by rw [hMem'])))
-    rw [hSp0] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hSp0
     -- 6. Prologue `isSub && a.sp == .s1`
     cases hSp1 : (decide ((cert.subInfo s.st).1 > 0) && (a.sp == .s1))
     case true =>
-      rw [hSp1] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hSp1
       simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hSp1
       cases hOk : (pt[s.st]!.op == opMStoreE && pt[s.st]!.p0.toNat == retSlotOfLvl (cert.subInfo s.st).1 &&
           pt[s.st]!.p1.toNat == 0 && hasSlotBit (cert.subInfo s.st).2.2 (retSlotOfLvl (cert.subInfo s.st).1))
       · rw [hOk] at hSO; cases hSO
-      · rw [hOk] at hSO; simp only [↓reduceIte] at hSO
+      · replace hSO := step_pos hSO hOk
         simp only [Bool.and_eq_true, beq_iff_eq] at hOk
         obtain ⟨⟨⟨hOp2, hP0⟩, hP1⟩, hHasRet⟩ := hOk
         unfold FsmScalarStep at hStep; rw [hOp2] at hStep; dsimp only at hStep
@@ -3103,19 +3009,19 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
           · have hRet569 : retSlotOfLvl (cert.levelOf s.st) = SlotId.s569.toNat := by
               unfold DagPushCert.levelOf; rw [hLvl1]; rfl
             simp only [beq_iff_eq.mpr hLvl1, ↓reduceIte]
-            have hBase : SatA 0 none (clearSlotRels (a.setSlot .s569 .top) .s569) s' :=
-              satA_writeSlot (lvl := 0) (ret? := none)
+            have hBase : SatA 0 (stk.head?.map Frame.retSt) (clearSlotRels (a.setSlot .s569 .top) .s569) s' :=
+              satA_writeSlot (lvl := 0) (ret? := stk.head?.map Frame.retSt) (a := a) (sl := .s569) (s := s)
                 (by rcases hSat with ⟨x1, x2, x3, x4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
-                      b14, b15, b16, _, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, p3, _⟩
+                      b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, p3, _⟩
                     exact ⟨x1, x2, x3, x4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
-                      b14, b15, b16, fun _ _ h => (nomatch h), o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, p3, fun hl => (nomatch hl)⟩)
+                      b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, p3, fun hl => (nomatch hl)⟩)
                 hIdx' hJ' hA0' hA1' hE0' (fun addr hne => hMemNe addr (hRet569 ▸ hne)) trivial
                 (fun hl => (nomatch hl)) (fun hl => (nomatch hl))
             rcases hBase with ⟨x1, x2, x3, x4, ssl, _, _, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
-              b14, b15, b16, _, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, p3, _⟩
+              b14, b15, b16, b17, o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, p3, _⟩
             refine ⟨x1, x2, x3, x4, ssl, fun h => (nomatch h), fun h => (nomatch h), b3, b4, b5, b6, b7, b8,
-              b9, b10, b11, b12, b13, b14, b15, b16,
-              fun h r hr => by rw [hA0']; exact hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 h r hr,
+              b9, b10, b11, b12, b13, b14, b15, b16, b17,
+
               o1, o2a, o2b, r1, r2, r3, r4, r5, r6, u1, u2, u3, u4, p1, p2, p3,
               fun hl r hr => ⟨fun h => (nomatch h), fun h => (nomatch h), fun _ => ?_⟩⟩
             rw [hMem', hAddr]; simp only [↓reduceIte]; exact (hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hl r hr).2.1 hSp1.2
@@ -3136,14 +3042,11 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
             rw [hMem', hAddr]; simp only [↓reduceIte]; exact (hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 hl r hr).2.1 hSp1.2
         have hSubM : cert.levelOf s.st > 0 → ∀ addr, (slotBitOfNat? addr).isSome = true →
             hasSlotBit (cert.modMaskOf s.st) addr = false → s'.mem0 addr = s.mem0 addr :=
-          fun _ addr _ hfa => hMemNe addr fun hEq => by
-            subst hEq
-            unfold DagPushCert.modMaskOf DagPushCert.levelOf at hfa
-            rw [hHasRet] at hfa; cases hfa
+          fun _ addr _ hfa => hMemNe addr fun hEq => by subst hEq; exact absurd hHasRet (by exact Bool.eq_false_iff.mp hfa)
         rw [← hSt'] at hSO
         exact hWrap (by rw [hOp2]; decide)
           (emit1_step_sound hSt'Lt hStk hSat1 hSO hOuts hSubM (fun hl => absurd hSp1.1 (by unfold DagPushCert.levelOf at hl; omega)))
-    rw [hSp1] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hSp1
     -- Now `a.sp ≠ .s0` and `a.sp ≠ .s1` whenever `cert.levelOf s.st > 0`!
     have hNotSp0 : cert.levelOf s.st > 0 → a.sp ≠ .s0 := fun hl h0 => by
       have hl' : (cert.subInfo s.st).1 > 0 := hl
@@ -3160,7 +3063,7 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
           then pt[s.st]!.p0.toNat != retSlotOfLvl (cert.subInfo s.st).1 && hasSlotBit (cert.subInfo s.st).2.2 pt[s.st]!.p0.toNat
           else true)
     case true => rw [hSubWrB] at hSO; cases hSO
-    rw [hSubWrB] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hSubWrB
     have hSubWrSpec : cert.levelOf s.st > 0 →
         ((pt[s.st]!.op = opMStoreE ∧ pt[s.st]!.p1.toNat = 0) ∨
          (pt[s.st]!.op = opMStoreImm ∧ pt[s.st]!.p1.toNat = 0) ∨
@@ -3171,11 +3074,7 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
           ((pt[s.st]!.op == opMStoreE && pt[s.st]!.p1.toNat == 0) ||
            (pt[s.st]!.op == opMStoreImm && pt[s.st]!.p1.toNat == 0) ||
            pt[s.st]!.op == opChStoreA0)) = true := by
-        simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]
-        rcases hcond with h | h | h
-        · exact ⟨hl, Or.inl (Or.inl h)⟩
-        · exact ⟨hl, Or.inl (Or.inr h)⟩
-        · exact ⟨hl, Or.inr h⟩
+        simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]; exact ⟨hl, or_assoc.mpr hcond⟩
       simp only [hCondB, ↓reduceIte, Bool.not_eq_false', Bool.and_eq_true, bne_iff_ne] at hSubWrB
       exact hSubWrB
     -- Helper for read-only / e0-clobbering simple opcodes
@@ -3199,12 +3098,12 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
     -- Dispatch all remaining opcodes in `stepOne` order!
     cases hop : (pt[s.st]!.op == opMLoadE)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       exact hWrap (by rw [beq_iff_eq.mp hop]; decide) (step_op0_loadE (beq_iff_eq.mp hop) hNotSp1 hSt'Lt hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMLinMem)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp4 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp4] at hStep; dsimp only at hStep
       obtain ⟨_, hSt', hIdx', hJ', hA0', hA1', hE0', hMem'⟩ := hStep
@@ -3222,11 +3121,11 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp4]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMFoldPair || pt[s.st]!.op == opMMulMem || pt[s.st]!.op == opMrkInv ||
         pt[s.st]!.op == opChPubIo || pt[s.st]!.op == opChB2ReadOut || pt[s.st]!.op == opChDagPop || pt[s.st]!.op == opChSetE0)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       simp only [Bool.or_eq_true, beq_iff_eq] at hop
       have hUnp : s'.st = pt[s.st]!.nxt ∧ s'.idx = s.idx ∧ s'.j = s.j ∧ s'.a0 = s.a0 ∧ s'.a1 = s.a1 ∧ s'.mem0 = s.mem0 ∧ pt[s.st]!.op ≠ opChDagPush := by
         rcases hop with (((((h | h) | h) | h) | h) | h) | h <;>
@@ -3242,11 +3141,11 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap hNeP (emit1_step_sound hSt'Lt hStk (hSatClearE hIdx' hJ' hA0' hA1' hMem') hSO hOuts
         (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMLoadY || pt[s.st]!.op == opMYSq || pt[s.st]!.op == opMrkAssertE0 ||
         pt[s.st]!.op == opChB2Call || pt[s.st]!.op == opChMrkMergeSib0)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       simp only [Bool.or_eq_true, beq_iff_eq] at hop
       have hUnp : s'.st = pt[s.st]!.nxt ∧ s'.idx = s.idx ∧ s'.j = s.j ∧ s'.a0 = s.a0 ∧ s'.a1 = s.a1 ∧ s'.e0 = s.e0 ∧ s'.mem0 = s.mem0 ∧ pt[s.st]!.op ≠ opChDagPush := by
         rcases hop with (((h | h) | h) | h) | h <;>
@@ -3260,10 +3159,10 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap hNeP (emit1_step_sound hSt'Lt hStk (hSatSame hIdx' hJ' hA0' hA1' hE0' hMem') hSO hOuts
         (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChGetE0)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp38 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp38] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', hA0', hA1', hE0', hMem'⟩ := hStep
@@ -3275,29 +3174,29 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp38]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMLoadA0)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
-      exact hWrap (by rw [beq_iff_eq.mp hop]; decide) (step_op3_loadA0 (beq_iff_eq.mp hop) hSt'Lt hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
+      exact hWrap (by rw [beq_iff_eq.mp hop]; decide) (step_op3_enter (beq_iff_eq.mp hop) hSt'Lt hSat hStk hSO hOuts hStep)
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMStoreImm)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp5 := beq_iff_eq.mp hop
       exact hWrap (by rw [hOp5]; decide)
         (step_op5_storeImm hOp5 hSt'Lt hNotSp0 (fun hl hp1 => hSubWrSpec hl (Or.inr (Or.inl ⟨hOp5, hp1⟩))) hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChStoreA0)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp21 := beq_iff_eq.mp hop
       exact hWrap (by rw [hOp21]; decide)
         (step_op21_storeA0 hOp21 hSt'Lt hNotSp0 (fun hl => hSubWrSpec hl (Or.inr (Or.inr hOp21))) hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChSplitU64)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp25 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp25] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', hE0', hMem', hSp⟩ := hStep
@@ -3323,15 +3222,15 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp25]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMRegLin)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       exact hWrap (by rw [beq_iff_eq.mp hop]; decide) (step_op6_regLin (beq_iff_eq.mp hop) hSt'Lt hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChMovIdx)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp33 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp33] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', hA0', hA1', hE0', hMem'⟩ := hStep
@@ -3345,10 +3244,10 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp33]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChMovJ)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp34 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp34] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', hA0', hA1', hE0', hMem'⟩ := hStep
@@ -3356,10 +3255,11 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       let incJIterB := !decide ((cert.subInfo s.st).1 > 0) && incJB &&
         match (if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st).2.2 with
         | some pk => pk.kind == .jLoop | none => false
-      have hGuardJ : ∀ (b : Bool) (x : Option (List (ℕ × AbsState × Bool))),
-          (if b = true then none else x) = some outs → b = false ∧ x = some outs := by
-        intro b x hr; cases b; exact ⟨rfl, hr⟩; cases hr
-      obtain ⟨hOkJ, hSO⟩ := hGuardJ _ _ hSO
+      cases hOkJ : !(decide ((cert.subInfo s.st).1 > 0) ||
+          match (if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st).2.2 with
+          | some pk => pk.kind != .jLoop || incJB | none => true)
+      case true => erw [hOkJ] at hSO; cases hSO
+      replace hSO := step_neg hSO hOkJ
       have hSat' : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
           { a with j := a.a0, a0EqJ := true, a0EqJP1 := false, jEq570 := (a.a0Slot == some .s570) } s' := by
         rcases hSat with ⟨s1, _, s3, s4, ssl, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13,
@@ -3384,24 +3284,24 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
           have ha0j := hSat.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hjp1
           rw [hJ', ha0j, gl_add_one_toNat (by omega)]; omega
         · exfalso
-          have hNoB : (a.a0EqJP1 && match a.j with | .iv _ hj => decide (hj < maxBound) | _ => false) = false := by
-            dsimp only [incJIterB, incJB] at hno
+          have hNoB : incJB = false := by
+            dsimp only [incJIterB] at hno
             simp only [hNotSub, decide_false, Bool.not_false, Bool.true_and, ↓reduceIte, hPk, hKind,
               beq_self_eq_true, Bool.and_true] at hno
             exact hno
-          simp only [hNotSub, decide_false, Bool.false_or, ↓reduceIte, hPk, hKind, bne_self_eq_false] at hOkJ
-          cases hja : a.j <;> simp only [hja] at hNoB hOkJ <;> rw [hNoB] at hOkJ <;> cases hOkJ
+          simp only [hNotSub, decide_false, ↓reduceIte, hPk, hKind, bne_self_eq_false, hNoB,
+            Bool.or_self, Bool.not_false] at hOkJ
+          cases hOkJ
         · dsimp only [incJIterB] at hi
-          simp only [hNotSub, decide_false, Bool.not_false, Bool.true_and, ↓reduceIte, hPk, hKind,
-            show (PushKind.m570Loop == PushKind.jLoop) = false from rfl, Bool.and_false] at hi
-          cases hi
+          simp [hNotSub, hPk, hKind] at hi
+
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp34]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) hMainIt)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChMovA1)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp35 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp35] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', hA0', hA1', hE0', hMem'⟩ := hStep
@@ -3415,10 +3315,10 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp35]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChWitA0)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp36 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp36] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', hA1', hE0', hMem'⟩ := hStep
@@ -3426,10 +3326,10 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       exact hWrap (by rw [hOp36]; decide)
         (emit1_step_sound hSt'Lt hStk (satA_setA0 (vNew := .top) hSat hIdx' hJ' hA1' hE0' hMem' trivial)
           hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChERotate)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp32 := beq_iff_eq.mp hop
       unfold FsmScalarStep at hStep; rw [hOp32] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', _, hA1', hMem'⟩ := hStep
@@ -3447,10 +3347,10 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp32]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChPackValPair || pt[s.st]!.op == opChPackU32Pair)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       simp only [Bool.or_eq_true, beq_iff_eq] at hop
       have hUnp : s'.st = pt[s.st]!.nxt ∧ s'.idx = s.idx ∧ s'.j = s.j ∧ s'.a0 = s.a0.add Goldilocks.one ∧
           s'.a1 = s.a1 ∧ s'.e0 = s.e0 ∧ s'.mem0 = s.mem0 ∧ pt[s.st]!.op ≠ opChDagPush := by
@@ -3462,14 +3362,15 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap hNeP (emit1_step_sound hSt'Lt hStk (satA_setA0 hSat hIdx' hJ' hA1' hE0' hMem' hvA0)
         hSO hOuts (fun _ _ _ _ => by rw [hMem']) (mainIter_const hJ' (by rw [hMem'])))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChMrkMergeInt || pt[s.st]!.op == opChMrkMergeSib1)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
-      have hGuardM : ∀ (b : Bool) (x : Option (List (ℕ × AbsState × Bool))),
-          (if b = true then none else x) = some outs → b = false ∧ x = some outs := by
-        intro b x hr; cases b; exact ⟨rfl, hr⟩; cases hr
-      obtain ⟨hOkM, hSO⟩ := hGuardM _ _ hSO
+      replace hSO := step_pos hSO hop
+      cases hOkM : !(decide ((cert.subInfo s.st).1 > 0) || pt[s.st]!.op != opChMrkMergeInt ||
+          match (if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st).2.2 with
+          | some pk => pk.kind != .jLoop | none => true)
+      case true => erw [hOkM] at hSO; cases hSO
+      replace hSO := step_neg hSO hOkM
       simp only [Bool.or_eq_true, beq_iff_eq] at hop
       have hUnp : s'.st = pt[s.st]!.nxt ∧ s'.idx = s.idx.add Goldilocks.one ∧ s'.a0 = s.idx ∧
           s'.a1 = s.a1 ∧ s'.mem0 = s.mem0 ∧ (pt[s.st]!.op = opChMrkMergeSib1 → s'.j = s.j) ∧ pt[s.st]!.op ≠ opChDagPush := by
@@ -3518,16 +3419,16 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
         · rw [h26] at hj5; simp at hj5
         · rw [h28] at hj5; simp only [opChMrkMergeSib1, opChMrkMergeInt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte] at hj5
           rw [hJSib1 h28]; exact b16 hj5
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opChMrkMarkNode)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp29 := beq_iff_eq.mp hop
       cases hSafe : (!safeAddrVal (.iv pt[s.st]!.p0.toNat (pt[s.st]!.p0.toNat + 4095)))
       case true => rw [hSafe] at hSO; cases hSO
-      rw [hSafe] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
-      have hSafeT : safeAddrVal (.iv pt[s.st]!.p0.toNat (pt[s.st]!.p0.toNat + 4095)) = true := by
-        cases h : safeAddrVal (.iv pt[s.st]!.p0.toNat (pt[s.st]!.p0.toNat + 4095)) <;> simp [h] at hSafe ⊢
+      replace hSO := step_neg hSO hSafe
+      have hSafeT : safeAddrVal (.iv pt[s.st]!.p0.toNat (pt[s.st]!.p0.toNat + 4095)) = true :=
+        by simpa only [Bool.not_eq_false'] using hSafe
       unfold FsmScalarStep at hStep; rw [hOp29] at hStep; dsimp only at hStep
       obtain ⟨hSt', hIdx', hJ', sV, hsVLt, _, hMemNe⟩ := hStep
       have hBnd : pt[s.st]!.p0.toNat + 4095 ≤ maxBound := by
@@ -3541,8 +3442,6 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
         cases stk with | nil => unfold StackOk at hStk; omega | cons f _ => have := hStk.2.1; have := hStk.2.2.1; omega
       have hSl : ∀ sl : SlotId, s'.mem0 sl.toNat = s.mem0 sl.toNat := fun sl =>
         hMemNe sl.toNat (SlotId.ofNat?_eq_none hNonSl sl)
-      have hSlN : ∀ n, (slotBitOfNat? n).isSome = true → s'.mem0 n = s.mem0 n := fun n hs =>
-        hMemNe n (fun hEq => by rw [hEq, hDisj] at hs; cases hs)
       have hSat' : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
           (clearA0Rels { a with a0 := .top, a1 := .top, a1Div595 := false, a1Eq373 := false, e568 := false, diff568 := false }) s' := by
         rcases hSat with ⟨s1, s2, _, _, ssl, _, _, _, b4, _, b6, _, _, _, _, _, _, _, _, _, b16, _,
@@ -3550,25 +3449,25 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
         unfold SatA clearA0Rels; simp only [hIdx', hJ']
         exact ⟨s1, s2, trivial, trivial, fun sl => by have h := ssl sl; rw [hSl sl]; cases sl <;> exact h,
           fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-          fun h => by rw [hSlN 383 rfl]; exact b4 h, fun h => (nomatch h),
-          fun h => by rw [hSlN 595 rfl]; exact b6 h, fun h => (nomatch h), fun h => (nomatch h),
+          fun h => by erw [hSl .s383]; exact b4 h, fun h => (nomatch h),
+          fun h => by erw [hSl .s595]; exact b6 h, fun h => (nomatch h), fun h => (nomatch h),
           fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
           fun h => (nomatch h), fun h => (nomatch h), fun h => (nomatch h),
-          fun h => by rw [hSlN 570 rfl]; exact b16 h, fun h => (nomatch h), fun _ h => (nomatch h),
-          fun h => by rw [hSlN 567 rfl, hSlN 568 rfl]; exact o2a h,
-          fun h => by rw [hSlN 567 rfl, hSlN 568 rfl]; exact o2b h,
-          fun h => by rw [hSlN 561 rfl, hSlN 589 rfl]; exact r1 h,
-          fun h => by rw [hSlN 561 rfl, hSlN 589 rfl, hSlN 570 rfl]; exact r2 h,
-          fun h => by rw [hSlN 561 rfl, hSlN 589 rfl, hSlN 570 rfl]; exact r3 h,
-          fun h => by rw [hSlN 561 rfl, hSlN 589 rfl]; exact r4 h,
-          fun h => by rw [hSlN 561 rfl, hSlN 570 rfl]; exact r5 h,
-          fun h => by rw [hSlN 561 rfl, hSlN 570 rfl]; exact r6 h,
-          fun h => by rw [hSlN 374 rfl, hSlN 574 rfl]; exact u1 h,
-          fun h => by rw [hSlN 374 rfl, hSlN 574 rfl, hSlN 575 rfl]; exact u2 h,
-          fun h => by rw [hSlN 374 rfl, hSlN 574 rfl, hSlN 575 rfl]; exact u3 h,
-          fun h => by rw [hSlN 374 rfl, hSlN 574 rfl]; exact u4 h,
-          fun h => by rw [hSlN 569 rfl, hSlN 571 rfl]; exact p1 h,
-          fun h => by rw [hSlN 569 rfl, hSlN 571 rfl]; exact p2 h,
+          fun h => by erw [hSl .s570]; exact b16 h, fun h => (nomatch h), fun _ h => (nomatch h),
+          fun h => by erw [hSl .s567, hSl .s568]; exact o2a h,
+          fun h => by erw [hSl .s567, hSl .s568]; exact o2b h,
+          fun h => by erw [hSl .s561, hSl .s589]; exact r1 h,
+          fun h => by erw [hSl .s561, hSl .s589, hSl .s570]; exact r2 h,
+          fun h => by erw [hSl .s561, hSl .s589, hSl .s570]; exact r3 h,
+          fun h => by erw [hSl .s561, hSl .s589]; exact r4 h,
+          fun h => by erw [hSl .s561, hSl .s570]; exact r5 h,
+          fun h => by erw [hSl .s561, hSl .s570]; exact r6 h,
+          fun h => by erw [hSl .s374, hSl .s574]; exact u1 h,
+          fun h => by erw [hSl .s374, hSl .s574, hSl .s575]; exact u2 h,
+          fun h => by erw [hSl .s374, hSl .s574, hSl .s575]; exact u3 h,
+          fun h => by erw [hSl .s374, hSl .s574]; exact u4 h,
+          fun h => by erw [hSl .s569, hSl .s571]; exact p1 h,
+          fun h => by erw [hSl .s569, hSl .s571]; exact p2 h,
           fun _ h => (nomatch h),
           fun hl r hr => ⟨fun h => by rw [hMemNe _ (Ne.symm (hNotSlot (cert.levelOf s.st) hl hLvlLe5).2)]; exact (hsp hl r hr).1 h,
                           fun h1 => absurd h1 (hNotSp1 hl),
@@ -3579,27 +3478,28 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp29]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts hSubM (mainIter_const hJ' (hMemNe 570 hNe570.symm)))
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMrkLeafR0Even || pt[s.st]!.op == opMrkLeafR0Odd)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       simp only [Bool.or_eq_true, beq_iff_eq] at hop
       exact hWrap (by rcases hop with h | h <;> rw [h] <;> decide)
         (step_op12_13_mrkLeaf hop hNotSp1 hSt'Lt hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMHorner)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       exact hWrap (by rw [beq_iff_eq.mp hop]; decide) (step_op7_horner (beq_iff_eq.mp hop) hNotSp1 hSt'Lt hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMPwTerm)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp9 := beq_iff_eq.mp hop
-      have hGuardP : ∀ (b : Bool) (x : Option (List (ℕ × AbsState × Bool))),
-          (if b = true then none else x) = some outs → b = false ∧ x = some outs := by
-        intro b x hr; cases b; exact ⟨rfl, hr⟩; cases hr
-      obtain ⟨hOkP, hSO⟩ := hGuardP _ _ hSO
+      cases hOkP : !(decide ((cert.subInfo s.st).1 > 0) ||
+          match (if (cert.subInfo s.st).1 > 0 then (0, 0, none) else cert.epochInfo s.st).2.2 with
+          | some pk => pk.kind != .jLoop | none => true)
+      case true => erw [hOkP] at hSO; cases hSO
+      replace hSO := step_neg hSO hOkP
       unfold FsmScalarStep at hStep; rw [hOp9] at hStep; dsimp only at hStep
       obtain ⟨_, hSt', hIdx', hJ', hA0', hA1', hMem'⟩ := hStep
       have hSat' : SatA (cert.levelOf s.st) (stk.head?.map Frame.retSt)
@@ -3621,20 +3521,20 @@ private theorem execInv_step {pt : Array PhaseEntry} {memSize : ℕ} {cert : Dag
         intro hLvl0 pk hPk
         have hNotSub : ¬ (cert.subInfo s.st).1 > 0 := by unfold DagPushCert.levelOf at hLvl0; omega
         refine ⟨fun hKind => ?_, fun _ => ⟨fun h => (nomatch h), fun _ => by rw [hMem']⟩⟩
-        exfalso; simp only [hNotSub, decide_false, Bool.false_or, ↓reduceIte, hPk, hKind, bne_self_eq_false, Bool.not_false] at hOkP
+        exfalso; simp only [hNotSub, decide_false, ↓reduceIte, hPk, hKind, bne_self_eq_false] at hOkP
         cases hOkP
       rw [← hSt'] at hSO
       exact hWrap (by rw [hOp9]; decide)
         (emit1_step_sound hSt'Lt hStk hSat' hSO hOuts (fun _ _ _ _ => by rw [hMem']) hMainIt)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMBrEq)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       exact hWrap (by rw [beq_iff_eq.mp hop]; decide) (step_op11_brEq (beq_iff_eq.mp hop) hSt'Lt hSat hStk hSO hOuts hStep)
-    rw [hop] at hSO; simp only [Bool.false_eq_true, ↓reduceIte] at hSO
+    replace hSO := step_neg hSO hop
     cases hop : (pt[s.st]!.op == opMStoreE)
     case true =>
-      rw [hop] at hSO; simp only [↓reduceIte] at hSO
+      replace hSO := step_pos hSO hop
       have hOp2 := beq_iff_eq.mp hop
       exact hWrap (by rw [hOp2]; decide)
         (step_op2_storeE hOp2 hSt'Lt hNotSp0 (fun hl hp1 => hSubWrSpec hl (Or.inl ⟨hOp2, hp1⟩)) hSat hStk hSO hOuts hStep)
@@ -3673,8 +3573,7 @@ theorem checkDagPushSafe_sound {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
     rw [hInit]
     exact ExecInv.normal [] s0 (by change 0 < pt.size; have := spec.hRejLt; omega)
       (by change 0 ≠ cert.rejectSt; exact spec.hRejNe0.symm)
-      (by change 0 ≠ cert.rejectSt + 1; omega) hs0
-      (by change SatA (cert.levelOf 0) none s0 FsmSnap.init; rw [hLvl0]; exact hImp0 0 none FsmSnap.init satA_initMain) hLvl0
+      (by change 0 ≠ cert.rejectSt + 1; omega) hs0 (by change SatA (cert.levelOf 0) none _ _; rw [hLvl0]; exact hImp0 0 none FsmSnap.init satA_initMain) hLvl0
   -- Construct progress witness `pOf : Fin (N + 1) → Option (ℕ × ℕ × ℕ)` by recursion on `k ≤ N`
   have hChain : ∀ k : ℕ, (hk : k ≤ N) →
       ∃ (pOf : Fin (k + 1) → Option (ℕ × ℕ × ℕ)),
@@ -3764,10 +3663,10 @@ theorem checkDagPushSafe_sound {pt : Array PhaseEntry} {memSize : ℕ} {cert : D
         have hStEq : (snap ⟨u.val, by omega⟩).st = (snap ⟨v.val, by omega⟩).st := hSt1.symm.trans hSt2
         rw [hNW1, hNW2, hStEq] at hEqNat
         cases hKind : pk1.kind with
-        | single => rw [hKind] at hIterLt; dsimp only at hIterLt; omega
-        | jLoop => rw [hKind] at hIterLt; dsimp only at hIterLt; omega
+        | single => simp only [hKind] at hIterLt; omega
+        | jLoop => simp only [hKind] at hIterLt; omega
         | m570Loop =>
-          rw [hKind] at hIterLt; dsimp only at hIterLt
+          simp only [hKind] at hIterLt
           have hj1 := hM1 hKind; have hj2 := hM2 hKind
           rw [hj1, hj2] at hEqNat; omega
       · omega

@@ -61,7 +61,7 @@ theorem bind_fst_nodeFromTO (sep : DomainSep)
     rw [nodeFromComp, ← bind_fst_nodeFromTO sep ms dist (h + 1) (2 * j),
       ← bind_fst_nodeFromTO sep ms dist (h + 1) (2 * j + 1)]
     simp only [nodeFromTO, OracleComp.bind_assoc, OracleComp.pure_bind, OracleComp.bind_pure]
-    try rfl
+    rfl
 
 variable (ms : List (Matrix (Goldilocks ⊕ DomainSep.Salt)))
 

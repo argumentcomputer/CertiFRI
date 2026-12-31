@@ -357,7 +357,7 @@ theorem hidingMmcs_prunedMmcs_flatMap {w : ℕ} (g : T → Array U) (hg : ∀ x,
         simpa [hlen] using this
       obtain ⟨vs, -, hq'⟩ := hget q hq
       rw [List.getElem?_toArray, hq'] at hr
-      try obtain rfl := Option.some.inj hr
+      obtain rfl := Option.some.inj hr
       have hwo : Merkle.widthsMatch (dims ++ saltDims 1 dims).toList
           (rows[q].map (fun x => x.map (@Sum.inl T S)) ++
             (vs.map fun s => #[(Sum.inr s : T ⊕ S)]).toArray).toList = true := by

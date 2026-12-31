@@ -513,7 +513,7 @@ theorem labelledStreamLog_mmcs (d0 : D) (leafKey : Row → Salt → X) (nodeKey 
     rw [e]
     simp only [List.map_nil] at h
     rw [h, mmcsLab, List.map_map]
-    try rfl
+    rfl
   flag r σ ds e he h1 := by
     obtain ⟨e', he', rfl⟩ := List.mem_map.mp he
     have hall : AllQ (fun x : Bool × X => x.1 = true → ∃ i, op i = false ∧
@@ -1081,7 +1081,7 @@ theorem groupAt_saltedMs (ms : List (Merkle.Matrix T)) (tape : ℕ → ℕ → S
       fun g => decide (g = h) := rfl
   rw [hc, hf]
   simp [liftMat, saltMat, Function.comp_def, List.map_flatMap, List.flatMap_map]
-  all_goals rfl
+  rfl
 
 /-- The tallest height has a matrix. -/
 theorem any_maxLogHeight {ms : List (Merkle.Matrix T)} (hne : ms ≠ []) :

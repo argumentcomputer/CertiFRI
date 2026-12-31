@@ -241,14 +241,14 @@ theorem sylvesterDet_ne_zero_of_isCoprime {m n : ℕ} (hm : 1 ≤ m) (hn : 1 ≤
     sylvesterDet m n f g ≠ 0 := by
   unfold sylvesterDet
   set M := sylvesterMatrix m n f g
-  have hinj : Function.Injective (Matrix.toLin' M) := by
+  have hinj : Function.Injective (Matrix.mulVecLin M) := by
     rw [injective_iff_map_eq_zero]
     intro w hmw
     have hpoly : vecToU m n w * f + vecToV m n w * g = 0 := by
       ext i
       by_cases hi : i < m + n
       · have hmv : M.mulVec w ⟨i, hi⟩ = 0 := by
-          simpa [Matrix.toLin'_apply] using congrFun hmw ⟨i, hi⟩
+          simpa [Matrix.mulVecLin_apply] using congrFun hmw ⟨i, hi⟩
         rw [← sylvesterMatrix_mulVec m n f g w ⟨i, hi⟩]
         exact hmv
       · exact coeff_vecToUV_eq_zero_of_ge hm hn hf.le hg w (Nat.le_of_not_lt hi)
@@ -278,16 +278,16 @@ theorem sylvesterDet_ne_zero_of_isCoprime {m n : ℕ} (hm : 1 ≤ m) (hn : 1 ≤
       have heq : (⟨n + (j.val - n), by omega⟩ : Fin (m + n)) = j := by
         ext; dsimp only; omega
       rwa [heq] at this
-  have hbij : Function.Bijective (Matrix.toLin' M) :=
+  have hbij : Function.Bijective (Matrix.mulVecLin M) :=
     ⟨hinj, LinearMap.injective_iff_surjective.mp hinj⟩
   let e : (Fin (m + n) → K) ≃ₗ[K] (Fin (m + n) → K) := LinearEquiv.ofBijective _ hbij
   have hunit : IsUnit M := by
     refine ⟨⟨M, LinearMap.toMatrix' e.symm.toLinearMap, ?_, ?_⟩, rfl⟩
-    · apply Matrix.toLin'.injective
-      rw [Matrix.toLin'_mul, Matrix.toLin'_one, Matrix.toLin'_toMatrix']
+    · apply Matrix.mulVecLin_injective
+      rw [Matrix.mulVecLin_mul, Matrix.mulVecLin_one, LinearMap.mulVecLin_toMatrix']
       exact LinearMap.ext fun v => e.apply_symm_apply v
-    · apply Matrix.toLin'.injective
-      rw [Matrix.toLin'_mul, Matrix.toLin'_one, Matrix.toLin'_toMatrix']
+    · apply Matrix.mulVecLin_injective
+      rw [Matrix.mulVecLin_mul, Matrix.mulVecLin_one, LinearMap.mulVecLin_toMatrix']
       exact LinearMap.ext fun v => e.symm_apply_apply v
   exact ((Matrix.isUnit_iff_isUnit_det M).mp hunit).ne_zero
 

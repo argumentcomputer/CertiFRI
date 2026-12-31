@@ -155,7 +155,7 @@ theorem pend_spec {s : ChallengerState} (h : PendOk s) : Pend s (pend s) := by
 theorem finRange_four_drop (k : ℕ) (hk : k < 4) :
     (List.finRange 4).drop k = ⟨k, hk⟩ :: (List.finRange 4).drop (k + 1) := by
   rw [List.drop_eq_getElem_cons (by rw [List.length_finRange]; exact hk), List.getElem_finRange]
-  try rfl
+  rfl
 
 theorem pend_wordsState_succ (d : Digest) (k : ℕ) (hk1 : 1 ≤ k) (hk : k < 4) :
     Pend (wordsState d (k + 1)) (((List.finRange 4).drop (k + 1)).map (readWords d)) := by
@@ -381,7 +381,7 @@ theorem card_fun_uint64 (m : ℕ) : (Fintype.card (Fin m → UInt64) : ℝ) = (2
 theorem sum_fin_succ_uint64 (m : ℕ) (F : (Fin (m + 1) → UInt64) → ℝ) :
     ∑ q, F q = ∑ x : UInt64, ∑ q : Fin m → UInt64, F (Fin.cons x q) := by
   rw [← (Fin.consEquiv fun _ : Fin (m + 1) => UInt64).sum_comp, Fintype.sum_prod_type]
-  try rfl
+  rfl
 
 /-- **Feeding uniform words does not change the expectation**: summed over all `m` words fed to
 `w`, the expectation is `(2 ^ 64) ^ m` times that of `w`. -/
@@ -462,7 +462,7 @@ theorem expect_exec_le {α β : Type} (v : α → Rd β) (f : β → ℝ) (hf : 
     refine (ih (observeAll3 s o) (pend (observeAll3 s o)) l (pend_spec hok)
       (fr_observeAll3 hfr o)).trans (le_of_eq ?_)
     rw [eW_feed_pend_observeAll3 f ⟨p, hp⟩, pend_eq hp]
-    try rfl
+    rfl
   | read k ih =>
     intro s p l hp hfr
     rcases hp with ⟨hs, rfl⟩ | ⟨d, j, hj1, hj, rfl, rfl⟩
@@ -472,7 +472,7 @@ theorem expect_exec_le {α β : Type} (v : α → Rd β) (f : β → ℝ) (hf : 
           exec (k (readWords d 0)) (wordsState d 1) := by
         show (sampleWordC s).bind _ = _
         rw [sampleWordC_of_output_nil s hs, queryBind_bind]
-        try rfl
+        rfl
       rw [hexec, expect_queryBind_of_fresh hx]
       have hterm : ∀ d : Digest,
           expect (fun r l' => if HasBad badQ l' then 0 else eW f (feed (pend r.2) (v r.1)))
@@ -510,7 +510,7 @@ theorem expect_exec_le {α β : Type} (v : α → Rd β) (f : β → ℝ) (hf : 
       rw [hexec]
       refine (ih _ _ _ l (pend_wordsState_succ d j hj1 hj) hfr).trans (le_of_eq ?_)
       rw [finRange_four_drop j hj]
-      try rfl
+      rfl
 
 /-- **`ExecFreshBound` holds.** -/
 theorem execFreshBound : ExecFreshBound := by
@@ -572,7 +572,7 @@ theorem exec_keeps {α : Type} (Q : ByteArray → Prop) :
           exec (k (readWords d 0)) (wordsState d 1) := by
         show (sampleWordC s).bind _ = _
         rw [sampleWordC_of_output_nil s hs, queryBind_bind]
-        try rfl
+        rfl
       rw [hexec, outcome_queryBind_of_fresh hx] at hout
       obtain ⟨d, hd⟩ := hout
       have hb : ¬ badQ l (tq s.input) d := fun hb => hbad (hasBad_of_badQ hb hd.prefix)

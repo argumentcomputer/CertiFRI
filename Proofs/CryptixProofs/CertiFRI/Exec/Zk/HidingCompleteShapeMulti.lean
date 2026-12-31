@@ -45,7 +45,7 @@ theorem numPoints_ne_of_mem_hidingShape {F D : Type} (sys : System F D) (d : ℕ
   · rcases hm with ⟨_, _, _, rfl⟩ | ⟨_, _, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, _, _, rfl⟩ | rfl <;> simp
   · rcases hm with ⟨_, _, _, rfl⟩ | ⟨_, _, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, _, _, rfl⟩ | rfl |
       ⟨_, _, _, h⟩
-    all_goals try simp
+    all_goals simp
     split at h <;> (simp only [Option.some.injEq] at h; subst h; simp)
 
 /-- The shape check of a hiding proof does not read its opening proof. -/

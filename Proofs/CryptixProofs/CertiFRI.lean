@@ -873,3 +873,5 @@ import CryptixProofs.CertiFRI.P3.VerifyBytesWeakExtract
 import CryptixProofs.CertiFRI.P3.VerifyBytesCompactSingleExtract
 import CryptixProofs.CertiFRI.Audit128.BitsCorollaries
 import CryptixProofs.CertiFRI.Audit128.CompactWeakExtract
+import CryptixProofs.CertiFRI.Exec.Zk.V7ZkFp5Hvzk
+import CryptixProofs.CertiFRI.P3.GoldilocksExt5JohnsonPinnedInnerMulti

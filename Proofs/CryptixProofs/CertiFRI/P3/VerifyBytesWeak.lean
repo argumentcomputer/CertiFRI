@@ -147,7 +147,7 @@ theorem Profile.verifyBytesWith_mono {qlog qlog' : Circuit Goldilocks → ℕ}
   · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte, imp_self]
   simp only [hf, ↓reduceIte]
   cases decodeClaims claimsBytes <;> cases decodeMessages messagesBytes <;>
-    cases decodeBatch proofBytes <;> try simp only [imp_self]
+    cases decodeBatch proofBytes <;> simp only [imp_self]
   simp only [Bool.and_eq_true]
   exact fun h => ⟨⟨⟨h.1.1.1, Profile.verifyBatchWith_mono hq h.1.1.2⟩, h.1.2⟩, h.2⟩
 
@@ -169,7 +169,7 @@ theorem Profile.verifyBytesOfWith_mono {qlog qlog' : Circuit Goldilocks → ℕ}
   · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte, imp_self]
   simp only [hf, ↓reduceIte]
   cases decodeClaims claimsBytes <;> cases decodeMessages messagesBytes <;>
-    cases decodeBatch proofBytes <;> try simp only [imp_self]
+    cases decodeBatch proofBytes <;> simp only [imp_self]
   simp only [Bool.and_eq_true]
   refine fun h => ⟨⟨⟨h.1.1.1, ?_⟩, h.1.2⟩, h.2⟩
   have h' := h.1.1.2

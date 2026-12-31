@@ -85,7 +85,7 @@ theorem Profile.verifyBytesPinnedWith_mono {qlog qlog' : Circuit Goldilocks → 
   · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte, imp_self]
   simp only [hf, ↓reduceIte]
   cases decodeClaims claimsBytes <;> cases decodeMessages messagesBytes <;>
-    cases decodeBatchPinned proofBytes <;> try simp only [imp_self]
+    cases decodeBatchPinned proofBytes <;> simp only [imp_self]
   simp only [Bool.and_eq_true]
   exact fun h => ⟨⟨⟨h.1.1.1, Profile.verifyBatchPinnedWith_mono hq h.1.1.2⟩, h.1.2⟩, h.2⟩
 

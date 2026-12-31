@@ -228,8 +228,9 @@ theorem digest64_sponge_collision_at_255 {N : ℕ} (hN : N ≤ 2 ^ 255) :
     omega
   rw [div_le_div_iff₀ (by positivity) (by positivity)]
   have hr : ((3 * N ^ 2 * 8 : ℕ) : ℝ) ≤ ((3 * 2 * 2 ^ 512 : ℕ) : ℝ) := by exact_mod_cast hnat
-  push_cast at hr ⊢
-  linarith
+  simp only [Nat.cast_mul, Nat.cast_pow, Nat.cast_ofNat] at hr ⊢
+  generalize (2 : ℝ) ^ 512 = d at hr ⊢
+  linarith only [hr]
 
 /-- For 64-byte `BLAKE2b-512` at ANY `N ≤ 2 ^ 128` queries, the incremental-sponge
 classical collision term is at most `N / (4 * 2 ^ 128)` (in fact `≤ 3 * N / 2 ^ 385`),
@@ -242,19 +243,20 @@ theorem digest64_sponge_collision_le_quarter_128 {N : ℕ} (hN : N ≤ 2 ^ 128) 
   have hnat : 3 * N ^ 2 * (4 * 2 ^ 128) ≤ N * (2 * 2 ^ 512) := by
     have h6 : 6 * N ≤ 2 ^ 384 := by
       have h1 : 6 * N ≤ 6 * 2 ^ 128 := Nat.mul_le_mul_left 6 hN
-      have h2 : 6 * 2 ^ 128 ≤ 2 ^ 384 := by
-        calc 6 * 2 ^ 128 ≤ 2 ^ 3 * 2 ^ 128 := Nat.mul_le_mul_right _ (by decide)
-          _ = 2 ^ 131 := by rw [← pow_add]
-          _ ≤ 2 ^ 384 := Nat.pow_le_pow_right (by decide) (by decide)
-      exact h1.trans h2
+      have h2 (k : ℕ) (hk : 131 ≤ k) : 6 * 2 ^ 128 ≤ 2 ^ k := by
+        apply le_trans (Nat.mul_le_mul_right (2 ^ 128) (show 6 ≤ 2 ^ 3 by decide))
+        rw [← pow_add]
+        exact Nat.pow_le_pow_right (by decide) hk
+      exact h1.trans (h2 384 (by decide))
     calc 3 * N ^ 2 * (4 * 2 ^ 128) = N * (2 * (6 * N * 2 ^ 128)) := by ring
       _ ≤ N * (2 * (2 ^ 384 * 2 ^ 128)) :=
           Nat.mul_le_mul_left _ (Nat.mul_le_mul_left _ (Nat.mul_le_mul_right _ h6))
       _ = N * (2 * 2 ^ 512) := by rw [← pow_add]
   have hr : ((3 * N ^ 2 * (4 * 2 ^ 128) : ℕ) : ℝ) ≤ ((N * (2 * 2 ^ 512) : ℕ) : ℝ) := by
     exact_mod_cast hnat
-  push_cast at hr ⊢
-  linarith
+  simp only [Nat.cast_mul, Nat.cast_pow, Nat.cast_ofNat] at hr ⊢
+  generalize (2 : ℝ) ^ 512 = d at hr ⊢
+  linarith only [hr]
 
 /-- Arithmetic inequality on the generic BHT collision-ratio expression for a
 512-bit digest space (`|Digest64| = 2 ^ 512`): `Q ^ 3 / 2 ^ 512 ≤ 1 / 2 ^ 128`
@@ -271,8 +273,9 @@ theorem digest64_bht_quantum_collision_at_128 {Q : ℕ} (hQ : Q ≤ 2 ^ 128) :
     calc Q ^ 3 * 2 ^ 128 ≤ (2 ^ 128) ^ 3 * 2 ^ 128 := Nat.mul_le_mul_right _ hcube
       _ = 1 * 2 ^ 512 := by rw [one_mul, ← pow_mul, ← pow_add]
   have hr : ((Q ^ 3 * 2 ^ 128 : ℕ) : ℝ) ≤ ((1 * 2 ^ 512 : ℕ) : ℝ) := by exact_mod_cast hnat
-  push_cast at hr ⊢
-  linarith
+  simp only [Nat.cast_mul, Nat.cast_pow, Nat.cast_ofNat, Nat.cast_one] at hr ⊢
+  generalize (2 : ℝ) ^ 512 = d at hr ⊢
+  linarith only [hr]
 
 /-- Arithmetic inequality on the generic BHT collision-ratio expression for
 `|Digest64| = 2 ^ 512`: for all `Q ≤ 2 ^ 170`, `Q ^ 3 / 2 ^ 512 ≤ 1 / 4 < 1`
@@ -285,8 +288,9 @@ theorem digest64_bht_quantum_collision_at_170 {Q : ℕ} (hQ : Q ≤ 2 ^ 170) :
     have h512 : 2 ^ 512 = 4 * (2 ^ 170) ^ 3 := by rw [← pow_mul, show (4 : ℕ) = 2 ^ 2 from rfl, ← pow_add]
     omega
   have hr : ((Q ^ 3 * 4 : ℕ) : ℝ) ≤ ((1 * 2 ^ 512 : ℕ) : ℝ) := by exact_mod_cast hnat
-  push_cast at hr ⊢
-  linarith
+  simp only [Nat.cast_mul, Nat.cast_pow, Nat.cast_ofNat, Nat.cast_one] at hr ⊢
+  generalize (2 : ℝ) ^ 512 = d at hr ⊢
+  linarith only [hr]
 
 /-- Arithmetic inequality on the generic CNS (non-qRAM) collision-ratio
 expression for `|Digest64| = 2 ^ 512`: for all `Q ≤ 2 ^ 204`,
@@ -299,8 +303,9 @@ theorem digest64_cns_quantum_collision_at_204 {Q : ℕ} (hQ : Q ≤ 2 ^ 204) :
     have h1024 : (2 ^ 512) ^ 2 = 16 * (2 ^ 204) ^ 5 := by rw [← pow_mul, ← pow_mul, show (16 : ℕ) = 2 ^ 4 from rfl, ← pow_add]
     omega
   have hr : ((Q ^ 5 * 16 : ℕ) : ℝ) ≤ ((1 * (2 ^ 512) ^ 2 : ℕ) : ℝ) := by exact_mod_cast hnat
-  push_cast at hr ⊢
-  linarith
+  simp only [Nat.cast_mul, Nat.cast_pow, Nat.cast_ofNat, Nat.cast_one] at hr ⊢
+  generalize (2 : ℝ) ^ 512 = d at hr ⊢
+  linarith only [hr]
 
 /-- Arithmetic identity for the generic Grover preimage ratio on a 512-bit
 digest space: `Q ^ 2 / |Digest64| = (Q / 2 ^ 256) ^ 2` (pure arithmetic on

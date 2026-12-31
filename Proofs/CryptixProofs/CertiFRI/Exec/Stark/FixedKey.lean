@@ -371,7 +371,7 @@ theorem spongeLogHasher_compress_known {l : Log (SpongeMerkleAnswer Msg Chal A D
     {a b : Dig A D} {y : D} :
     (spongeLogHasher l).compress a b = .known y ↔
       ∃ a' b', a = .known a' ∧ b = .known b' ∧ spongeHashLookup l (.node a' b') = some y := by
-  cases a <;> cases b <;> try simp [spongeLogHasher]
+  cases a <;> cases b <;> simp [spongeLogHasher]
   next a' b' => cases spongeHashLookup l (.node a' b') <;> simp
 
 /-- A compression known to a log stays known to a longer log, with the same value, when its
@@ -705,7 +705,7 @@ theorem ifaceHasher_compress_known {I : HashIface X Y A D} {l : Log Y} {a b : Di
     (ifaceHasher I l).compress a b = .known y ↔
       ∃ a' b', a = .known a' ∧ b = .known b' ∧
         ∃ z, l.dlookup (I.nodeQ a' b') = some z ∧ I.ofNode a' b' z = y := by
-  cases a <;> cases b <;> try simp [ifaceHasher]
+  cases a <;> cases b <;> simp [ifaceHasher]
   next a' b' => cases l.dlookup (I.nodeQ a' b') <;> simp
 
 private theorem ifaceHashRows_mono {I : HashIface X Y A D} {l l' : Log Y} (hl : l <+: l')

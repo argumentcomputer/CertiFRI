@@ -481,7 +481,7 @@ theorem qdSpec_eq_circuit_qd (c : Circuit Goldilocks) :
 private theorem exec_p1_qd_loop {pc maxDeg sp : Nat} {pcs : Hop3Phase1ParseSubPcs}
     (hpcOrd : pc + 34 < Goldilocks.order)
     (hGt2 : 2 < maxDeg) (hLt1024 : maxDeg < 1024)
-    (hspLo : Ram.CALL_STACK_BASE ≤ sp) (hspHi : sp + 1 < Ram.CALL_STACK_BASE + 32)
+    (_hspLo : Ram.CALL_STACK_BASE ≤ sp) (_hspHi : sp + 1 < Ram.CALL_STACK_BASE + 32)
     (hSubs : Hop3Phase1ParseSubsCode prog pcs)
     (hcLoop : CodeAt prog pc
       (emitLoadAbs (Hop3ProdRam.t 11) ++ emitStoreR0Abs Ram.ARG0 ++
@@ -549,7 +549,8 @@ private theorem exec_p1_qd_loop {pc maxDeg sp : Nat} {pcs : Hop3Phase1ParseSubPc
         sta4.mem = memWrite (memWrite st.mem Ram.ARG0 (GoldilocksExt5.embed (Goldilocks.ofNat (2 ^ k))))
           Ram.ARG1 (GoldilocksExt5.embed (Goldilocks.ofNat (maxDeg - 1))) := by
       simp only [hq4, hq3, hq2, hq1, hq0, hT11,
-        memWrite_ne (show Hop3ProdRam.t 12 ≠ Ram.ARG0 by decide), hT12, and_self]
+        memWrite_ne (show Hop3ProdRam.t 12 ≠ Ram.ARG0 by decide), hT12]
+      exact ⟨trivial, rfl⟩
     have hArg0_4 : (sta4.mem Ram.ARG0).c0.toNat = 2 ^ k := by
       rw [hm4.2, memWrite_ne (by decide), memWrite_same]
       exact gl_toNat_ofNat_of_lt (lt_ord_p1 (by omega))
@@ -1134,7 +1135,8 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
       std6.mem = memWrite std3.mem (Hop3ProdRam.t 11) (GoldilocksExt5.embed (Goldilocks.ofNat 1)) := by
     have hT10_3 : std3.mem (Hop3ProdRam.t 10) = GoldilocksExt5.embed (Goldilocks.ofNat maxDeg) := by
       rw [hmd3', memWrite_ne (hCmNeT _ (by decide) 10).symm, hFrd2 _ ⟨by decide, by decide⟩, hmd1, memWrite_same, gl_ofNat_toNat]
-    simp only [hqd6, hqd5, hqd4, memWrite_ne (show Hop3ProdRam.t 10 ≠ Hop3ProdRam.t 11 by decide), hT10_3, and_self]
+    simp only [hqd6, hqd5, hqd4, memWrite_ne (show Hop3ProdRam.t 10 ≠ Hop3ProdRam.t 11 by decide), hT10_3]
+    exact ⟨rfl, trivial⟩
   have hAtQdDone : ∃ fQ stQ, fQ < fd6 ∧ std6.step < stQ.step ∧ stQ.pc = pc + 351 ∧
       stQ.mem (Hop3ProdRam.t 11) = GoldilocksExt5.embed (Goldilocks.ofNat (qdSpec maxDeg)) ∧
       stQ.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧

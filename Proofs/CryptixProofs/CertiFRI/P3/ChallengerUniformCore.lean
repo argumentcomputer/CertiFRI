@@ -43,12 +43,17 @@ exact; the probabilities against a random oracle are in
 namespace Cryptix.CertiFRI.P3.ChallengerUniform
 
 open Goldilocks
+
+-- The audited signatures quantify over every finite enumeration of UInt64.
+-- Keep that binder on these declarations, including where a default exists.
+set_option linter.concreteInstances false in
 /-- The words that are not canonical. -/
 def noncanonical [Fintype UInt64] : Finset UInt64 :=
   Finset.univ.filter fun w => order ≤ w.toNat
 
 theorem order_add : order + (2 ^ 32 - 1) = 2 ^ 64 := by decide
 
+set_option linter.concreteInstances false in
 theorem card_uint64 [Fintype UInt64] : Fintype.card UInt64 = 2 ^ 64 := by
   rw [← Finset.card_univ]
   rw [Finset.card_nbij' (s := Finset.univ) (t := Finset.range (2 ^ 64)) UInt64.toNat UInt64.ofNat
@@ -57,6 +62,7 @@ theorem card_uint64 [Fintype UInt64] : Fintype.card UInt64 = 2 ^ 64 := by
     (fun n hn => UInt64.toNat_ofNat_of_lt' (Finset.mem_range.mp hn))]
   exact Finset.card_range _
 
+set_option linter.concreteInstances false in
 /-- Among the `2 ^ 64` words, `2 ^ 32 - 1` are at least the order. -/
 theorem card_noncanonical [Fintype UInt64] : (noncanonical).card = 2 ^ 32 - 1 := by
   unfold noncanonical
@@ -72,6 +78,7 @@ theorem card_noncanonical [Fintype UInt64] : (noncanonical).card = 2 ^ 32 - 1 :=
   rw [Nat.card_Ico]
   decide
 
+set_option linter.concreteInstances false in
 /-- Among the `2 ^ 64` words, `p` are canonical. -/
 theorem card_canonical [Fintype UInt64] :
     (Finset.univ.filter fun w : UInt64 => (ofCanonical? w).isSome).card = order := by
@@ -86,6 +93,7 @@ theorem card_canonical [Fintype UInt64] :
   have := order_add
   omega
 
+set_option linter.concreteInstances false in
 /-- Each element has exactly one canonical word. -/
 theorem card_preimage [Fintype UInt64] (a : Goldilocks) :
     (Finset.univ.filter fun w : UInt64 => ofCanonical? w = some a).card = 1 := by

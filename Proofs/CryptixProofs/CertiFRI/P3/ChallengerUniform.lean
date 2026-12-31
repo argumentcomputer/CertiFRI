@@ -135,11 +135,15 @@ theorem freshFrom_of_outcome_rejectM :
 
 /-! ## Probabilities -/
 
+-- The audited signatures quantify over every finite enumeration of UInt64.
+-- Keep that binder on these declarations, including where a default exists.
+set_option linter.concreteInstances false in
 theorem card_wordAns [Fintype UInt64] (i : ℕ) : (Fintype.card (WordAns i) : ℝ) = 2 ^ 64 := by
   show (Fintype.card UInt64 : ℝ) = 2 ^ 64
   rw [card_uint64]
   norm_num
 
+set_option linter.concreteInstances false in
 theorem card_noncanonical_real [Fintype UInt64] :
     ((Finset.univ.filter fun w : UInt64 => Goldilocks.order ≤ w.toNat).card : ℝ) = 2 ^ 32 - 1 := by
   have h : (Finset.univ.filter fun w : UInt64 => Goldilocks.order ≤ w.toNat).card = 2 ^ 32 - 1 :=
@@ -147,6 +151,7 @@ theorem card_noncanonical_real [Fintype UInt64] :
   rw [h]
   norm_num
 
+set_option linter.concreteInstances false in
 /-- From a log fresh from `i`, rejection sampling returns a given element with
 probability exactly `acceptProb n`. -/
 theorem prob_rejectM_some [Fintype UInt64] (a : Goldilocks) :
@@ -192,6 +197,7 @@ theorem prob_rejectM_some [Fintype UInt64] (a : Goldilocks) :
       Finset.sum_ite, Finset.sum_const_zero, add_zero, Finset.sum_const, nsmul_eq_mul,
       card_noncanonical_real, card_wordAns, acceptProb]
 
+set_option linter.concreteInstances false in
 /-- From a log fresh from `i`, rejection sampling fails with probability
 `rejectProb n`. -/
 theorem prob_rejectM_none [Fintype UInt64] :
@@ -227,6 +233,7 @@ theorem prob_rejectM_none [Fintype UInt64] :
     simp only [hy, Finset.sum_ite, Finset.sum_const_zero, add_zero, Finset.sum_const,
       nsmul_eq_mul, card_noncanonical_real, card_wordAns, rejectProb]
 
+set_option linter.concreteInstances false in
 /-- The union bound over a finite set of elements. -/
 theorem prob_exists_mem_le {α β : Type} [DecidableEq β] [Fintype UInt64]
     (c : OracleComp WordAns α) (l : Log WordAns) (P : β → α → Prop) (S : Finset β) :
@@ -245,6 +252,7 @@ theorem prob_exists_mem_le {α β : Type} [DecidableEq β] [Fintype UInt64]
     · exact Or.inl hP
     · exact Or.inr ⟨b', hS, hP⟩
 
+set_option linter.concreteInstances false in
 /-- From a log fresh from `i`, rejection sampling returns an element of `S`
 with probability at most `|S| / p`. -/
 theorem prob_rejectM_mem_le [Fintype UInt64] (S : Finset Goldilocks) (n i : ℕ)
@@ -256,6 +264,7 @@ theorem prob_rejectM_mem_le [Fintype UInt64] (S : Finset Goldilocks) (n i : ℕ)
   rw [div_eq_mul_one_div]
   exact mul_le_mul_of_nonneg_left (acceptProb_le n) (Nat.cast_nonneg _)
 
+set_option linter.concreteInstances false in
 /-- The probability of an event after rejection sampling, when every accepted
 element other than `c` leads to probability zero and `c` to probability `H`
 from any log fresh from the returned position. -/
@@ -281,6 +290,7 @@ theorem prob_bind_rejectM [Fintype UInt64] {β : Type} (E : β → Log WordAns �
   refine expect_congr_of_outcome fun r l' _ => ?_
   by_cases h : r.map Prod.fst = some c <;> simp [h]
 
+set_option linter.concreteInstances false in
 /-- From a log fresh from `i`, sampling a cubic-extension element returns a
 given element with probability `acceptProb n ^ 3`. -/
 theorem prob_ext3M_some [Fintype UInt64] (e : GoldilocksExt3) (n i : ℕ) (l : Log WordAns)
@@ -305,6 +315,7 @@ theorem prob_ext3M_some [Fintype UInt64] (e : GoldilocksExt3) (n i : ℕ) (l : L
   obtain ⟨e₀, e₁, e₂⟩ := e
   by_cases h₀ : b₀ = e₀ <;> by_cases h₁ : b₁ = e₁ <;> by_cases h₂ : b₂ = e₂ <;> simp [h₀, h₁, h₂]
 
+set_option linter.concreteInstances false in
 /-- From a log fresh from `i`, sampling a cubic-extension element lands in `S`
 with probability at most `|S| / p ^ 3`. -/
 theorem prob_ext3M_mem_le [Fintype UInt64] (S : Finset GoldilocksExt3) (n i : ℕ)

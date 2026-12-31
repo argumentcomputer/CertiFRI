@@ -25,7 +25,7 @@ theorem powFail_le_exp (W b : ℕ) (hb : b ≤ 64) :
     calc (1 - 1 / 2 ^ b : ℝ) ^ W ≤ Real.exp (-(1 / 2 ^ b)) ^ W :=
           pow_le_pow_left₀ h0 (Real.one_sub_le_exp_neg _) W
       _ = Real.exp (-((W : ℝ) / 2 ^ b)) := by
-          rw [← Real.exp_nat_mul]
+          rw [← Real.exp_natCast_mul]
           congr 1
           ring
 
@@ -36,7 +36,7 @@ theorem exp_neg_nat_le (n : ℕ) : Real.exp (-(n : ℝ)) ≤ 1 / 2 ^ n := by
     linarith
   have hpow : (2 : ℝ) ^ n ≤ Real.exp n := by
     calc (2 : ℝ) ^ n ≤ Real.exp 1 ^ n := pow_le_pow_left₀ (by norm_num) h2 n
-      _ = Real.exp n := by rw [← Real.exp_nat_mul, mul_one]
+      _ = Real.exp n := by rw [← Real.exp_natCast_mul, mul_one]
   rw [Real.exp_neg, one_div]
   exact inv_anti₀ (by positivity) hpow
 

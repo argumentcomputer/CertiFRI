@@ -245,7 +245,7 @@ theorem fqp_sampleBaseWithOC (hw : WOkC W pre) :
         | some a => .pure (some (a, p.2))
         | none => sampleBaseWithO sep n p.2 := by
       simp only [sampleBaseWithO, hs.ex, Bool.false_eq_true, ↓reduceIte]
-      try rfl
+      rfl
     rw [e]
     rcases hok with ⟨hout, hn⟩ | ⟨d, k, hk, rfl, hb⟩
     · refine (fqp_sampleBytes8_nilC hw hl hs hout).bind fun p l₁ hp => ?_

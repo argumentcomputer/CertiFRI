@@ -593,9 +593,9 @@ noncomputable def toTriv (k D_X L_Y D_Z : ℕ) :
         C (monomial q.1.1.1 (monomial q.1.2 (a * c q))) * X ^ q.1.1.2 =
         a • (C (monomial q.1.1.1 (monomial q.1.2 (c q))) * X ^ q.1.1.2) := by
       intro q
-      apply Polynomial.ext; intro j
-      apply Polynomial.ext; intro i
-      apply Polynomial.ext; intro s
+      apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro j
+      apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro i
+      apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro s
       simp only [AddMonoidAlgebra.coeff_smul_apply, smul_eq_mul, Polynomial.coeff_C_mul_X_pow]
       by_cases hj : j = q.1.1.2
       · simp only [hj, ↓reduceIte, Polynomial.coeff_monomial, Finsupp.single_apply]
@@ -660,8 +660,8 @@ theorem toTriv_natDegree_le (k D_X L_Y D_Z : ℕ)
     (c : monomialPairs k D_X L_Y ×ˢ Finset.range (D_Z + 1) → F) :
     (toTriv k D_X L_Y D_Z c).natDegree ≤ L_Y := by
   refine Polynomial.natDegree_le_iff_coeff_eq_zero.mpr fun j hj => ?_
-  apply Polynomial.ext; intro i
-  apply Polynomial.ext; intro s
+  apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro i
+  apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro s
   rw [coeff_coeff_coeff_toTriv, coeff_zero, coeff_zero, dite_eq_right]
   intro hmem
   have h1 := (Finset.mem_product.mp hmem).1
@@ -674,7 +674,7 @@ theorem toTriv_maxXDeg_le (k D_X L_Y D_Z : ℕ)
   rw [maxXDeg_le_iff]
   intro j
   refine Polynomial.natDegree_le_iff_coeff_eq_zero.mpr fun i hi => ?_
-  apply Polynomial.ext; intro s
+  apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro s
   rw [coeff_coeff_coeff_toTriv, coeff_zero, dite_eq_right]
   intro hmem
   have h1 := (Finset.mem_product.mp hmem).1
@@ -698,7 +698,7 @@ theorem toTriv_evalZBiv_hasWeightedDegLE (k D_X L_Y D_Z : ℕ)
   intro j i hgt
   rw [evalZBiv, coeff_coeff_mapBivHom]
   have h0 : ((toTriv k D_X L_Y D_Z c).coeff j).coeff i = 0 := by
-    apply Polynomial.ext; intro s
+    apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro s
     rw [coeff_coeff_coeff_toTriv, coeff_zero, dite_eq_right]
     intro hmem
     have h1 := (Finset.mem_product.mp hmem).1
@@ -784,10 +784,10 @@ noncomputable def evalHasseZ [DecidableEq F] {m : ℕ} (D : Finset F) (u : Fin m
     have hsmul : ∀ (Q : ((F[X])[X])[X]),
         a • Q = C (C (C a)) * Q := by
       intro Q
-      apply Polynomial.ext; intro j
-      apply Polynomial.ext; intro i
-      apply Polynomial.ext; intro s
-      simp [Polynomial.coeff_smul, Polynomial.coeff_C_mul]
+      apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro j
+      apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro i
+      apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro s
+      simp [Polynomial.coeff_C_mul]
     rw [hsmul]
     have hsh : shiftBivRing (C q.1.1.1) (curveWordZ u q.1.1.1) (C (C (C a)) * toTriv k D_X L_Y D_Z c) =
         C (C (C a)) * shiftBivRing (C q.1.1.1) (curveWordZ u q.1.1.1) (toTriv k D_X L_Y D_Z c) := by
@@ -908,7 +908,7 @@ theorem exists_gs_poly_curve_lowZDeg [DecidableEq F] (D : Finset F) (d A m : ℕ
   have hQvanZ : ∀ x ∈ D, ∀ a b : ℕ, a + b < r →
       ((shiftBivRing (C x) (curveWordZ u x) Q).coeff b).coeff a = 0 := by
     intro x hx a b hab
-    apply Polynomial.ext; intro s
+    apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro s
     rw [coeff_zero]
     by_cases hs : s ≤ D_Z + (m - 1) * L_Y
     · have hmem : ((x, (a, b)), s) ∈ (D ×ˢ multPairs r) ×ˢ Finset.range (D_Z + (m - 1) * L_Y + 1) := by
@@ -1439,7 +1439,7 @@ theorem extract_correlated_tuple_of_pair
   have hlcE_ne : toE_Z H.leadingCoeff ≠ 0 :=
     fun h => hHlc_ne (htoE_Z_inj (h.trans (map_zero _).symm))
   have hraw_map_zero : (henselResidualRaw Rs b D₀ d).map toE = 0 := by
-    apply Polynomial.ext; intro q
+    apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro q
     rw [Polynomial.coeff_map, coeff_zero]
     have hres0 := hres_zero q
     obtain ⟨qq, hqq⟩ := pseudoRem_sub_dvd H (Rs.natDegree * H.natDegree) ((henselResidualRaw Rs b D₀ d).coeff q)
@@ -1571,7 +1571,7 @@ theorem extract_correlated_tuple_of_pair
             simpa [R_x, Polynomial.coeff_map] using this
           choose qf hqf using hall
           refine ⟨∑ j ∈ Finset.range (R.natDegree + 1), monomial j (qf j), ?_⟩
-          apply Polynomial.ext; intro j
+          apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro j
           rw [Polynomial.coeff_C_mul, Polynomial.finsetSum_coeff]
           simp_rw [Polynomial.coeff_monomial]
           by_cases hj : j ≤ R.natDegree
@@ -1613,7 +1613,7 @@ theorem extract_correlated_tuple_of_pair
         exact absurd (Finset.min'_le _ j hmem) (not_le_of_gt hj)
       set S_x_sh : (F[X])[X] := ∑ j ∈ Finset.range (R_x_sh.natDegree + 1), monomial j (R_x_sh.coeff (j + μ))
       have hRx_sh_fac : R_x_sh = X ^ μ * S_x_sh := by
-        apply Polynomial.ext; intro j
+        apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro j
         rw [Polynomial.coeff_X_pow_mul']
         by_cases hj : μ ≤ j
         · rw [ite_eq_left hj]
@@ -1959,7 +1959,7 @@ theorem extract_correlated_tuple_of_pair
       hP_E_scaled, hV_shift_E, sub_self]
   have hdiff_β : mapEvalZT β ((pOf β).eval x₀)
       (henselScaledPoly b D₀ d - C (C (D₀ ^ (2 * d))) * V_shift) = 0 := by
-    apply Polynomial.ext; intro s
+    apply AddMonoidAlgebra.ext; apply Finsupp.ext; intro s
     rw [mapEvalZT, Polynomial.coe_mapRingHom, Polynomial.coeff_map, coeff_zero]
     have hcoeff_E : toE ((henselScaledPoly b D₀ d - C (C (D₀ ^ (2 * d))) * V_shift).coeff s) = 0 := by
       have h := congrArg (fun f : E[X] => f.coeff s) hdiff_E
@@ -2213,7 +2213,7 @@ theorem curveListCA_main_case {p : ℕ} [CharP F p]
           Nat.add_le_add hlc_sum_le (Nat.mul_le_mul_right D_X (Nat.mul_le_mul_left 2 hR_sum_degY))
       _ = (2 * L_Y + 1) * D_X := by ring
   have hgoodX_ne : (G \ badX_all).Nonempty := by
-    rw [Finset.nonempty_iff_ne_empty]
+    rw [← Finset.ne_empty_iff_nonempty]
     intro hempty
     have hsub : G ⊆ badX_all := Finset.sdiff_eq_empty_iff_subset.mp hempty
     have := (Finset.card_le_card hsub).trans hbadX_all_le

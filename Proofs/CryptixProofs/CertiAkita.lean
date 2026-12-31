@@ -19,6 +19,12 @@ import CryptixProofs.CertiAkita.DisclosureBound
 import CryptixProofs.CertiAkita.QuadraticRootAudit
 import CryptixProofs.CertiAkita.ReadoutBridgeAudit
 import CryptixProofs.CertiAkita.AuditComposition
+import CryptixProofs.CertiAkita.QuadraticResponseAudit
+import CryptixProofs.CertiAkita.PairedAudit
+import CryptixProofs.CertiAkita.WeightedAlgebraAudit
+import CryptixProofs.CertiAkita.WeightedRecorderLinkAudit
+import CryptixProofs.CertiAkita.WeightedStepsAudit
+import CryptixProofs.CertiAkita.WeightedUpdateAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

@@ -28,27 +28,6 @@ open Cryptix.CertiWHIR.Hop3Air
 open Cryptix.CertiWHIR.Exec.Ext5AirSound
 open Cryptix.CertiWHIR.Exec.Hop4AirSound
 
-/- Exact circuit metadata offsets inside `circ_meta[16 * ci + off]`, matching
-`whir-prover/src/hop3_v7_aggr_air.rs:640-657` 1-for-1. -/
-namespace CmOff
-def MAIN_W     : Nat := 0
-def PREP_W     : Nat := 1
-def PREP_H     : Nat := 2
-def MAX_DEG    : Nat := 3
-def LKP_GSIZE  : Nat := 4
-def NODE_OFF   : Nat := 5
-def NODE_LEN   : Nat := 6
-def LKP_PREF   : Nat := 7
-def ZERO_OFF   : Nat := 8
-def ZERO_LEN   : Nat := 9
-def LKP_OFF    : Nat := 10
-def LKP_LEN    : Nat := 11
-def PREP_IDX   : Nat := 12
-def USER_MAX   : Nat := 13
-def PREP_LOG_H : Nat := 14
-def QD         : Nat := 15
-end CmOff
-
 /-- Exact `Node Goldilocks` tag code matching `v7VkDigestPreimage` (`Hop3Air.lean:251-262`). -/
 def v7NodeTag : Node Goldilocks → Nat
   | .const _      => 0

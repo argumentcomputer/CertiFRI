@@ -1,4 +1,4 @@
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1Entry
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1Composed
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 
 /-! Check the canonical bytes of the production Hop 3 program and the
@@ -39,7 +39,8 @@ private def controls (prog : Array VmInstr) (bs : ByteArray) : IO Unit := do
   for (pc, code) in [(6461, Observe.main), (Observe.observePc, Observe.observeVal),
       (Observe.beginPc, Observe.beginStream),
       (Observe.digestPc, emitSubB2PushDigestH b2.pushU32WPc),
-      (1160, Entry.main), (7163, Sample.main), (21461, Sample.readState), (24311, Sample.flush),
+      (1160, Entry.main), (1791, Nodes.main), (2359, Zeros.main),
+      (2562, Lookups.main), (2847, Widths.main), (7163, Sample.main), (21461, Sample.readState), (24311, Sample.flush),
       (24368, Sample.squeeze), (24486, Sample.sampleU64), (24533, Sample.sampleBase),
       (24578, Sample.sampleExt), (6917, ClaimRows.main), (6706, Header.main), (7038, Messages.main), (6498, Shape.main), (6482, ObserveVk.main), (ObserveVk.digestObserverPc, ObserveVk.digestObserver),
       (3624, emitPhase1VkHash 3624 b2), (4463, emitPhase1VkAuth 4463 b2)] do
@@ -71,11 +72,13 @@ def main (args : List String) : IO Unit := do
   unless checkHeader prog do throw (IO.userError "header block mismatch")
   unless checkClaimRows prog do throw (IO.userError "claim rows block mismatch")
   unless checkFirst prog do throw (IO.userError "first message execution blocks mismatch")
-  unless checkEntry prog do
-    for (ins,i) in Entry.main.zipIdx do
-      if prog[1160+i]? != some ins then
-        throw (IO.userError s!"entry mismatch at {1160+i} expected {repr ins}, got {repr prog[1160+i]?}")
-    throw (IO.userError "entry check mismatch")
+  unless checkWidths prog do
+    for (pc,code) in [(1160, Entry.main), (1791, Nodes.main), (2359, Zeros.main),
+        (2562, Lookups.main), (2847, Widths.main)] do
+      for (ins,i) in code.zipIdx do
+        if prog[pc+i]? != some ins then
+          throw (IO.userError s!"circuit mismatch at {pc+i} expected {repr ins}, got {repr prog[pc+i]?}")
+    throw (IO.userError "circuit decoder check failed")
   unless checkSample prog do
     for (pc, code) in [(7163, Sample.main), (21461, Sample.readState), (24311, Sample.flush),
         (24368, Sample.squeeze), (24486, Sample.sampleU64), (24533, Sample.sampleBase),
@@ -86,5 +89,5 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "sample block mismatch")
   controls prog bs
   IO.println s!"OK Hop 3 production ROM, {prog.size} instructions, {bs.size} bytes, \
-    {mainCode.length} phase instructions, 165 initializer instructions, 631 decoder instructions, VK authentication, \
+    {mainCode.length} phase instructions, 165 initializer instructions, 631 header, 568 node, 203 zero, 285 lookup and 175 width instructions, VK authentication, \
     first batch observations, challenge sampler blocks and all controls"

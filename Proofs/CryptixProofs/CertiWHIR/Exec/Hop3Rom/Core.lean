@@ -1178,23 +1178,43 @@ def APP_BASE      : Nat := 224
 end StdRam
 
 -- Circuit metadata field offsets (`circ_meta[16 * ci + CM_*]`).
-namespace CircMeta
+namespace CmOff
 def MAIN_W     : Nat := 0
 def PREP_W     : Nat := 1
 def PREP_H     : Nat := 2
-def PREP_LOG_H : Nat := 3
-def PREP_IDX   : Nat := 4
-def MAX_DEG    : Nat := 5
-def QD         : Nat := 6
-def LKP_GSIZE  : Nat := 7
-def LKP_PREF   : Nat := 8
-def USER_MAX   : Nat := 9
-def NODE_OFF   : Nat := 10
-def NODE_LEN   : Nat := 11
-def ZERO_OFF   : Nat := 12
-def ZERO_LEN   : Nat := 13
-def LKP_OFF    : Nat := 14
-def LKP_LEN    : Nat := 15
+def MAX_DEG    : Nat := 3
+def LKP_GSIZE  : Nat := 4
+def NODE_OFF   : Nat := 5
+def NODE_LEN   : Nat := 6
+def LKP_PREF   : Nat := 7
+def ZERO_OFF   : Nat := 8
+def ZERO_LEN   : Nat := 9
+def LKP_OFF    : Nat := 10
+def LKP_LEN    : Nat := 11
+def PREP_IDX   : Nat := 12
+def USER_MAX   : Nat := 13
+def PREP_LOG_H : Nat := 14
+def QD         : Nat := 15
+end CmOff
+
+-- Keep the former names as aliases to the layout checked against the ROM.
+namespace CircMeta
+abbrev MAIN_W := CmOff.MAIN_W
+abbrev PREP_W := CmOff.PREP_W
+abbrev PREP_H := CmOff.PREP_H
+abbrev MAX_DEG := CmOff.MAX_DEG
+abbrev LKP_GSIZE := CmOff.LKP_GSIZE
+abbrev NODE_OFF := CmOff.NODE_OFF
+abbrev NODE_LEN := CmOff.NODE_LEN
+abbrev LKP_PREF := CmOff.LKP_PREF
+abbrev ZERO_OFF := CmOff.ZERO_OFF
+abbrev ZERO_LEN := CmOff.ZERO_LEN
+abbrev LKP_OFF := CmOff.LKP_OFF
+abbrev LKP_LEN := CmOff.LKP_LEN
+abbrev PREP_IDX := CmOff.PREP_IDX
+abbrev USER_MAX := CmOff.USER_MAX
+abbrev PREP_LOG_H := CmOff.PREP_LOG_H
+abbrev QD := CmOff.QD
 end CircMeta
 
 -- Exact production `CDHZ25` `Hop 3` RAM address map (`Hop3RamLayout::new(true)`, `memSize = 36662`).

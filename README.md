@@ -128,8 +128,10 @@ The [physical oracle certificate](docs/certiakita-physical.md) shares one
 byte table across both Merkle backends, the batch challenger and APQ2.
 The [five-draw certificate](docs/certiakita-prefix.md) bounds sampler
 exhaustion and the transitions through ζ. It splits the remaining
-opening probability into five disjoint events. Their bounds, the
-matrix assumption and single-proof compression remain open. The separate
+opening probability into five disjoint events. The [recorded-history
+proof](docs/certiakita-recorded.md) bounds three of these. Row
+authentication, the matrix assumption and single-proof compression
+remain open. The separate
 [joint extraction proof](docs/certiakita-shell.md#joint-coordinates-and-the-repetition-budget)
 quantifies the cost of recovering all blocks at a site.
 
@@ -146,6 +148,11 @@ and parses the full 68,826-byte Rust proof, including its terminal response.
 Full upstream verification, binding and knowledge soundness remain open.
 See the [proof map](docs/certiakita-plan.md), [Ix 0.7 routes](docs/certiakita-ix-0.7.md)
 and [requirements for QROM certification](docs/certiakita-qrom.md).
+
+The [Route A CPU benchmark](docs/certiakita-cpu-route.md) measures
+actual fixed-C witness tapes and the AIR on a smaller fixture. See
+the [Ix 0.6 handoff](docs/certiakita-ix-0.6-handoff.md) for the shared
+verifier checks and direct fixed-C capacity limits.
 
 The [optional CUDA benchmark](akita-gpu/README.md) generates complete
 single-polynomial fp128 commitments and openings at 14, 20, 24, 26 and

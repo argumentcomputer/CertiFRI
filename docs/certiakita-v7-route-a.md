@@ -3,8 +3,9 @@
 The [physical byte-oracle proof](certiakita-physical.md) derives
 the real execution and bounds sampler exhaustion. The subsequent
 [five-draw proof](certiakita-prefix.md) reduces the one-shard live
-v7 term to five disjoint opening events. The two independent-bank
-results below are retained.
+v7 term to five disjoint opening events. The [recorded-history
+theorem](certiakita-recorded.md) then bounds the tensor, fold and
+query terms. The two independent-bank results below are retained.
 
 The [base theorem](../scripts/akita-ixcc/CheckV7Certificate.lean) is
 `Ix.Cert.Akita.Binding.Direct.Game.accepted`. Its premise is acceptance
@@ -72,7 +73,8 @@ proof. This check supplies neither that proof nor a fixed-C key.
 
 ### Checking a theorem environment
 
-Use `--export-prefix` for the five-draw theorem, `--export-physical` for
+Use `--export-recorded` for the full challenge reduction,
+`--export-prefix` for the five-draw theorem, `--export-physical` for
 its predecessor, `--export-theorem` for the combined theorem or
 `--export-base` for the base theorem. Exit 5 after successful export signals that independent
 pin review is pending. The default builds the compiler in the chosen
@@ -81,7 +83,7 @@ absolute path of a trusted compiler from the same Ix sources.
 
 ```sh
 rc=0
-scripts/akita-ixcc/check-v7-route-a.sh "$IX_ROOT" --export-prefix "$NEW_DIR" || rc=$?
+scripts/akita-ixcc/check-v7-route-a.sh "$IX_ROOT" --export-recorded "$NEW_DIR" || rc=$?
 test "$rc" = 5 || exit 1
 python3 -B scripts/akita-ixcc/build-native-checkers.py "$IX_ROOT" "$CHECKERS"
 ulimit -s 262144
@@ -245,10 +247,10 @@ proof from that auxiliary description.
 
 ## Remaining release gates
 
-1. Bound the [five physical PCS events](certiakita-prefix.md#the-opening-events)
-   on one common interpretation of committed rows. Include quantum
-   authentication of both sets of Merkle openings and the actual shared
-   counter streams for the tensor, folds, grinding and query indices.
+1. Bound the [remaining two row events](certiakita-recorded.md#remaining-row-problem)
+   on one common interpretation of committed rows. The isolated physical
+   challenge estimates cover tensor, folding, grinding and index draws.
+   Complete the joint Merkle readout argument at its actual call count.
 2. Prove the complete inner verification in the outer relation, including
    the connection to the intended Ix statement. Exercise a positive
    deployment proof with authenticated keys.

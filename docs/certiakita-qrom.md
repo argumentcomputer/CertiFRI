@@ -1,7 +1,8 @@
 # CertiAkita and the 128-bit QROM proof target
 
-See the [single-shard v7 theorem](certiakita-prefix.md) for the first
-five physical fields, exact opening terms and full address cost.
+See the [recorded-history theorem](certiakita-recorded.md) for the
+full physical challenge path, row residual and address cost, and
+the [five-draw comparison](certiakita-prefix.md) for its opening terms.
 It refines the [byte-oracle reduction](certiakita-physical.md) with
 its simultaneous sampler bound. The [fixed-key comparison](certiakita-v7-route-a.md)
 details the independently addressed bank model. The

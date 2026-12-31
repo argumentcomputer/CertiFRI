@@ -1,5 +1,10 @@
 # CertiAkita through the first five physical draws
 
+The [recorded-history theorem](certiakita-recorded.md) now bounds
+three of the five terms below. This page describes the intermediate
+five-draw result. The terminal proof uses a smaller agreement
+threshold for blowup eight to pay for all possible depths.
+
 [Prefix.accepted_receipt](../scripts/akita-ixcc/CheckV7PrefixCertificate.lean)
 starts with the Ix 0.7 verifier's actual decision on the policy,
 bounds, key, original claim bytes, v7 envelope and APQ2 packet.
@@ -151,11 +156,10 @@ are checked separately from the exported admission theorem.
   the recorded absorb inputs and the fixed complement. It cannot
   choose the predicate after reading the target row.
 
-Reconstruction through the opening values, tensor draws and
-commitment loop remains open. Different possible history lengths
-also require a simultaneous proof or a summed budget. The single
-history estimate alone cannot be deducted from the full opening
-allowance.
+The single-history estimate alone cannot be deducted from the full
+opening allowance. [The all-depth proof](../Proofs/CryptixProofs/CertiAkita/V7RecordQueries.lean)
+separately reconstructs the values, tensor draws and commitment loop,
+then sums the tighter budget across all possible lengths.
 
 ## Address sizes and the processor
 

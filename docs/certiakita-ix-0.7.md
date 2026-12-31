@@ -7,6 +7,9 @@ The [physical-address extension](certiakita-physical.md) models the
 deployed byte transcript, including the shared squeeze buffer.
 The [single-shard proof through ζ](certiakita-prefix.md) prices the
 first five extension draws and isolates the remaining PCS events.
+The [recorded-history theorem](certiakita-recorded.md) charges the
+remaining field and index tests. The [CPU benchmark](certiakita-cpu-route.md)
+measures both a real fixed-C root and a smaller AIR fixture.
 
 ## Agreed design
 

@@ -201,9 +201,13 @@ numerical ceiling without any adversary queries.
 | 136 | 949,900 | 18,446,744,073,708,601,615 |
 
 The [contiguous sampler](../Proofs/CryptixProofs/CertiAkita/V7DuplexReplay.lean)
-replays variable-stride field draws, tensor weights, PoW and indices
-for a matched squeeze. Assign the number of fields per logical address
-before the game. The [joint proof](../scripts/akita-ixcc/CheckV7PackedJoint.lean)
+assigns a field-slot capacity to each logical address before the game.
+The number of words consumed depends on rejection. For a matched live
+squeeze with 32 slots and a fresh field counter, a fitting tensor
+schedule either matches both weight arrays or incurs the bank rejection
+event. A separate zero-slot squeeze with a fresh bit counter after the
+witness observation reproduces the 28-bit PoW check and query indices.
+The [joint proof](../scripts/akita-ixcc/CheckV7PackedJoint.lean)
 charges two calls to simulate each indexed query for the v7 bound.
 For this layout use `N = 2Q + Checked.usage sys bounds + 101` throughout
 the probability bound and matrix allowance. At 187 queries the exact

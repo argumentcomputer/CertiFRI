@@ -1,4 +1,4 @@
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3ExtObserve
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3LookupPayload
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1System
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 
@@ -37,7 +37,8 @@ private def controls (prog : Array VmInstr) (bs : ByteArray) : IO Unit := do
       b2.pushBytePc, b2.pushU32WPc, b2.pushValPc, b2.pushU32Pc, b2.pushDigPc, b2.finPc, b2.ltBoolPc] do
     let altered := prog.set! pc { prog[pc]! with a0 := prog[pc]!.a0 ^^^ 1 }
     if checkCalls altered then throw (IO.userError s!"altered subroutine accepted at {pc}")
-  for (pc, code) in [(19040, ExtSlice.main), (7270, Pins.main), (24330, ExtDispatch.main), (24335, Restart.slow),
+  for (pc, code) in [(7482, LookupCalls.main), (7519, LookupLimbs.main),
+      (19040, ExtSlice.main), (7270, Pins.main), (24330, ExtDispatch.main), (24335, Restart.slow),
       (19074, ExtDispatch.step), (19710, ExtDispatch.step), (22729, ExtFast.main),
       (22826, ExtSlow.main), (19101, ExtBulk.main), (6561, Observe.main), (Observe.observePc, Observe.observeVal),
       (Observe.beginPc, Observe.beginStream),
@@ -92,13 +93,17 @@ def main (args : List String) : IO Unit := do
         if prog[pc+i]? != some ins then
           throw (IO.userError s!"sampling mismatch at {pc+i} expected {repr ins}, got {repr prog[pc+i]?}")
     throw (IO.userError "sample block mismatch")
-  unless checkPinnedMessage prog do throw (IO.userError "pinned observation block mismatch")
+  unless checkLookupLimbs prog do throw (IO.userError "pinned observations or lookup challenges mismatch")
   unless checkAt prog 19101 ExtBulk.main do throw (IO.userError "extension bulk mismatch")
   for pc in [7270,7481,19040,19060,19074,19090,19101,19697,19706,19710,19726,19735,24330,24368] do
     let altered := prog.set! pc { prog[pc]! with a1 := prog[pc]!.a1 ^^^ 1 }
     if checkPinnedMessage altered then
       throw (IO.userError s!"pinned observer accepted a change at {pc}")
+  for pc in [7482,7483,7489,7495,7496,7497,7503,7518,7519,7564,7608] do
+    let altered := prog.set! pc { prog[pc]! with a2 := prog[pc]!.a2 ^^^ 1 }
+    if checkLookupLimbs altered then
+      throw (IO.userError s!"lookup wrapper accepted a change at {pc}")
   controls prog bs
   IO.println s!"OK Hop 3 production ROM, {prog.size} instructions, {bs.size} bytes, \
     {mainCode.length} phase instructions, 165 initializer instructions, 2464 system decoder instructions, VK authentication, \
-    first batch observations, challenge sampler, pinned openings, extension observation blocks and all controls"
+    first batch observations, challenge sampler, pinned openings, extension observation blocks, lookup challenges and all controls"

@@ -12,14 +12,19 @@
      - `hop4_transparent_qrom_end_to_end_soundness` & `hop4_transparent_qrom_implies_verifyBoundHop3Transparent`
        (`verifyBoundHop4TransparentForWhirVerWith` → `WhirForgeTransparentGen` ∨ `BadWhirVerAirTransTranscript`
        ∨ `DagSatisfied ∧ runWhirVerFsm = some true` → `Hop 3` acceptance),
-     - `hop4_zk_qrom_end_to_end_soundness` & `hop4_bridge_zk_qrom_implies_verifyTransparentMulti`
-       (`verifyBoundHop4ZkForWhirVerWith` → `¬ ExistsValidWhirZkWithWeightOpening` ∨ `BadWhirVerAirZkTranscript`
-       ∨ `DagSatisfied ∧ runWhirVerFsm = some true` → 2-hop `Hop 4b → Hop 4a → Hop 3` acceptance).
+     - `hop4_zk_qrom_end_to_end_soundness`, `prod_hop4_zk_qrom_end_to_end_soundness`,
+       `prod_hop4_zk_qrom_128_end_to_end_soundness`, `prod_hop4_m23_zk_qrom_128_end_to_end_soundness`,
+       & `hop4_bridge_zk_qrom_implies_verifyTransparentMulti` / `prod_hop4_bridge_zk_qrom_implies_verifyTransparentMulti`
+       (`verifyBoundHop4ZkForWhirVerWith` → `WhirForgeZkWithWeightGen` [directly bounded
+       `≤ ((Q + Nv) / 2^128)^2 < 1` by `qrom_soundness_whir_gen_zk_with_weight_128`]
+       ∨ `BadWhirVerAirZkTranscript` ∨ `DagSatisfied ∧ runWhirVerFsm = some true`, with
+       `¬ WhirVerDagPushOk` completely discharged by `checkDagPushSafe`!).
   3. Strict axiom audit fences (`⊆ [propext, Classical.choice, Quot.sound]`).
 -/
 
 import CryptixProofs.CertiWHIR.Exec.TraceExtract.CoreChipExtract
 import CryptixProofs.CertiWHIR.Exec.TraceExtract.WhirVerExtract
+import CryptixProofs.CertiWHIR.Exec.TraceExtract.DagPushCerts
 
 set_option autoImplicit false
 
@@ -31,6 +36,7 @@ open Polynomial Finset Cryptix.CertiFRI Cryptix.CertiFRI.Oracle Cryptix.CertiFRI
   Cryptix.CertiFRI.Stark Cryptix.CertiFRI.Stark.Model Cryptix.Merkle.Blake2b8Way
   Cryptix.CertiWHIR Cryptix.CertiWHIR.Multilinear Cryptix.CertiWHIR.Ext5Air
   Cryptix.CertiWHIR.Blake2b512Air Cryptix.CertiWHIR.Hop4Air Cryptix.CertiWHIR.Hop3Air
+  Cryptix.CertiWHIR.WhirVerTables
   Cryptix.CertiWHIR.Exec.Ext5AirSound Cryptix.CertiWHIR.Exec.Blake2b512AirSound
   Cryptix.CertiWHIR.Exec.Hop4AirSound Cryptix.CertiWHIR.Exec.Hop3AirSound
   Cryptix.CertiWHIR.Exec.Refines Cryptix.CertiWHIR.Qrom
@@ -367,15 +373,25 @@ theorem hop3_qrom_end_to_end_soundness
     refine ⟨whirBody, outer, outer.root0, extractWhirRoot0_implies_proofRoot0 hRoot, ?_, hOp⟩
     exact hWhir
 
+/-- Every production `prodWhirVerConfigFor` satisfies `phaseTableWellFormed` (discharged via
+kernel-checked `prodWhirVerConfigFor_checkPhaseTableWellFormed` + `checkPhaseTableWellFormed_sound`). -/
+theorem prodWhirVerConfigFor_phaseTableWellFormed
+    (viaM24Bridge : Bool) (tier : Hop3Tier) (preset : Hop4Preset) :
+    phaseTableWellFormed (prodWhirVerConfigFor viaM24Bridge tier preset).phaseTable :=
+  checkPhaseTableWellFormed_sound (prodWhirVerConfigFor_checkPhaseTableWellFormed viaM24Bridge tier preset)
+
 /-- **End-to-End Transparent `Hop 4` / `Hop 4a` QROM + Boundary 1 Soundness Theorem:**
 Works uniformly for BOTH direct (`hop4aVk? = none`) AND bridged (`hop4aVk? = some h4a`) `Hop 4`/`4a`
-across ALL valid generalized QROM contexts `ctx : WhirQromGenCtx` (`2 ≤ R ≤ 6`, `ctx.p.logNumRows ≤ 27`)! -/
+across ALL valid generalized QROM contexts `ctx : WhirQromGenCtx` (`2 ≤ R ≤ 6`, `ctx.p.logNumRows ≤ 27`),
+with `¬ WhirVerDagPushOk` completely discharged by `checkDagPushSafe` + `DagOutputsOutside dag 16 349`! -/
 theorem hop4_transparent_qrom_end_to_end_soundness
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)
     {D : WhirQromX → Option WhirQromY}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
-    {env : ByteArray} (dag : Array DagEntry)
-    (hPhWf : phaseTableWellFormed cfg.phaseTable) (hSsa : DagEntriesSsa dag)
+    {env : ByteArray} (dag : Array DagEntry) {cert : DagPushCert}
+    (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
     (hCfgLen : cfg.dagLen = dag.size)
     (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
     (hAccept : verifyBoundHop4TransparentForWhirVerWith
@@ -392,7 +408,7 @@ theorem hop4_transparent_qrom_end_to_end_soundness
       (den0 : GoldilocksExt5)
       (chain : GkrTransChain 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList
         #[] (wit.pubRat.mul den0) den0 wit.rLu wit.vNum wit.vDen),
-      BadWhirVerAirTransTranscript dag W wit den0 chain ∨ ¬ WhirVerDagPushOk W dag) ∨
+      BadWhirVerAirTransTranscript dag W wit den0 chain) ∨
     Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) := by
   obtain ⟨_, _, _, _, _, whirBody, outer, hUnp, hAir, hRoot, hWhir⟩ :=
     verifyBoundHop4TransparentForWhirVerWith_binds_root0_and_whir
@@ -412,26 +428,63 @@ theorem hop4_transparent_qrom_end_to_end_soundness
       have ho : out = outer := Option.some.inj (ha.symm.trans hAir)
       subst ho; exact hOp
     obtain ⟨out', W, wit, den0, chain, hExt⟩ :=
-      extract_whirVerAirTrace_of_verifyBoundHop4Transparent dag hmLe (whirQromGenCtx_d0_le_thrLo hctx)
-        hPhWf hSsa hCfgLen hCfgDig hAccept hOpenFn
-    rcases hExt with hBad | hNotPush | hT
-    · exact Or.inr (Or.inl ⟨out', W, wit, den0, chain, Or.inl hBad⟩)
-    · exact Or.inr (Or.inl ⟨out', W, wit, den0, chain, Or.inr hNotPush⟩)
+      extract_whirVerAirTrace_of_verifyBoundHop4Transparent dag cert hmLe (whirQromGenCtx_d0_le_thrLo hctx)
+        hPhWf hSafe hSsa hDagOut hCfgLen hCfgDig hAccept hOpenFn
+    rcases hExt with hBad | hT
+    · exact Or.inr (Or.inl ⟨out', W, wit, den0, chain, hBad⟩)
     · exact Or.inr (Or.inr hT)
   · left
     refine ⟨whirBody, outer, outer.root0, extractWhirRoot0_implies_proofRoot0 hRoot, ?_, hOp⟩
     exact hWhir
 
+/-- **Production-Specialized Transparent `Hop 4` / `Hop 4a` QROM + Boundary 1 Soundness Theorem:**
+Discharges BOTH `phaseTableWellFormed` and `checkDagPushSafe` automatically across all 9
+`prodWhirVerConfigFor` configurations (`¬ WhirVerDagPushOk` eliminated!). -/
+theorem prod_hop4_transparent_qrom_end_to_end_soundness
+    (viaM24Bridge : Bool) (tier : Hop3Tier) (preset : Hop4Preset)
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)
+    {D : WhirQromX → Option WhirQromY}
+    {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
+    {env : ByteArray} (dag : Array DagEntry)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
+    (hCfgLen : (prodWhirVerConfigFor viaM24Bridge tier preset).dagLen = dag.size)
+    (hCfgDig : (prodWhirVerConfigFor viaM24Bridge tier preset).innerDagDigest64 =
+      dagDigest64With blake2bWhirOracle dag)
+    (hAccept : verifyBoundHop4TransparentForWhirVerWith
+      (whirOracleOfDbFor ctx.numRounds D) (prodWhirVerConfigFor viaM24Bridge tier preset)
+      ctx.p innerVk claim hop3Vk env hop4aVk? = true) :
+    let cfg := prodWhirVerConfigFor viaM24Bridge tier preset
+    (∃ (whirBody : ByteArray) (outer : OuterAirTransparentResult),
+      WhirForgeTransparentGen { ctx with evalPointArr := outer.zWhir, targetsArr := outer.targets }
+        (fun _ : Unit => whirBody) ((), D)) ∨
+    (∃ (outer : OuterAirTransparentResult)
+      (W : Fin (2 ^ (ctx.p.logNumRows - 2)) → MacroRow Goldilocks)
+      (wit : AirSectionTransWitness (whirOracleOfDbFor ctx.numRounds D)
+        evalWhirVerBankedAirResidual (evalWhirVer16LogupLeaves cfg.phaseTable) ctx.p
+        (hop4PubIoBytesOpt innerVk claim hop3Vk hop4aVk?)
+        (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) outer)
+      (den0 : GoldilocksExt5)
+      (chain : GkrTransChain 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList
+        #[] (wit.pubRat.mul den0) den0 wit.rLu wit.vNum wit.vDen),
+      BadWhirVerAirTransTranscript dag W wit den0 chain) ∨
+    Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) := by
+  obtain ⟨cert, hSafe⟩ := prodWhirVerConfigFor_dagPushSafe viaM24Bridge tier preset
+  exact hop4_transparent_qrom_end_to_end_soundness hctx hmLe dag
+    (prodWhirVerConfigFor_phaseTableWellFormed viaM24Bridge tier preset)
+    hSafe hSsa hDagOut hCfgLen hCfgDig hAccept
+
 /-- **End-to-End Transparent `Hop 4` → `Hop 3` QROM Composition Corollary:**
 Composes `hop4_transparent_qrom_end_to_end_soundness` directly with
-`chron_hop4_air_implies_verifyBoundHop3Transparent`! -/
+`chron_hop4_air_implies_verifyBoundHop3Transparent`, with `¬ WhirVerDagPushOk` completely eliminated! -/
 theorem hop4_transparent_qrom_implies_verifyBoundHop3Transparent
     {H3 : WhirHashOracle} {hop3Params : WhirParams} {hop3Cfg : CoreProgramConfig}
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)
     {D : WhirQromX → Option WhirQromY}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {env : ByteArray}
-    (dag : Array DagEntry)
-    (hPhWf : phaseTableWellFormed cfg.phaseTable) (hSsa : DagEntriesSsa dag)
+    (dag : Array DagEntry) {cert : DagPushCert}
+    (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
     (hCfgLen : cfg.dagLen = dag.size)
     (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
     (hAccept : verifyBoundHop4TransparentForWhirVerWith
@@ -454,7 +507,7 @@ theorem hop4_transparent_qrom_implies_verifyBoundHop3Transparent
       (den0 : GoldilocksExt5)
       (chain : GkrTransChain 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList
         #[] (wit.pubRat.mul den0) den0 wit.rLu wit.vNum wit.vDen),
-      BadWhirVerAirTransTranscript dag W wit den0 chain ∨ ¬ WhirVerDagPushOk W dag) ∨
+      BadWhirVerAirTransTranscript dag W wit den0 chain) ∨
     (hop3VkDigest64With H3 hop3Params innerVk = hop3Vk ∧
       ∃ (hop3Env airSection whirBody : ByteArray) (outer : OuterAirTransparentResult),
         verifyBoundHop3TransparentForProgWith H3 hop3Cfg hop3Params innerVk claim hop3Env = true ∧
@@ -464,37 +517,98 @@ theorem hop4_transparent_qrom_implies_verifyBoundHop3Transparent
           (hop3SignedPubEntries hop3Cfg innerVk claim) airSection = some outer ∧
         extractWhirRoot0 whirBody = some outer.root0 ∧
         Cryptix.CertiWHIR.verifyTransparentMultiWith H3 hop3Params outer.zWhir outer.targets whirBody = true) := by
-  rcases hop4_transparent_qrom_end_to_end_soundness hctx hmLe dag hPhWf hSsa hCfgLen hCfgDig hAccept with
+  rcases hop4_transparent_qrom_end_to_end_soundness hctx hmLe dag hPhWf hSafe hSsa hDagOut hCfgLen hCfgDig hAccept with
     hF | hB | hT
   · exact Or.inl hF
   · exact Or.inr (Or.inl hB)
   · exact hT.elim fun T => Or.inr (Or.inr (chron_hop4_air_implies_verifyBoundHop3Transparent T hScheduleSound))
 
+/-- **Production-Specialized Transparent `Hop 4` → `Hop 3` QROM Composition Corollary:**
+Automatically discharges `phaseTableWellFormed` and `checkDagPushSafe` for direct `prodWhirVerConfigFor`. -/
+theorem prod_hop4_transparent_qrom_implies_verifyBoundHop3Transparent
+    (tier : Hop3Tier) (preset : Hop4Preset)
+    {H3 : WhirHashOracle} {hop3Params : WhirParams} {hop3Cfg : CoreProgramConfig}
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)
+    {D : WhirQromX → Option WhirQromY}
+    {innerVk claim hop3Vk : Digest64} {env : ByteArray}
+    (dag : Array DagEntry)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
+    (hCfgLen : (prodWhirVerConfigFor false tier preset).dagLen = dag.size)
+    (hCfgDig : (prodWhirVerConfigFor false tier preset).innerDagDigest64 =
+      dagDigest64With blake2bWhirOracle dag)
+    (hAccept : verifyBoundHop4TransparentForWhirVerWith
+      (whirOracleOfDbFor ctx.numRounds D) (prodWhirVerConfigFor false tier preset)
+      ctx.p innerVk claim hop3Vk env none = true)
+    (hScheduleSound : ∀ tape maxSteps,
+      DagSatisfied dag tape.dagRegs →
+      runWhirVerFsm (prodWhirVerConfigFor false tier preset).phaseTable
+        (hop4PubIoMap innerVk claim hop3Vk)
+        (prodWhirVerConfigFor false tier preset).memSize maxSteps tape = some true →
+      hop3VkDigest64With H3 hop3Params innerVk = hop3Vk ∧
+      ∃ hop3Env : ByteArray,
+        verifyBoundHop3TransparentForProgWith H3 hop3Cfg hop3Params innerVk claim hop3Env = true) :
+    let cfg := prodWhirVerConfigFor false tier preset
+    (∃ (whirBody : ByteArray) (outer : OuterAirTransparentResult),
+      WhirForgeTransparentGen { ctx with evalPointArr := outer.zWhir, targetsArr := outer.targets }
+        (fun _ : Unit => whirBody) ((), D)) ∨
+    (∃ (outer : OuterAirTransparentResult)
+      (W : Fin (2 ^ (ctx.p.logNumRows - 2)) → MacroRow Goldilocks)
+      (wit : AirSectionTransWitness (whirOracleOfDbFor ctx.numRounds D)
+        evalWhirVerBankedAirResidual (evalWhirVer16LogupLeaves cfg.phaseTable) ctx.p
+        (hop4PubIoBytesOpt innerVk claim hop3Vk none)
+        (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk none) outer)
+      (den0 : GoldilocksExt5)
+      (chain : GkrTransChain 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList
+        #[] (wit.pubRat.mul den0) den0 wit.rLu wit.vNum wit.vDen),
+      BadWhirVerAirTransTranscript dag W wit den0 chain) ∨
+    (hop3VkDigest64With H3 hop3Params innerVk = hop3Vk ∧
+      ∃ (hop3Env airSection whirBody : ByteArray) (outer : OuterAirTransparentResult),
+        verifyBoundHop3TransparentForProgWith H3 hop3Cfg hop3Params innerVk claim hop3Env = true ∧
+        unpackAirEnvelope hop3Env .transparent = some (airSection, whirBody) ∧
+        verifyAirSectionTransparentWith H3 hop3Params
+          (hop3PubIoBytes innerVk claim)
+          (hop3SignedPubEntries hop3Cfg innerVk claim) airSection = some outer ∧
+        extractWhirRoot0 whirBody = some outer.root0 ∧
+        Cryptix.CertiWHIR.verifyTransparentMultiWith H3 hop3Params outer.zWhir outer.targets whirBody = true) := by
+  obtain ⟨cert, hSafe⟩ := prodWhirVerConfigFor_dagPushSafe false tier preset
+  exact hop4_transparent_qrom_implies_verifyBoundHop3Transparent hctx hmLe dag
+    (prodWhirVerConfigFor_phaseTableWellFormed false tier preset)
+    hSafe hSsa hDagOut hCfgLen hCfgDig hAccept hScheduleSound
+
+/-- Exact definitional identity (`rfl`) between `BaseFieldExtract.ExistsValidWhirZkWithWeightOpening`
+and `WhirQrom.ExistsValidWhirOpeningZkWithWeight`. -/
+theorem existsValidWhirZkWithWeightOpening_eq :
+    ExistsValidWhirZkWithWeightOpening = ExistsValidWhirOpeningZkWithWeight := rfl
+
 /-- **End-to-End Hiding ZK `Hop 4` / `Hop 4b` QROM + Boundary 1 Soundness Theorem:**
 Explicitly and honestly decomposes hiding ZK `verifyBoundHop4ZkForWhirVerWith` acceptance into:
-1. **ZK WHIR `ExtraMaskOpening` Forgery (`¬ ExistsValidWhirZkWithWeightOpening`):** paired with
-   `WhirQrom.qrom_soundness_whir_gen_zk_128` (`≤ ((Q + Nv) / 2^128)^2`) for the base ZK opening
-   plus conservative `extraMaskEvalError = 22 / p^5` (degree-20 `betaMask` RLC + `zookRho`),
+1. **Live `F9 05` ZK-with-Weight WHIR PQ QROM Forgery (`WhirForgeZkWithWeightGen`):**
+   directly bounded `≤ ((Q + Nv) / 2^128)^2 < 1` against ALL `Q`-query quantum adversaries by
+   `WhirQrom.qrom_soundness_whir_gen_zk_with_weight_128` (3-stage Round-0 peeling `β → γ → ρ`
+   recovering all 6 clauses of `ExistsValidWhirOpeningZkWithWeight`, definitionally identical
+   by `rfl` to `ExistsValidWhirZkWithWeightOpening`!),
 2. **Non-WHIR ZK AIR/GKR/LogUp/Shift/Mask/DAG Bad Event (`BadWhirVerAirZkTranscript`):**
    - algebraic `Fp^5` disjuncts sum to `≤ hop4ZkNonWhirError ctx.p.logNumRows < 2^-256 ≪ 2^-200`,
    - while `BadWhirVerDagHash` is the separate computational BLAKE2b-512 compression collision event
      (explicitly quantified, excluded from `hop4ZkNonWhirError`), OR
-3. **Concrete `ChronWhirVerAirTrace` (`DagSatisfied dag dagRegs` + accepting `runWhirVerFsm`)!** -/
+3. **Concrete `ChronWhirVerAirTrace` (`DagSatisfied dag dagRegs` + accepting `runWhirVerFsm`)!**
+(`¬ WhirVerDagPushOk` is completely discharged by `checkDagPushSafe` + `DagOutputsOutside dag 16 349`.) -/
 theorem hop4_zk_qrom_end_to_end_soundness
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)
     {D : WhirQromX → Option WhirQromY}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
-    {env : ByteArray} (dag : Array DagEntry)
-    (hPhWf : phaseTableWellFormed cfg.phaseTable) (hSsa : DagEntriesSsa dag)
+    {env : ByteArray} (dag : Array DagEntry) {cert : DagPushCert}
+    (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
     (hCfgLen : cfg.dagLen = dag.size)
     (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
     (hAccept : verifyBoundHop4ZkForWhirVerWith
       (whirOracleOfDbFor ctx.numRounds D) cfg ctx.p innerVk claim hop3Vk env hop4aVk? = true) :
-    (∃ (whirBody : ByteArray) (outer : OuterAirZkResult) (maskT : GoldilocksExt5),
-      verifyWhirZkWithWeightWith (whirOracleOfDbFor ctx.numRounds D) ctx.p
-        outer.zWhir outer.targetsExt (some outer.extraMask) whirBody = some (outer.root0, maskT) ∧
-      ¬ ExistsValidWhirZkWithWeightOpening D ctx.p (ctx.rcAt 0)
-        outer.zWhir outer.targetsExt outer.extraMask outer.root0) ∨
+    (∃ (whirBody : ByteArray) (outer : OuterAirZkResult),
+      WhirForgeZkWithWeightGen
+        { ctx with evalPointArr := outer.zWhir, targetsArr := outer.targetsExt }
+        outer.extraMask (fun _ : Unit => whirBody) ((), D)) ∨
     (∃ (outer : OuterAirZkResult)
       (WExt : Fin (2 ^ (ctx.p.logNumRows - 1)) → MacroRow Goldilocks)
       (gMask : Nat → Fp5Model)
@@ -506,8 +620,7 @@ theorem hop4_zk_qrom_end_to_end_soundness
       (y0 vDen0 : GoldilocksExt5)
       (chain : GkrZkChain 0 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList wit.gkrRecords.toList
         #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
-      BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain ∨
-        ¬ WhirVerDagPushOk (lowerHalfTrace (by have := wit.hm; omega) WExt) dag) ∨
+      BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain) ∨
     Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) := by
   obtain ⟨_, layout, _, whirBody, outer, maskT, hLay, hUnp, hAir, hWhir⟩ :=
     verifyBoundHop4ZkForWhirVerWith_binds_root0_and_whir
@@ -532,23 +645,66 @@ theorem hop4_zk_qrom_end_to_end_soundness
       have ho : out = outer := Option.some.inj (ha.symm.trans hAir)
       subst ho; exact hOp
     obtain ⟨out', WExt, gMask, wit, y0, vDen0, chain, hExt⟩ :=
-      extract_whirVerAirTrace_of_verifyBoundHop4Zk dag hmLe (whirQromGenCtx_d0_le_thrLo hctx)
-        hPhWf hSsa hCfgLen hCfgDig hAccept hOpenFn
-    rcases hExt with hBad | hNotPush | hT
-    · exact Or.inr (Or.inl ⟨out', WExt, gMask, wit, y0, vDen0, chain, Or.inl hBad⟩)
-    · exact Or.inr (Or.inl ⟨out', WExt, gMask, wit, y0, vDen0, chain, Or.inr hNotPush⟩)
+      extract_whirVerAirTrace_of_verifyBoundHop4Zk dag cert hmLe (whirQromGenCtx_d0_le_thrLo hctx)
+        hPhWf hSafe hSsa hDagOut hCfgLen hCfgDig hAccept hOpenFn
+    rcases hExt with hBad | hT
+    · exact Or.inr (Or.inl ⟨out', WExt, gMask, wit, y0, vDen0, chain, hBad⟩)
     · exact Or.inr (Or.inr hT)
-  · exact Or.inl ⟨whirBody, outer, maskT, hWhir, hOp⟩
+  · exact Or.inl ⟨whirBody, outer, outer.root0, maskT, hWhir, hOp⟩
+
+/-- **Production-Specialized Hiding ZK `Hop 4` / `Hop 4b` QROM + Boundary 1 Soundness Theorem:**
+Discharges BOTH `phaseTableWellFormed` and `checkDagPushSafe` automatically across all 9
+`prodWhirVerConfigFor` configurations (`¬ WhirVerDagPushOk` eliminated, and outer WHIR forgery
+directly expressed as `WhirForgeZkWithWeightGen`!). -/
+theorem prod_hop4_zk_qrom_end_to_end_soundness
+    (viaM24Bridge : Bool) (tier : Hop3Tier) (preset : Hop4Preset)
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmLe : ctx.p.logNumRows ≤ 27)
+    {D : WhirQromX → Option WhirQromY}
+    {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
+    {env : ByteArray} (dag : Array DagEntry)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
+    (hCfgLen : (prodWhirVerConfigFor viaM24Bridge tier preset).dagLen = dag.size)
+    (hCfgDig : (prodWhirVerConfigFor viaM24Bridge tier preset).innerDagDigest64 =
+      dagDigest64With blake2bWhirOracle dag)
+    (hAccept : verifyBoundHop4ZkForWhirVerWith
+      (whirOracleOfDbFor ctx.numRounds D) (prodWhirVerConfigFor viaM24Bridge tier preset)
+      ctx.p innerVk claim hop3Vk env hop4aVk? = true) :
+    let cfg := prodWhirVerConfigFor viaM24Bridge tier preset
+    (∃ (whirBody : ByteArray) (outer : OuterAirZkResult),
+      WhirForgeZkWithWeightGen
+        { ctx with evalPointArr := outer.zWhir, targetsArr := outer.targetsExt }
+        outer.extraMask (fun _ : Unit => whirBody) ((), D)) ∨
+    (∃ (outer : OuterAirZkResult)
+      (WExt : Fin (2 ^ (ctx.p.logNumRows - 1)) → MacroRow Goldilocks)
+      (gMask : Nat → Fp5Model)
+      (wit : AirSectionZkWitness (whirOracleOfDbFor ctx.numRounds D)
+        evalWhirVerBankedAirResidual (evalWhirVer16LogupLeaves cfg.phaseTable) ctx.p
+        (Hop4ZkMaskLayout.build ctx.p.logNumRows)
+        (hop4PubIoBytesOpt innerVk claim hop3Vk hop4aVk?)
+        (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) outer)
+      (y0 vDen0 : GoldilocksExt5)
+      (chain : GkrZkChain 0 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList wit.gkrRecords.toList
+        #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
+      BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain) ∨
+    Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) := by
+  obtain ⟨cert, hSafe⟩ := prodWhirVerConfigFor_dagPushSafe viaM24Bridge tier preset
+  exact hop4_zk_qrom_end_to_end_soundness hctx hmLe dag
+    (prodWhirVerConfigFor_phaseTableWellFormed viaM24Bridge tier preset)
+    hSafe hSsa hDagOut hCfgLen hCfgDig hAccept
 
 /-- **End-to-End 2-Hop Bridge QROM Composition (`Hop 4b ZK → Hop 4a Trans → Hop 3`):**
-Composes `hop4_zk_qrom_end_to_end_soundness` with `chron_hop4_bridge_zk_implies_verifyTransparentMulti`! -/
+Composes `hop4_zk_qrom_end_to_end_soundness` with `chron_hop4_bridge_zk_implies_verifyTransparentMulti`,
+with `¬ WhirVerDagPushOk` completely eliminated and live `F9 05` WHIR forgery wired directly to
+`WhirForgeZkWithWeightGen`! -/
 theorem hop4_bridge_zk_qrom_implies_verifyTransparentMulti
     {preset : Hop4Preset} {hop3Params : WhirParams} {hop3Cfg : CoreProgramConfig}
     {ctx4b : WhirQromGenCtx} (hctx4b : ctx4b.OK) (hmLe : ctx4b.p.logNumRows ≤ 27)
     {D : WhirQromX → Option WhirQromY}
-    {cfg4b cfg4a : WhirVerConfig} {dag4b dag4a : Array DagEntry}
+    {cfg4b cfg4a : WhirVerConfig} {dag4b dag4a : Array DagEntry} {cert4b : DagPushCert}
     {innerVk claim hop3Vk hop4aVk : Digest64} {env4b : ByteArray}
-    (hPhWf : phaseTableWellFormed cfg4b.phaseTable) (hSsa : DagEntriesSsa dag4b)
+    (hPhWf : phaseTableWellFormed cfg4b.phaseTable)
+    (hSafe : checkDagPushSafe cfg4b.phaseTable cfg4b.memSize cert4b = true)
+    (hSsa : DagEntriesSsa dag4b) (hDagOut : DagOutputsOutside dag4b 16 349)
     (hCfgLen : cfg4b.dagLen = dag4b.size)
     (hCfgDig : cfg4b.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag4b)
     (hAccept : verifyBoundHop4ZkForWhirVerWith
@@ -567,11 +723,10 @@ theorem hop4_bridge_zk_qrom_implies_verifyTransparentMulti
       hop3VkDigest64 hop3Params innerVk = hop3Vk ∧
       ∃ hop3Env : ByteArray,
         verifyBoundHop3TransparentForProgWith blake2bWhirOracle hop3Cfg hop3Params innerVk claim hop3Env = true) :
-    (∃ (whirBody : ByteArray) (outer : OuterAirZkResult) (maskT : GoldilocksExt5),
-      verifyWhirZkWithWeightWith (whirOracleOfDbFor ctx4b.numRounds D) ctx4b.p
-        outer.zWhir outer.targetsExt (some outer.extraMask) whirBody = some (outer.root0, maskT) ∧
-      ¬ ExistsValidWhirZkWithWeightOpening D ctx4b.p (ctx4b.rcAt 0)
-        outer.zWhir outer.targetsExt outer.extraMask outer.root0) ∨
+    (∃ (whirBody : ByteArray) (outer : OuterAirZkResult),
+      WhirForgeZkWithWeightGen
+        { ctx4b with evalPointArr := outer.zWhir, targetsArr := outer.targetsExt }
+        outer.extraMask (fun _ : Unit => whirBody) ((), D)) ∨
     (∃ (outer : OuterAirZkResult)
       (WExt : Fin (2 ^ (ctx4b.p.logNumRows - 1)) → MacroRow Goldilocks)
       (gMask : Nat → Fp5Model)
@@ -583,8 +738,7 @@ theorem hop4_bridge_zk_qrom_implies_verifyTransparentMulti
       (y0 vDen0 : GoldilocksExt5)
       (chain : GkrZkChain 0 0 (gkrLayerSchedule (ctx4b.p.logNumRows + 2)).toList wit.gkrRecords.toList
         #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
-      BadWhirVerAirZkTranscript dag4b WExt gMask wit y0 vDen0 chain ∨
-        ¬ WhirVerDagPushOk (lowerHalfTrace (by have := wit.hm; omega) WExt) dag4b) ∨
+      BadWhirVerAirZkTranscript dag4b WExt gMask wit y0 vDen0 chain) ∨
     (hop3VkDigest64 hop3Params innerVk = hop3Vk ∧
       hop4aVkDigest64 preset innerVk hop3Vk = hop4aVk ∧
       (∃ hop4aEnv : ByteArray,
@@ -592,11 +746,73 @@ theorem hop4_bridge_zk_qrom_implies_verifyTransparentMulti
           (hop4M24TransParams preset) innerVk claim hop3Vk hop4aEnv = true) ∧
       ∃ (hop3Body : ByteArray) (zWhir targets : Array GoldilocksExt5),
         Cryptix.CertiWHIR.verifyTransparentMulti hop3Params zWhir targets hop3Body = true) := by
-  rcases hop4_zk_qrom_end_to_end_soundness hctx4b hmLe dag4b hPhWf hSsa hCfgLen hCfgDig hAccept with
+  rcases hop4_zk_qrom_end_to_end_soundness hctx4b hmLe dag4b hPhWf hSafe hSsa hDagOut hCfgLen hCfgDig hAccept with
     hF | hB | hT4b
   · exact Or.inl hF
   · exact Or.inr (Or.inl hB)
   · exact hT4b.elim fun T4b => Or.inr (Or.inr (chron_hop4_bridge_zk_implies_verifyTransparentMulti T4b h4bSound h4aSound))
+
+/-- **Production-Specialized 2-Hop Bridge QROM Composition (`Hop 4b ZK → Hop 4a Trans → Hop 3`):**
+Automatically discharges `phaseTableWellFormed` and `checkDagPushSafe` for bridged `prodWhirVerConfigFor`,
+with outer `F9 05` WHIR forgery wired directly to `WhirForgeZkWithWeightGen`! -/
+theorem prod_hop4_bridge_zk_qrom_implies_verifyTransparentMulti
+    (tier : Hop3Tier) (preset : Hop4Preset)
+    {hop3Params : WhirParams} {hop3Cfg : CoreProgramConfig}
+    {ctx4b : WhirQromGenCtx} (hctx4b : ctx4b.OK) (hmLe : ctx4b.p.logNumRows ≤ 27)
+    {D : WhirQromX → Option WhirQromY}
+    {cfg4a : WhirVerConfig} {dag4b dag4a : Array DagEntry}
+    {innerVk claim hop3Vk hop4aVk : Digest64} {env4b : ByteArray}
+    (hSsa : DagEntriesSsa dag4b) (hDagOut : DagOutputsOutside dag4b 16 349)
+    (hCfgLen : (prodWhirVerConfigFor true tier preset).dagLen = dag4b.size)
+    (hCfgDig : (prodWhirVerConfigFor true tier preset).innerDagDigest64 =
+      dagDigest64With blake2bWhirOracle dag4b)
+    (hAccept : verifyBoundHop4ZkForWhirVerWith
+      (whirOracleOfDbFor ctx4b.numRounds D) (prodWhirVerConfigFor true tier preset)
+      ctx4b.p innerVk claim hop3Vk env4b (some hop4aVk) = true)
+    (h4bSound : ∀ tape maxSteps,
+      DagSatisfied dag4b tape.dagRegs →
+      runWhirVerFsm (prodWhirVerConfigFor true tier preset).phaseTable
+        (hop4PubIoMapOpt innerVk claim hop3Vk (some hop4aVk))
+        (prodWhirVerConfigFor true tier preset).memSize maxSteps tape = some true →
+      hop3VkDigest64 hop3Params innerVk = hop3Vk ∧
+      hop4aVkDigest64 preset innerVk hop3Vk = hop4aVk ∧
+      ∃ (hop4aEnv : ByteArray) (_ : ChronWhirVerAirTrace (hop4PubIoMap innerVk claim hop3Vk) cfg4a dag4a),
+        verifyBoundHop4TransparentForWhirVerWith blake2bWhirOracle cfg4a
+          (hop4M24TransParams preset) innerVk claim hop3Vk hop4aEnv = true)
+    (h4aSound : ∀ tape maxSteps,
+      DagSatisfied dag4a tape.dagRegs →
+      runWhirVerFsm cfg4a.phaseTable (hop4PubIoMap innerVk claim hop3Vk) cfg4a.memSize maxSteps tape = some true →
+      hop3VkDigest64 hop3Params innerVk = hop3Vk ∧
+      ∃ hop3Env : ByteArray,
+        verifyBoundHop3TransparentForProgWith blake2bWhirOracle hop3Cfg hop3Params innerVk claim hop3Env = true) :
+    let cfg4b := prodWhirVerConfigFor true tier preset
+    (∃ (whirBody : ByteArray) (outer : OuterAirZkResult),
+      WhirForgeZkWithWeightGen
+        { ctx4b with evalPointArr := outer.zWhir, targetsArr := outer.targetsExt }
+        outer.extraMask (fun _ : Unit => whirBody) ((), D)) ∨
+    (∃ (outer : OuterAirZkResult)
+      (WExt : Fin (2 ^ (ctx4b.p.logNumRows - 1)) → MacroRow Goldilocks)
+      (gMask : Nat → Fp5Model)
+      (wit : AirSectionZkWitness (whirOracleOfDbFor ctx4b.numRounds D)
+        evalWhirVerBankedAirResidual (evalWhirVer16LogupLeaves cfg4b.phaseTable) ctx4b.p
+        (Hop4ZkMaskLayout.build ctx4b.p.logNumRows)
+        (hop4PubIoBytesOpt innerVk claim hop3Vk (some hop4aVk))
+        (hop4WhirVerSignedPubEntriesOpt cfg4b innerVk claim hop3Vk (some hop4aVk)) outer)
+      (y0 vDen0 : GoldilocksExt5)
+      (chain : GkrZkChain 0 0 (gkrLayerSchedule (ctx4b.p.logNumRows + 2)).toList wit.gkrRecords.toList
+        #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
+      BadWhirVerAirZkTranscript dag4b WExt gMask wit y0 vDen0 chain) ∨
+    (hop3VkDigest64 hop3Params innerVk = hop3Vk ∧
+      hop4aVkDigest64 preset innerVk hop3Vk = hop4aVk ∧
+      (∃ hop4aEnv : ByteArray,
+        verifyBoundHop4TransparentForWhirVerWith blake2bWhirOracle cfg4a
+          (hop4M24TransParams preset) innerVk claim hop3Vk hop4aEnv = true) ∧
+      ∃ (hop3Body : ByteArray) (zWhir targets : Array GoldilocksExt5),
+        Cryptix.CertiWHIR.verifyTransparentMulti hop3Params zWhir targets hop3Body = true) := by
+  obtain ⟨cert, hSafe⟩ := prodWhirVerConfigFor_dagPushSafe true tier preset
+  exact hop4_bridge_zk_qrom_implies_verifyTransparentMulti hctx4b hmLe
+    (prodWhirVerConfigFor_phaseTableWellFormed true tier preset)
+    hSafe hSsa hDagOut hCfgLen hCfgDig hAccept h4bSound h4aSound
 
 set_option maxRecDepth 2000 in
 /-- **Combined PQ QROM-Q1 (`≤ ((Q+Nv)/2^128)^2`) + Non-WHIR Algebraic Dominance (`< 2^-256 = (2^-128)^2`) Theorem:**
@@ -625,6 +841,266 @@ theorem whir_qrom_128_dominates_nonWhir_error {W_aux : Type*} [Fintype W_aux]
    hop3NonWhirError_lt_two_neg_256 hm5 hm27,
    hop4TransNonWhirError_lt_two_neg_256 hm5 hm27,
    hop4ZkNonWhirError_lt_two_neg_256 hm5 hm27⟩
+
+set_option maxRecDepth 2000 in
+/-- **Combined `F9 05` ZK-with-Weight PQ QROM-Q1 (`≤ ((Q+Nv)/2^128)^2 < 1`) + Non-WHIR Algebraic
+Dominance (`< 2^-256 = (2^-128)^2`) Theorem (Closes Red-Team A1):**
+Directly pairs `WhirQrom.qrom_soundness_whir_gen_zk_with_weight_128` (for live
+`verifyWhirZkWithWeightWith ... (some em)`) with `hop4ZkNonWhirError`, certifying that `F9 05`
+WHIR's `2^-128` PQ QROM-Q1 floor completely dominates all Boundary 1 algebraic errors for every
+`5 ≤ m ≤ 27`! -/
+theorem whir_zk_with_weight_qrom_128_dominates_nonWhir_error {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .zk)
+    (hStep0W : (ctx.rcAt 0).step0WeightOK259)
+    (em : ExtraMaskOpening)
+    (hm5 : 5 ≤ ctx.p.logNumRows) (hm27 : ctx.p.logNumRows ≤ 27)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeZkWithWeightGen ctx em
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    measProb
+      (WhirForgeZkWithWeightGen ctx em
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGenWithWeight ctx em proofOf hAdvU hψ0 Q Nv) ≤
+        ((Q + Nv : ℝ) / (2 : ℝ) ^ 128) ^ 2 ∧
+    measProb
+      (WhirForgeZkWithWeightGen ctx em
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGenWithWeight ctx em proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) ∧
+    hop4ZkNonWhirError ctx.p.logNumRows < 1 / ((2 : ℝ) ^ 128) ^ 2 :=
+  let hq := qrom_soundness_whir_gen_zk_with_weight_128 hctx hmode hStep0W em hAdvU hψ0 hNv hN proofOf
+  ⟨hq.1, hq.2, hop4ZkNonWhirError_lt_two_neg_256 hm5 hm27⟩
+
+set_option maxRecDepth 2000 in
+/-- **Combined Production `F9 05` ZK QROM-128 + Boundary 1 End-to-End Soundness Theorem:**
+Uniformly pairs `prod_hop4_zk_qrom_end_to_end_soundness` (zero `¬ WhirVerDagPushOk`, outer WHIR
+forgery expressed directly as `WhirForgeZkWithWeightGen`) with `qrom_soundness_whir_gen_zk_with_weight_128`
+(`≤ ((Q + Nv) / 2^128)^2 < 1`) and `hop4ZkNonWhirError < 2^-256` for ANY certified ZK context
+(`m = 22` or Option A `m = 23`)! -/
+theorem prod_hop4_zk_qrom_128_end_to_end_soundness
+    (viaM24Bridge : Bool) (tier : Hop3Tier) (preset : Hop4Preset)
+    {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .zk)
+    (hStep0W : (ctx.rcAt 0).step0WeightOK259)
+    (hm5 : 5 ≤ ctx.p.logNumRows) (hm27 : ctx.p.logNumRows ≤ 27)
+    (em : ExtraMaskOpening)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeZkWithWeightGen ctx em
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    let cfg := prodWhirVerConfigFor viaM24Bridge tier preset
+    hop4ZkNonWhirError ctx.p.logNumRows < 1 / ((2 : ℝ) ^ 128) ^ 2 ∧
+    measProb
+      (WhirForgeZkWithWeightGen ctx em
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGenWithWeight ctx em proofOf hAdvU hψ0 Q Nv) ≤
+        ((Q + Nv : ℝ) / (2 : ℝ) ^ 128) ^ 2 ∧
+    measProb
+      (WhirForgeZkWithWeightGen ctx em
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGenWithWeight ctx em proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) ∧
+    ∀ (D : WhirQromX → Option WhirQromY)
+      (innerVk claim hop3Vk : Digest64) (hop4aVk? : Option Digest64)
+      (env : ByteArray) (dag : Array DagEntry),
+      DagEntriesSsa dag →
+      DagOutputsOutside dag 16 349 →
+      cfg.dagLen = dag.size →
+      cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag →
+      verifyBoundHop4ZkForWhirVerWith (whirOracleOfDbFor ctx.numRounds D) cfg
+        ctx.p innerVk claim hop3Vk env hop4aVk? = true →
+      (∃ (whirBody : ByteArray) (outer : OuterAirZkResult),
+        WhirForgeZkWithWeightGen
+          { ctx with evalPointArr := outer.zWhir, targetsArr := outer.targetsExt }
+          outer.extraMask (fun _ : Unit => whirBody) ((), D)) ∨
+      (∃ (outer : OuterAirZkResult)
+        (WExt : Fin (2 ^ (ctx.p.logNumRows - 1)) → MacroRow Goldilocks)
+        (gMask : Nat → Fp5Model)
+        (wit : AirSectionZkWitness (whirOracleOfDbFor ctx.numRounds D)
+          evalWhirVerBankedAirResidual (evalWhirVer16LogupLeaves cfg.phaseTable) ctx.p
+          (Hop4ZkMaskLayout.build ctx.p.logNumRows)
+          (hop4PubIoBytesOpt innerVk claim hop3Vk hop4aVk?)
+          (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) outer)
+        (y0 vDen0 : GoldilocksExt5)
+        (chain : GkrZkChain 0 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList wit.gkrRecords.toList
+          #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
+        BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain) ∨
+      Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) :=
+  let hq := qrom_soundness_whir_gen_zk_with_weight_128 hctx hmode hStep0W em hAdvU hψ0 hNv hN proofOf
+  ⟨hop4ZkNonWhirError_lt_two_neg_256 hm5 hm27, hq.1, hq.2,
+   fun _ _ _ _ _ _ dag hSsa hDagOut hLen hDig hAcc =>
+    prod_hop4_zk_qrom_end_to_end_soundness viaM24Bridge tier preset hctx hm27 dag
+      hSsa hDagOut hLen hDig hAcc⟩
+
+/-- Production Option A (`m_4 = 23`) `Hop 4` ZK QROM context matching `hop4ProdParams preset .zk`
+(`hop4V7JM23ZkParams` / `hop4Cdhz25M23ZkParams`). -/
+def prodHop4M23ZkCtx (preset : Hop4Preset)
+    (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨hop4ProdParams preset .zk,
+   match preset with
+   | .v7J => WhirMCA.hop4V7JM23ZkWhirLadder.rounds
+   | .cdhz25 => WhirMCA.hop4Cdhz25M23ZkWhirLadder.rounds,
+   evalPointArr, targetsArr⟩
+
+private theorem te_whirQromGenCtx_ok_of_ladder {p : WhirParams} {lad : WhirMCA.WhirLadderCert}
+    (hFull : lad.FullQrom259OK)
+    (h1 : p.numCols = 20 ∧ p.foldingFactor = 3 ∧ p.oodSamples = 2 ∧
+      2 ≤ p.numRounds ∧ p.numRounds ≤ 6 ∧ lad.rounds.length = p.numRounds ∧
+      p.shapeValid = true)
+    (e1 t1 : Array GoldilocksExt5)
+    (h2 : let ctx := WhirQromGenCtx.mk p lad.rounds e1 t1
+      2 ≤ ctx.fln ∧ ctx.fln ≤ 9 ∧ ctx.m0 = ctx.pAct.logNumRows ∧
+      (∀ k < ctx.numRounds, ctx.pAct.queries[k]? = some (ctx.rcAt k).numQueries) ∧
+      (∀ k < ctx.numRounds, 0 < (ctx.rcAt k).numQueries) ∧
+      (∀ k < ctx.numRounds, (ctx.rcAt k).numQueries + 60 ≤ 192) ∧
+      (∀ k < ctx.numRounds, 0 < (ctx.rcAt k).qpow) ∧
+      (∀ k < ctx.numRounds, (ctx.rcAt k).qpow < 64) ∧
+      (∀ k < ctx.numRounds, ctx.pAct.queryPowBits = (ctx.rcAt k).qpow) ∧
+      (∀ k < ctx.numRounds, ctx.logDomAt k = ctx.logLeavesAt k + 3) ∧
+      (∀ k < ctx.numRounds, ctx.logDomAt k ≤ 32) ∧
+      (∀ k < ctx.numRounds, (ctx.rcAt k).cert.n = 2 ^ ctx.logDomAt k) ∧
+      (∀ k < ctx.numRounds, (ctx.rcAt k).cert.d = 2 ^ ctx.mAt k) ∧
+      (∀ k < ctx.numRounds, 3 ≤ (ctx.rcAt k).cert.κ) ∧
+      (Finset.range ctx.numRounds).sum (fun k =>
+        (ctx.rcAt k).numQueries * (2 * ctx.pAct.roundLeaves k + 2)) ≤ 31000) :
+    (WhirQromGenCtx.mk p lad.rounds e1 t1).OK := by
+  let ctx := WhirQromGenCtx.mk p lad.rounds e1 t1
+  have hmem : ∀ k < ctx.numRounds, ctx.rcAt k ∈ lad.rounds := fun k hk => by
+    have hlt : k < lad.rounds.length := by rw [h1.2.2.2.2.2.1]; exact hk
+    have heq : ctx.rcAt k = lad.rounds[k]'hlt := by
+      unfold WhirQromGenCtx.rcAt; simp [ctx, List.getD_eq_getElem?_getD, hlt]
+    rw [heq]; exact List.getElem_mem hlt
+  have hstep0 : (ctx.rcAt 0).step0OK259 := by
+    cases hl : lad.rounds with
+    | nil => exact absurd hl hFull.2.1
+    | cons rc0 rest =>
+      have h0eq : ctx.rcAt 0 = rc0 := by unfold WhirQromGenCtx.rcAt; simp [ctx, hl]
+      rw [h0eq]; exact hFull.2.2.1 rc0 rest hl
+  exact {
+    numCols20 := h1.1, foldK3 := h1.2.1, ood2 := h1.2.2.1,
+    numRoundsGe2 := h1.2.2.2.1, numRoundsLe6 := h1.2.2.2.2.1,
+    rcsLen := h1.2.2.2.2.2.1, shapeOk := h1.2.2.2.2.2.2,
+    flnPos := h2.1, flnLe9 := h2.2.1, m0EqAct := h2.2.2.1,
+    qEq := h2.2.2.2.1, qPos := h2.2.2.2.2.1, qBound := h2.2.2.2.2.2.1,
+    qpowPos := h2.2.2.2.2.2.2.1, qpowLt := h2.2.2.2.2.2.2.2.1,
+    qpowEq := h2.2.2.2.2.2.2.2.2.1, domEq := h2.2.2.2.2.2.2.2.2.2.1,
+    domLe32 := h2.2.2.2.2.2.2.2.2.2.2.1, nEq := h2.2.2.2.2.2.2.2.2.2.2.2.1,
+    dEq := h2.2.2.2.2.2.2.2.2.2.2.2.2.1, κGe3 := h2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+    qTotalBound := h2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
+    step0Ok259 := hstep0,
+    rcQromOk := fun k hk => (hFull.2.2.2 _ (hmem k hk)).2.1,
+    sub1Ok259 := fun k hk => (hFull.2.2.2 _ (hmem k hk)).2.2.1,
+    sub2Ok259 := fun k hk => (hFull.2.2.2 _ (hmem k hk)).2.2.2.1,
+    sub3Ok259 := fun k hk => (hFull.2.2.2 _ (hmem k hk)).2.2.2.2.1,
+    oodShiftOk259 := fun k hk => (hFull.2.2.2 _ (hmem k hk)).2.2.2.2.2 }
+
+private theorem te_whirQromGenCtx_ok_subst {p : WhirParams} {rcs : List WhirMCA.WhirRoundCert}
+    {e1 t1 e2 t2 : Array GoldilocksExt5}
+    (h : (WhirQromGenCtx.mk p rcs e1 t1).OK) :
+    (WhirQromGenCtx.mk p rcs e2 t2).OK :=
+  { numCols20 := h.numCols20, foldK3 := h.foldK3, ood2 := h.ood2,
+    numRoundsGe2 := h.numRoundsGe2, numRoundsLe6 := h.numRoundsLe6,
+    rcsLen := h.rcsLen, shapeOk := h.shapeOk, flnPos := h.flnPos, flnLe9 := h.flnLe9,
+    m0EqAct := h.m0EqAct, qEq := h.qEq, qPos := h.qPos, qBound := h.qBound,
+    qpowPos := h.qpowPos, qpowLt := h.qpowLt, qpowEq := h.qpowEq, domEq := h.domEq,
+    domLe32 := h.domLe32, nEq := h.nEq, dEq := h.dEq, κGe3 := h.κGe3,
+    qTotalBound := h.qTotalBound, step0Ok259 := h.step0Ok259, rcQromOk := h.rcQromOk,
+    sub1Ok259 := h.sub1Ok259, sub2Ok259 := h.sub2Ok259, sub3Ok259 := h.sub3Ok259,
+    oodShiftOk259 := h.oodShiftOk259 }
+
+theorem prodHop4M23ZkCtx_ok (preset : Hop4Preset) (e t : Array GoldilocksExt5) :
+    (prodHop4M23ZkCtx preset e t).OK := by
+  cases preset with
+  | v7J =>
+    exact te_whirQromGenCtx_ok_subst <|
+      te_whirQromGenCtx_ok_of_ladder WhirMCA.hop4V7JM23ZkWhirLadder_fullQrom259_ok
+        (by decide +kernel) #[] #[] (by decide +kernel)
+  | cdhz25 =>
+    exact te_whirQromGenCtx_ok_subst <|
+      te_whirQromGenCtx_ok_of_ladder WhirMCA.hop4Cdhz25M23ZkWhirLadder_fullQrom259_ok
+        (by decide +kernel) #[] #[] (by decide +kernel)
+
+theorem prodHop4M23ZkCtx_step0Weight259_ok (preset : Hop4Preset) (e t : Array GoldilocksExt5) :
+    ((prodHop4M23ZkCtx preset e t).rcAt 0).step0WeightOK259 := by
+  cases preset with
+  | v7J => exact WhirMCA.hop4V7JM23ZkRound0_step0Weight259_ok
+  | cdhz25 => exact WhirMCA.hop4Cdhz25M23ZkRound0_step0Weight259_ok
+
+set_option maxRecDepth 2000 in
+/-- **Production Option A (`m_4 = 23`) `F9 05` ZK QROM-128 + Boundary 1 End-to-End Capstone:**
+Automatically discharges `ctx.OK`, `step0WeightOK259`, `phaseTableWellFormed`, `checkDagPushSafe`
+(ZERO `¬ WhirVerDagPushOk`!), and `5 ≤ 23 ≤ 27` across ALL 6 shipped Option A `m_4 = 23` ZK
+configurations `(viaM24Bridge, tier, preset)`! -/
+theorem prod_hop4_m23_zk_qrom_128_end_to_end_soundness
+    (viaM24Bridge : Bool) (tier : Hop3Tier) (preset : Hop4Preset)
+    {W_aux : Type*} [Fintype W_aux]
+    (evalPointArr targetsArr : Array GoldilocksExt5) (em : ExtraMaskOpening)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeZkWithWeightGen (prodHop4M23ZkCtx preset evalPointArr targetsArr) em
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    let ctx := prodHop4M23ZkCtx preset evalPointArr targetsArr
+    let cfg := prodWhirVerConfigFor viaM24Bridge tier preset
+    hop4ZkNonWhirError 23 < 1 / ((2 : ℝ) ^ 128) ^ 2 ∧
+    measProb
+      (WhirForgeZkWithWeightGen ctx em
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGenWithWeight ctx em proofOf hAdvU hψ0 Q Nv) ≤
+        ((Q + Nv : ℝ) / (2 : ℝ) ^ 128) ^ 2 ∧
+    measProb
+      (WhirForgeZkWithWeightGen ctx em
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGenWithWeight ctx em proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) ∧
+    ∀ (D : WhirQromX → Option WhirQromY)
+      (innerVk claim hop3Vk : Digest64) (hop4aVk? : Option Digest64)
+      (env : ByteArray) (dag : Array DagEntry),
+      DagEntriesSsa dag →
+      DagOutputsOutside dag 16 349 →
+      cfg.dagLen = dag.size →
+      cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag →
+      verifyBoundHop4ZkForWhirVerWith (whirOracleOfDbFor 5 D) cfg
+        (hop4ProdParams preset .zk) innerVk claim hop3Vk env hop4aVk? = true →
+      (∃ (whirBody : ByteArray) (outer : OuterAirZkResult),
+        WhirForgeZkWithWeightGen
+          { ctx with evalPointArr := outer.zWhir, targetsArr := outer.targetsExt }
+          outer.extraMask (fun _ : Unit => whirBody) ((), D)) ∨
+      (∃ (outer : OuterAirZkResult)
+        (WExt : Fin (2 ^ (ctx.p.logNumRows - 1)) → MacroRow Goldilocks)
+        (gMask : Nat → Fp5Model)
+        (wit : AirSectionZkWitness (whirOracleOfDbFor 5 D)
+          evalWhirVerBankedAirResidual (evalWhirVer16LogupLeaves cfg.phaseTable)
+          (hop4ProdParams preset .zk)
+          (Hop4ZkMaskLayout.build ctx.p.logNumRows)
+          (hop4PubIoBytesOpt innerVk claim hop3Vk hop4aVk?)
+          (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) outer)
+        (y0 vDen0 : GoldilocksExt5)
+        (chain : GkrZkChain 0 0 (gkrLayerSchedule (ctx.p.logNumRows + 2)).toList wit.gkrRecords.toList
+          #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
+        BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain) ∨
+      Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) := by
+  have hctx := prodHop4M23ZkCtx_ok preset evalPointArr targetsArr
+  have hStep0W := prodHop4M23ZkCtx_step0Weight259_ok preset evalPointArr targetsArr
+  have hmode : (prodHop4M23ZkCtx preset evalPointArr targetsArr).p.mode = .zk := by
+    cases preset <;> rfl
+  have hm23 : (prodHop4M23ZkCtx preset evalPointArr targetsArr).p.logNumRows = 23 := by
+    cases preset <;> rfl
+  have hmain := prod_hop4_zk_qrom_128_end_to_end_soundness viaM24Bridge tier preset hctx hmode
+    hStep0W (by omega : 5 ≤ (prodHop4M23ZkCtx preset evalPointArr targetsArr).p.logNumRows)
+    (by omega : (prodHop4M23ZkCtx preset evalPointArr targetsArr).p.logNumRows ≤ 27)
+    em hAdvU hψ0 hNv hN proofOf
+  refine ⟨by simpa [hm23] using hmain.1, hmain.2.1, hmain.2.2.1, ?_⟩
+  intro D innerVk claim hop3Vk hop4aVk? env dag hSsa hDagOut hLen hDig hAcc
+  cases preset with
+  | v7J => exact hmain.2.2.2 D innerVk claim hop3Vk hop4aVk? env dag hSsa hDagOut hLen hDig hAcc
+  | cdhz25 => exact hmain.2.2.2 D innerVk claim hop3Vk hop4aVk? env dag hSsa hDagOut hLen hDig hAcc
 
 /-! ## 3. Strict Axiom Audit Fences (`⊆ [propext, Classical.choice, Quot.sound]`) -/
 
@@ -677,11 +1153,83 @@ info: 'Cryptix.CertiWHIR.Exec.TraceExtract.hop4_bridge_zk_qrom_implies_verifyTra
 #print axioms hop4_bridge_zk_qrom_implies_verifyTransparentMulti
 
 /--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.prodWhirVerConfigFor_phaseTableWellFormed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms prodWhirVerConfigFor_phaseTableWellFormed
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.prod_hop4_transparent_qrom_end_to_end_soundness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms prod_hop4_transparent_qrom_end_to_end_soundness
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.prod_hop4_transparent_qrom_implies_verifyBoundHop3Transparent' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms prod_hop4_transparent_qrom_implies_verifyBoundHop3Transparent
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.prod_hop4_zk_qrom_end_to_end_soundness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms prod_hop4_zk_qrom_end_to_end_soundness
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.prod_hop4_bridge_zk_qrom_implies_verifyTransparentMulti' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms prod_hop4_bridge_zk_qrom_implies_verifyTransparentMulti
+
+/--
 info: 'Cryptix.CertiWHIR.Exec.TraceExtract.whir_qrom_128_dominates_nonWhir_error' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
 #guard_msgs in
 #print axioms whir_qrom_128_dominates_nonWhir_error
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.existsValidWhirZkWithWeightOpening_eq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms existsValidWhirZkWithWeightOpening_eq
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.whir_zk_with_weight_qrom_128_dominates_nonWhir_error' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms whir_zk_with_weight_qrom_128_dominates_nonWhir_error
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.prod_hop4_zk_qrom_128_end_to_end_soundness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms prod_hop4_zk_qrom_128_end_to_end_soundness
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.prod_hop4_m23_zk_qrom_128_end_to_end_soundness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms prod_hop4_m23_zk_qrom_128_end_to_end_soundness
 
 end Cryptix.CertiWHIR.Exec.TraceExtract

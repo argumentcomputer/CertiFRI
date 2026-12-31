@@ -542,11 +542,11 @@ end UnbadFiber
 
 set_option maxRecDepth 4000 in
 /-- Concrete 128-bit PQ arithmetic bound:
-`32 * N^2 * ((15 / 16) / 2^261) + 200 * N^3 / |Digest64| ≤ (31 / 32) * (N / 2^128)^2`
+`32 * N^2 * ((15 / 16) / 2^261) + 400 * N^3 / |Digest64| ≤ (31 / 32) * (N / 2^128)^2`
 for all `N ≤ 2^128` (strictly `< 1` and `≤ (N / 2^128)^2`!). -/
 theorem whir_qrom_128_arith {N : ℕ} (hN : N ≤ 2 ^ 128) :
     (2 * 16 : ℝ) * (N : ℝ) ^ 2 * ((15 / 16 : ℝ) / (2 : ℝ) ^ 261) +
-      (2 * 100 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) ≤
+      (2 * 200 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) ≤
       (31 / 32 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
   rw [card_digest64]
   have hN_r : (N : ℝ) ≤ (2 : ℝ) ^ 128 := by
@@ -564,33 +564,33 @@ theorem whir_qrom_128_arith {N : ℕ} (hN : N ≤ 2 ^ 128) :
     rw [h261, div_pow]
     generalize (2 : ℝ) ^ 128 = T at h128pos ⊢
     field_simp [h128pos.ne']; ring
-  have h200 : (200 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256 ≤ 1 / 32 := by
+  have h400 : (400 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256 ≤ 1 / 32 := by
     have h32pos : (0 : ℝ) < (32 : ℝ) := by norm_num
     rw [div_le_div_iff₀ h256pos h32pos, one_mul]
-    have h6400 : (200 : ℝ) * 32 ≤ (2 : ℝ) ^ 13 := by norm_num
-    have hpow : (2 : ℝ) ^ 13 * (2 : ℝ) ^ 128 ≤ (2 : ℝ) ^ 256 := by
+    have h12800 : (400 : ℝ) * 32 ≤ (2 : ℝ) ^ 14 := by norm_num
+    have hpow : (2 : ℝ) ^ 14 * (2 : ℝ) ^ 128 ≤ (2 : ℝ) ^ 256 := by
       rw [← pow_add]
-      exact pow_le_pow_right₀ (by norm_num : (1 : ℝ) ≤ 2) (by decide : 13 + 128 ≤ 256)
-    calc (200 : ℝ) * (N : ℝ) * 32
-        = ((200 : ℝ) * 32) * (N : ℝ) := by ring
-      _ ≤ (2 : ℝ) ^ 13 * (2 : ℝ) ^ 128 :=
-          mul_le_mul h6400 hN_r (Nat.cast_nonneg _) (by positivity)
+      exact pow_le_pow_right₀ (by norm_num : (1 : ℝ) ≤ 2) (by decide : 14 + 128 ≤ 256)
+    calc (400 : ℝ) * (N : ℝ) * 32
+        = ((400 : ℝ) * 32) * (N : ℝ) := by ring
+      _ ≤ (2 : ℝ) ^ 14 * (2 : ℝ) ^ 128 :=
+          mul_le_mul h12800 hN_r (Nat.cast_nonneg _) (by positivity)
       _ ≤ (2 : ℝ) ^ 256 := hpow
-  have ht2 : (2 * 100 : ℝ) * (N : ℝ) ^ 3 / ((2 ^ 512 : ℕ) : ℝ) ≤
+  have ht2 : (2 * 200 : ℝ) * (N : ℝ) ^ 3 / ((2 ^ 512 : ℕ) : ℝ) ≤
       (1 / 32 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
     rw [h512, div_pow]
-    have hrew : (2 * 100 : ℝ) * (N : ℝ) ^ 3 / ((2 : ℝ) ^ 256 * ((2 : ℝ) ^ 128) ^ 2) =
-        ((200 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256) * ((N : ℝ) ^ 2 / ((2 : ℝ) ^ 128) ^ 2) := by
+    have hrew : (2 * 200 : ℝ) * (N : ℝ) ^ 3 / ((2 : ℝ) ^ 256 * ((2 : ℝ) ^ 128) ^ 2) =
+        ((400 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256) * ((N : ℝ) ^ 2 / ((2 : ℝ) ^ 128) ^ 2) := by
       generalize (2 : ℝ) ^ 256 = U at h256pos ⊢
       generalize (2 : ℝ) ^ 128 = T at h128pos ⊢
       field_simp [h256pos.ne', h128pos.ne']; ring
     rw [hrew]
-    exact mul_le_mul_of_nonneg_right h200 (div_nonneg (sq_nonneg _) (sq_nonneg _))
+    exact mul_le_mul_of_nonneg_right h400 (div_nonneg (sq_nonneg _) (sq_nonneg _))
   exact (add_le_add (le_of_eq ht1) ht2).trans_eq (by ring)
 
 theorem whir_qrom_128_le_sq {N : ℕ} (hN : N ≤ 2 ^ 128) :
     (2 * 16 : ℝ) * (N : ℝ) ^ 2 * ((15 / 16 : ℝ) / (2 : ℝ) ^ 261) +
-      (2 * 100 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) ≤
+      (2 * 200 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) ≤
       ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
   have h1 := whir_qrom_128_arith hN
   have hsq : (0 : ℝ) ≤ ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := sq_nonneg _
@@ -601,7 +601,7 @@ theorem whir_qrom_128_le_sq {N : ℕ} (hN : N ≤ 2 ^ 128) :
 set_option maxRecDepth 2000 in
 theorem whir_qrom_128_lt_one {N : ℕ} (hN : N ≤ 2 ^ 128) :
     (2 * 16 : ℝ) * (N : ℝ) ^ 2 * ((15 / 16 : ℝ) / (2 : ℝ) ^ 261) +
-      (2 * 100 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) < (1 : ℝ) := by
+      (2 * 200 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) < (1 : ℝ) := by
   have h1 := whir_qrom_128_arith hN
   have h128pos : (0 : ℝ) < (2 : ℝ) ^ 128 := by positivity
   have hN_r : (N : ℝ) ≤ (2 : ℝ) ^ 128 := by
@@ -613,7 +613,7 @@ theorem whir_qrom_128_lt_one {N : ℕ} (hN : N ≤ 2 ^ 128) :
           pow_le_pow_left₀ (div_nonneg (Nat.cast_nonneg _) h128pos.le) hratio 2
       _ = 1 := one_pow 2
   calc (2 * 16 : ℝ) * (N : ℝ) ^ 2 * ((15 / 16 : ℝ) / (2 : ℝ) ^ 261) +
-        (2 * 100 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ)
+        (2 * 200 : ℝ) * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ)
       ≤ (31 / 32 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := h1
     _ ≤ (31 / 32 : ℝ) * 1 := mul_le_mul_of_nonneg_left hsq (by norm_num)
     _ < 1 := by norm_num
@@ -826,6 +826,45 @@ theorem digest64PairBytes_injective :
   exact Prod.ext (pushDigest64_injective _ (byteArray_ext_toList h0))
     (pushDigest64_injective _ (byteArray_ext_toList h1))
 
+/-- Exact 320-byte five-digest observation buffer (as produced by five consecutive
+`observeDigest64` calls in `verifyWhirZkWithWeightWith ... (some em)`:
+`root0 || dMaskTarget || dMsbCoord || dRDots || dMaskEval`). -/
+def digest64FiveBytes (d0 d1 d2 d3 d4 : Digest64) : ByteArray :=
+  (((digest64Bytes d0 ++ digest64Bytes d1) ++ digest64Bytes d2) ++ digest64Bytes d3) ++
+    digest64Bytes d4
+
+theorem digest64FiveBytes_size (d0 d1 d2 d3 d4 : Digest64) :
+    (digest64FiveBytes d0 d1 d2 d3 d4).size = 320 := by
+  unfold digest64FiveBytes
+  simp only [byteArray_size_append_eq, digest64Bytes_size]
+
+private theorem byteArray_append_digest64_inj (a b : ByteArray) (d1 d2 : Digest64)
+    (hsz : a.size = b.size) (h : a ++ digest64Bytes d1 = b ++ digest64Bytes d2) :
+    a = b ∧ d1 = d2 := by
+  have hl := congrArg (fun x : ByteArray => x.data.toList) h
+  simp only [ByteArray.data_append, Array.toList_append] at hl
+  have hlen : a.data.toList.length = b.data.toList.length := by
+    rw [Array.length_toList, Array.length_toList]; exact hsz
+  obtain ⟨hab, hd⟩ := List.append_inj hl hlen
+  exact ⟨byteArray_ext_toList hab, digest64Bytes_injective (byteArray_ext_toList hd)⟩
+
+theorem digest64FiveBytes_injective :
+    Function.Injective
+      (fun p : Digest64 × Digest64 × Digest64 × Digest64 × Digest64 =>
+        digest64FiveBytes p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2) := by
+  rintro ⟨a0, a1, a2, a3, a4⟩ ⟨b0, b1, b2, b3, b4⟩ h
+  dsimp only [digest64FiveBytes] at h
+  have ⟨h3, rfl⟩ := byteArray_append_digest64_inj _ _ a4 b4
+    (by simp only [byteArray_size_append_eq, digest64Bytes_size]) h
+  have ⟨h2, rfl⟩ := byteArray_append_digest64_inj _ _ a3 b3
+    (by simp only [byteArray_size_append_eq, digest64Bytes_size]) h3
+  have ⟨h1, rfl⟩ := byteArray_append_digest64_inj _ _ a2 b2
+    (by simp only [byteArray_size_append_eq, digest64Bytes_size]) h2
+  have ⟨h0, rfl⟩ := byteArray_append_digest64_inj _ _ a1 b1
+    (by simp only [digest64Bytes_size]) h1
+  have rfl0 : a0 = b0 := digest64Bytes_injective h0
+  subst rfl0; rfl
+
 theorem squeezeMsg_size_le (r : UInt64) (st : Digest64) (ctr : UInt64) :
     (squeezeMsg r st ctr).size ≤ whirMaxHashBytes := by
   rw [squeezeMsg_size]; unfold whirMaxHashBytes; omega
@@ -944,6 +983,22 @@ theorem decodeDigest64Pair_eq (d0 d1 : Digest64) :
   rw [dite_eq_left hex]
   exact congrArg some (digest64PairBytes_injective hex.choose_spec)
 
+noncomputable def decodeDigest64Five (bs : ByteArray) :
+    Option (Digest64 × Digest64 × Digest64 × Digest64 × Digest64) := by
+  classical
+  exact if h : ∃ p : Digest64 × Digest64 × Digest64 × Digest64 × Digest64,
+      digest64FiveBytes p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2 = bs then some h.choose else none
+
+theorem decodeDigest64Five_eq (d0 d1 d2 d3 d4 : Digest64) :
+    decodeDigest64Five (digest64FiveBytes d0 d1 d2 d3 d4) = some (d0, d1, d2, d3, d4) := by
+  classical
+  have hex : ∃ p : Digest64 × Digest64 × Digest64 × Digest64 × Digest64,
+      digest64FiveBytes p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2 = digest64FiveBytes d0 d1 d2 d3 d4 :=
+    ⟨(d0, d1, d2, d3, d4), rfl⟩
+  unfold decodeDigest64Five
+  rw [dite_eq_left hex]
+  exact congrArg some (digest64FiveBytes_injective hex.choose_spec)
+
 noncomputable def decodeExt5Bytes (bs : ByteArray) : Option GoldilocksExt5 := by
   classical
   exact if h : ∃ x : GoldilocksExt5, GoldilocksExt5.pushBytes ByteArray.empty x = bs then
@@ -989,6 +1044,10 @@ theorem absorbMsg_digest64Pair_size_le (r : UInt64) (st d0 d1 : Digest64) :
     (absorbMsg r st (digest64PairBytes d0 d1)).size ≤ whirMaxHashBytes := by
   rw [absorbMsg_size, digest64PairBytes_size]; unfold whirMaxHashBytes; omega
 
+theorem absorbMsg_digest64Five_size_le (r : UInt64) (st d0 d1 d2 d3 d4 : Digest64) :
+    (absorbMsg r st (digest64FiveBytes d0 d1 d2 d3 d4)).size ≤ whirMaxHashBytes := by
+  rw [absorbMsg_size, digest64FiveBytes_size]; unfold whirMaxHashBytes; omega
+
 def absorb1Key (r : UInt64) (st d : Digest64) : WhirQromX :=
   .hash .whirAbsorb
     (BoundedBytes.ofByteArray (absorbMsg r st (digest64Bytes d)) (absorbMsg_digest64_size_le r st d))
@@ -997,6 +1056,11 @@ def absorb2Key (r : UInt64) (st d0 d1 : Digest64) : WhirQromX :=
   .hash .whirAbsorb
     (BoundedBytes.ofByteArray (absorbMsg r st (digest64PairBytes d0 d1))
       (absorbMsg_digest64Pair_size_le r st d0 d1))
+
+def absorb5Key (r : UInt64) (st d0 d1 d2 d3 d4 : Digest64) : WhirQromX :=
+  .hash .whirAbsorb
+    (BoundedBytes.ofByteArray (absorbMsg r st (digest64FiveBytes d0 d1 d2 d3 d4))
+      (absorbMsg_digest64Five_size_le r st d0 d1 d2 d3 d4))
 
 /-- Serialize an `Array GoldilocksExt5` as concatenated 40-byte canonical encodings (matching
 the residual polynomial absorption loop in `verifyWhirCoreWith`). -/
@@ -1434,26 +1498,36 @@ theorem whirOracleOfDb_queries_hit_db (D : WhirQromX → Option WhirQromY) :
 
 /-! ## 4. `dbTouchedDigests`, Deterministic `dbPreimage` & Merkle Leaf Extraction -/
 
-/-- Pure list helper extracting digests from `(st, o1, o2)` (`length ≤ 3`, never unfolds `decode*`). -/
+/-- Pure list helper extracting digests from `(st, o1, o2, o5)` (`length ≤ 6`, never unfolds `decode*`). -/
 def keyRefAbsorbAux (st : Digest64) (o1 : Option Digest64)
-    (o2 : Option (Digest64 × Digest64)) : List Digest64 :=
+    (o2 : Option (Digest64 × Digest64))
+    (o5 : Option (Digest64 × Digest64 × Digest64 × Digest64 × Digest64) := none) : List Digest64 :=
   match o1 with
   | some d0 => [st, d0]
   | none =>
     match o2 with
     | some (d0, d1) => [st, d0, d1]
-    | none => [st]
+    | none =>
+      match o5 with
+      | some (d0, d1, d2, d3, d4) => [st, d0, d1, d2, d3, d4]
+      | none => [st]
 
 private theorem keyRefAbsorbAux_length_le (st : Digest64) (o1 : Option Digest64)
-    (o2 : Option (Digest64 × Digest64)) : (keyRefAbsorbAux st o1 o2).length ≤ 3 := by
+    (o2 : Option (Digest64 × Digest64))
+    (o5 : Option (Digest64 × Digest64 × Digest64 × Digest64 × Digest64)) :
+    (keyRefAbsorbAux st o1 o2 o5).length ≤ 6 := by
   cases o1 with
   | some _ => simp [keyRefAbsorbAux]
-  | none => cases o2 <;> simp [keyRefAbsorbAux]
+  | none =>
+    cases o2 with
+    | some _ => simp [keyRefAbsorbAux]
+    | none => cases o5 <;> simp [keyRefAbsorbAux]
 
-/-- Pure list helper extracting digests from a decoded `.whirAbsorb` message (`length ≤ 3`). -/
+/-- Pure list helper extracting digests from a decoded `.whirAbsorb` message (`length ≤ 6`). -/
 noncomputable def keyRefAbsorbOpt (o : Option (UInt64 × Digest64 × ByteArray)) : List Digest64 :=
   match o with
-  | some (_, st, pend) => keyRefAbsorbAux st (decodeDigest64 pend) (decodeDigest64Pair pend)
+  | some (_, st, pend) =>
+    keyRefAbsorbAux st (decodeDigest64 pend) (decodeDigest64Pair pend) (decodeDigest64Five pend)
   | none => []
 
 /-- Pure list helper extracting the state digest from a decoded `.whirSqueeze` message (`length ≤ 1`). -/
@@ -1469,20 +1543,21 @@ def keyRefPowOpt (o : Option (UInt64 × Digest64)) : List Digest64 :=
   | none => []
 
 private theorem length_keyRefAbsorbOpt (o : Option (UInt64 × Digest64 × ByteArray)) :
-    (keyRefAbsorbOpt o).length ≤ 3 := by
+    (keyRefAbsorbOpt o).length ≤ 6 := by
   rcases o with _ | ⟨_, st, pend⟩
   · simp [keyRefAbsorbOpt]
   · exact keyRefAbsorbAux_length_le st (decodeDigest64 pend) (decodeDigest64Pair pend)
+      (decodeDigest64Five pend)
 
 private theorem length_keyRefSqzOpt (o : Option (UInt64 × Digest64 × UInt64)) :
-    (keyRefSqzOpt o).length ≤ 3 := by
+    (keyRefSqzOpt o).length ≤ 6 := by
   rcases o with _ | ⟨_, _, _⟩ <;> simp [keyRefSqzOpt]
 
 private theorem length_keyRefPowOpt (o : Option (UInt64 × Digest64)) :
-    (keyRefPowOpt o).length ≤ 3 := by
+    (keyRefPowOpt o).length ≤ 6 := by
   rcases o with _ | ⟨_, _⟩ <;> simp [keyRefPowOpt]
 
-/-- List of digests explicitly referenced inside a query key `x : WhirQromX` (`length ≤ 3`). -/
+/-- List of digests explicitly referenced inside a query key `x : WhirQromX` (`length ≤ 6`). -/
 noncomputable def keyRefList : WhirQromX → List Digest64
   | .compress _ l r => [l, r]
   | .hash dom bb =>
@@ -1491,7 +1566,7 @@ noncomputable def keyRefList : WhirQromX → List Digest64
     else if dom == .whirPow then keyRefPowOpt (decodePowMsg bb.toByteArray)
     else []
 
-private theorem keyRefList_length_le (x : WhirQromX) : (keyRefList x).length ≤ 3 := by
+private theorem keyRefList_length_le (x : WhirQromX) : (keyRefList x).length ≤ 6 := by
   cases x with
   | compress _ _ _ => simp [keyRefList]
   | hash dom bb =>
@@ -1502,14 +1577,14 @@ private theorem keyRefList_length_le (x : WhirQromX) : (keyRefList x).length ≤
     · exact length_keyRefPowOpt (decodePowMsg bb.toByteArray)
     · simp
 
-/-- Digests explicitly referenced inside a query key `x : WhirQromX` (`card ≤ 3`). -/
+/-- Digests explicitly referenced inside a query key `x : WhirQromX` (`card ≤ 6`). -/
 noncomputable def keyRefDigests (x : WhirQromX) : Finset Digest64 :=
   (keyRefList x).toFinset
 
-theorem keyRefDigests_card_le (x : WhirQromX) : (keyRefDigests x).card ≤ 3 :=
+theorem keyRefDigests_card_le (x : WhirQromX) : (keyRefDigests x).card ≤ 6 :=
   (List.toFinset_card_le (keyRefList x)).trans (keyRefList_length_le x)
 
-/-- All digests referenced in inputs of keys currently stored in `D` (`card ≤ 3 * dbSize D`). -/
+/-- All digests referenced in inputs of keys currently stored in `D` (`card ≤ 6 * dbSize D`). -/
 noncomputable def dbMentionedDigests (D : WhirQromX → Option WhirQromY) : Finset Digest64 :=
   (Finset.univ.filter fun x : WhirQromX => (D x).isSome).biUnion keyRefDigests
 
@@ -1518,19 +1593,19 @@ noncomputable def dbOutputDigests (D : WhirQromX → Option WhirQromY) : Finset 
   (Finset.univ.filter fun x : WhirQromX => (D x).isSome).image fun x =>
     match D x with | some y => y 0 | none => V7Challenger.zeroDigest
 
-/-- Union of all input-mentioned and output digests in `D` (`card ≤ 4 * dbSize D`). -/
+/-- Union of all input-mentioned and output digests in `D` (`card ≤ 7 * dbSize D`). -/
 noncomputable def dbTouchedDigests (D : WhirQromX → Option WhirQromY) : Finset Digest64 :=
   dbMentionedDigests D ∪ dbOutputDigests D
 
 theorem dbMentionedDigests_card_le (D : WhirQromX → Option WhirQromY) :
-    (dbMentionedDigests D).card ≤ 3 * dbSize D := by
+    (dbMentionedDigests D).card ≤ 6 * dbSize D := by
   unfold dbMentionedDigests dbSize
   calc ((Finset.univ.filter fun x => (D x).isSome).biUnion keyRefDigests).card
       ≤ ∑ x ∈ Finset.univ.filter fun x => (D x).isSome, (keyRefDigests x).card :=
         Finset.card_biUnion_le
-    _ ≤ ∑ _x ∈ Finset.univ.filter fun x => (D x).isSome, 3 :=
+    _ ≤ ∑ _x ∈ Finset.univ.filter fun x => (D x).isSome, 6 :=
         Finset.sum_le_sum fun x _ => keyRefDigests_card_le x
-    _ = 3 * (Finset.univ.filter fun x => (D x).isSome).card := by
+    _ = 6 * (Finset.univ.filter fun x => (D x).isSome).card := by
         rw [Finset.sum_const, smul_eq_mul, mul_comm]
 
 theorem dbOutputDigests_card_le (D : WhirQromX → Option WhirQromY) :
@@ -1538,7 +1613,7 @@ theorem dbOutputDigests_card_le (D : WhirQromX → Option WhirQromY) :
   Finset.card_image_le
 
 theorem dbTouchedDigests_card_le (D : WhirQromX → Option WhirQromY) :
-    (dbTouchedDigests D).card ≤ 4 * dbSize D := by
+    (dbTouchedDigests D).card ≤ 7 * dbSize D := by
   unfold dbTouchedDigests
   have h1 := dbMentionedDigests_card_le D
   have h2 := dbOutputDigests_card_le D
@@ -2240,11 +2315,11 @@ end TightEnterAndYoung
 
 set_option maxRecDepth 4000 in
 /-- Tight 128-bit PQ arithmetic bound for `ε_rbr = (15 / 16) / 2 ^ 259`:
-`(65 / 64) * 8 * N^2 * ((15 / 16) / 2^259) + (65 * 100) * N^3 / |Digest64| ≤ (61 / 64) * (N / 2^128)^2`
+`(65 / 64) * 8 * N^2 * ((15 / 16) / 2^259) + (65 * 200) * N^3 / |Digest64| ≤ (61 / 64) * (N / 2^128)^2`
 for all `N ≤ 2^128` (plus `ErrRec ≤ 1/64` gives `≤ (62 / 64) * (N / 2^128)^2 < 1`!). -/
 theorem whir_qrom_128_arith_259 {N : ℕ} (hN : N ≤ 2 ^ 128) :
     (65 / 64 : ℝ) * 8 * (N : ℝ) ^ 2 * ((15 / 16 : ℝ) / (2 : ℝ) ^ 259) +
-      (65 : ℝ) * 100 * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) ≤
+      (65 : ℝ) * 200 * (N : ℝ) ^ 3 / (Fintype.card Digest64 : ℝ) ≤
       (61 / 64 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
   rw [card_digest64]
   have hN_r : (N : ℝ) ≤ (2 : ℝ) ^ 128 := by
@@ -2262,28 +2337,28 @@ theorem whir_qrom_128_arith_259 {N : ℕ} (hN : N ≤ 2 ^ 128) :
     rw [h259, div_pow]
     generalize (2 : ℝ) ^ 128 = T at h128pos ⊢
     field_simp [h128pos.ne']; ring
-  have h6500 : (6500 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256 ≤ 1 / 1024 := by
+  have h13000 : (13000 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256 ≤ 1 / 1024 := by
     have h1024pos : (0 : ℝ) < (1024 : ℝ) := by norm_num
     rw [div_le_div_iff₀ h256pos h1024pos, one_mul]
-    have hmul : (6500 : ℝ) * 1024 ≤ (2 : ℝ) ^ 23 := by norm_num
-    have hpow : (2 : ℝ) ^ 23 * (2 : ℝ) ^ 128 ≤ (2 : ℝ) ^ 256 := by
+    have hmul : (13000 : ℝ) * 1024 ≤ (2 : ℝ) ^ 24 := by norm_num
+    have hpow : (2 : ℝ) ^ 24 * (2 : ℝ) ^ 128 ≤ (2 : ℝ) ^ 256 := by
       rw [← pow_add]
-      exact pow_le_pow_right₀ (by norm_num : (1 : ℝ) ≤ 2) (by decide : 23 + 128 ≤ 256)
-    calc (6500 : ℝ) * (N : ℝ) * 1024
-        = ((6500 : ℝ) * 1024) * (N : ℝ) := by ring
-      _ ≤ (2 : ℝ) ^ 23 * (2 : ℝ) ^ 128 :=
+      exact pow_le_pow_right₀ (by norm_num : (1 : ℝ) ≤ 2) (by decide : 24 + 128 ≤ 256)
+    calc (13000 : ℝ) * (N : ℝ) * 1024
+        = ((13000 : ℝ) * 1024) * (N : ℝ) := by ring
+      _ ≤ (2 : ℝ) ^ 24 * (2 : ℝ) ^ 128 :=
           mul_le_mul hmul hN_r (Nat.cast_nonneg _) (by positivity)
       _ ≤ (2 : ℝ) ^ 256 := hpow
-  have ht2 : (65 : ℝ) * 100 * (N : ℝ) ^ 3 / ((2 ^ 512 : ℕ) : ℝ) ≤
+  have ht2 : (65 : ℝ) * 200 * (N : ℝ) ^ 3 / ((2 ^ 512 : ℕ) : ℝ) ≤
       (1 / 1024 : ℝ) * ((N : ℝ) / (2 : ℝ) ^ 128) ^ 2 := by
     rw [h512, div_pow]
-    have hrew : (65 : ℝ) * 100 * (N : ℝ) ^ 3 / ((2 : ℝ) ^ 256 * ((2 : ℝ) ^ 128) ^ 2) =
-        ((6500 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256) * ((N : ℝ) ^ 2 / ((2 : ℝ) ^ 128) ^ 2) := by
+    have hrew : (65 : ℝ) * 200 * (N : ℝ) ^ 3 / ((2 : ℝ) ^ 256 * ((2 : ℝ) ^ 128) ^ 2) =
+        ((13000 : ℝ) * (N : ℝ) / (2 : ℝ) ^ 256) * ((N : ℝ) ^ 2 / ((2 : ℝ) ^ 128) ^ 2) := by
       generalize (2 : ℝ) ^ 256 = U at h256pos ⊢
       generalize (2 : ℝ) ^ 128 = T at h128pos ⊢
       field_simp [h256pos.ne', h128pos.ne']; ring
     rw [hrew]
-    exact mul_le_mul_of_nonneg_right h6500 (div_nonneg (sq_nonneg _) (sq_nonneg _))
+    exact mul_le_mul_of_nonneg_right h13000 (div_nonneg (sq_nonneg _) (sq_nonneg _))
   exact (add_le_add (le_of_eq ht1) ht2).trans_eq (by ring)
 
 /-! ### Round-Count-Parameterized Schedule & Oracle (`R ≥ 2`, matching `R = 4` identically!) -/

@@ -1806,6 +1806,690 @@ def xofScanFourExt5 (ws : Fin 192 → UInt64) (pos : ℕ) :
   let (p4, d) ← xofScanExt5 ws p3
   some (p4, a, b, c, d)
 
+/-- Exact stream-scanning of 5 sequential `GoldilocksExt5` elements
+(`zookRho, batchGamma, betaMask, ood0_0, ood0_1`) for `verifyWhirZkWithWeightWith ... (some em)`. -/
+def xofScanFiveExt5 (ws : Fin 192 → UInt64) (pos : ℕ) :
+    Option (ℕ × GoldilocksExt5 × GoldilocksExt5 × GoldilocksExt5 × GoldilocksExt5 × GoldilocksExt5) := do
+  let (p1, a) ← xofScanExt5 ws pos
+  let (p2, b) ← xofScanExt5 ws p1
+  let (p3, c) ← xofScanExt5 ws p2
+  let (p4, d) ← xofScanExt5 ws p3
+  let (p5, e) ← xofScanExt5 ws p4
+  some (p5, a, b, c, d, e)
+
+/-- Two disjoint 6-word blocks in `Fin 192` both being all-non-canonical has fraction `≤ 1 / 2 ^ 384`. -/
+theorem fractionLE_block6_pair_nonCanon (b1 b2 : Fin 32) (hne : b1 ≠ b2) :
+    FractionLE (fun ws : Fin 192 → UInt64 =>
+        (∀ j : Fin 6, ¬ (ws ⟨6 * b1.val + j.val, by omega⟩).toNat < Goldilocks.order) ∧
+        (∀ j : Fin 6, ¬ (ws ⟨6 * b2.val + j.val, by omega⟩).toNat < Goldilocks.order))
+      (1 / (2 : ℝ) ^ 384) := by
+  let badU : Finset UInt64 := Finset.univ.filter fun w : UInt64 => ¬ w.toNat < Goldilocks.order
+  let inB1 (i : Fin 192) : Prop := 6 * b1.val ≤ i.val ∧ i.val < 6 * b1.val + 6
+  let inB2 (i : Fin 192) : Prop := 6 * b2.val ≤ i.val ∧ i.val < 6 * b2.val + 6
+  let inBlk (i : Fin 192) : Prop := inB1 i ∨ inB2 i
+  have hneVal : b1.val ≠ b2.val := fun h => hne (Fin.ext h)
+  have hcardB : ∀ b : Fin 32,
+      (Finset.univ.filter fun i : Fin 192 => 6 * b.val ≤ i.val ∧ i.val < 6 * b.val + 6).card = 6 := by
+    intro b
+    have heq : (Finset.univ.filter fun i : Fin 192 => 6 * b.val ≤ i.val ∧ i.val < 6 * b.val + 6) =
+        Finset.univ.image (fun j : Fin 6 => (⟨6 * b.val + j.val, by omega⟩ : Fin 192)) := by
+      ext i
+      simp only [Finset.mem_filter, Finset.mem_univ, true_and, Finset.mem_image]
+      exact ⟨fun ⟨h1, h2⟩ => ⟨⟨i.val - 6 * b.val, by omega⟩, Fin.ext (by dsimp; omega)⟩,
+             fun ⟨j, hj⟩ => by rw [← hj]; exact ⟨by dsimp; omega, by dsimp; omega⟩⟩
+    rw [heq, Finset.card_image_of_injective]
+    · simp
+    · intro a c hac; exact Fin.ext (by have := congrArg Fin.val hac; dsimp at this; omega)
+  have hcardIn : (Finset.univ.filter inBlk).card = 12 := by
+    have hunion : Finset.univ.filter inBlk =
+        Finset.univ.filter inB1 ∪ Finset.univ.filter inB2 := by
+      ext i; simp [inBlk, inB1, inB2]
+    have hdisj : Disjoint (Finset.univ.filter inB1) (Finset.univ.filter inB2) := by
+      rw [Finset.disjoint_left]
+      intro i h1 h2
+      have hb1 := (Finset.mem_filter.mp h1).2
+      have hb2 := (Finset.mem_filter.mp h2).2
+      dsimp only [inB1, inB2] at hb1 hb2
+      omega
+    rw [hunion, Finset.card_union_of_disjoint hdisj, hcardB b1, hcardB b2]
+  have hcardOut : (Finset.univ.filter fun i : Fin 192 => ¬ inBlk i).card = 192 - 12 := by
+    have hsum := (Finset.card_filter_add_card_filter_not
+      (s := (Finset.univ : Finset (Fin 192))) (p := inBlk)).trans Finset.card_univ
+    rw [hcardIn, Fintype.card_fin] at hsum; omega
+  let S : Finset (Fin 192 → UInt64) :=
+    Fintype.piFinset fun i : Fin 192 => if inBlk i then badU else Finset.univ
+  have hScard : (S.card : ℝ) ≤ (1 / (2 : ℝ) ^ 384) * (Fintype.card (Fin 192 → UInt64) : ℝ) := by
+    rw [Fintype.card_piFinset, card_fin192_u64, Nat.cast_pow]
+    have hprod : (∏ i : Fin 192, (if inBlk i then badU else Finset.univ).card : ℕ) =
+        badU.card ^ 12 * (Fintype.card UInt64) ^ (192 - 12) := by
+      rw [← Finset.prod_filter_mul_prod_filter_not Finset.univ inBlk]
+      have hp1 : ∏ i ∈ Finset.univ.filter inBlk,
+          (if inBlk i then badU else Finset.univ).card = badU.card ^ 12 := by
+        calc _ = ∏ _i ∈ Finset.univ.filter inBlk, badU.card :=
+              Finset.prod_congr rfl fun i hi => by rw [ite_eq_left (Finset.mem_filter.mp hi).2]
+          _ = badU.card ^ 12 := by rw [Finset.prod_const, hcardIn]
+      have hp2 : ∏ i ∈ Finset.univ.filter (fun i => ¬ inBlk i),
+          (if inBlk i then badU else Finset.univ).card = (Fintype.card UInt64) ^ (192 - 12) := by
+        calc _ = ∏ _i ∈ Finset.univ.filter (fun i => ¬ inBlk i), (Finset.univ : Finset UInt64).card :=
+              Finset.prod_congr rfl fun i hi => by rw [ite_eq_right (Finset.mem_filter.mp hi).2]
+          _ = (Fintype.card UInt64) ^ (192 - 12) := by
+              rw [Finset.prod_const, hcardOut, Finset.card_univ]
+      rw [hp1, hp2]
+    rw [hprod, Nat.cast_mul, Nat.cast_pow, Nat.cast_pow]
+    have h12 : (badU.card : ℝ) ^ 12 ≤ ((1 / (2 : ℝ) ^ 32) * (Fintype.card UInt64 : ℝ)) ^ 12 :=
+      pow_le_pow_left₀ (Nat.cast_nonneg _) card_nonCanonicalU64_le 12
+    have h384 : ((1 / (2 : ℝ) ^ 32) ^ 12) = 1 / (2 : ℝ) ^ 384 := by
+      rw [div_pow, one_pow, ← pow_mul, show 32 * 12 = 384 by decide]
+    calc (badU.card : ℝ) ^ 12 * (Fintype.card UInt64 : ℝ) ^ (192 - 12)
+        ≤ ((1 / (2 : ℝ) ^ 32) * (Fintype.card UInt64 : ℝ)) ^ 12 *
+            (Fintype.card UInt64 : ℝ) ^ (192 - 12) :=
+          mul_le_mul_of_nonneg_right h12 (pow_nonneg (Nat.cast_nonneg _) _)
+      _ = (1 / (2 : ℝ) ^ 32) ^ 12 *
+            ((Fintype.card UInt64 : ℝ) ^ 12 * (Fintype.card UInt64 : ℝ) ^ (192 - 12)) := by
+          rw [mul_pow, mul_assoc]
+      _ = (1 / (2 : ℝ) ^ 384) * (Fintype.card UInt64 : ℝ) ^ 192 := by
+          rw [h384, ← pow_add, show 12 + (192 - 12) = 192 by decide]
+  refine ⟨S, hScard, fun ws ⟨hw1, hw2⟩ => ?_⟩
+  rw [Fintype.mem_piFinset]
+  intro i
+  by_cases hi : inBlk i
+  · rw [ite_eq_left hi]
+    refine Finset.mem_filter.mpr ⟨Finset.mem_univ _, ?_⟩
+    rcases hi with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · have hEq : i = ⟨6 * b1.val + (i.val - 6 * b1.val), by omega⟩ := Fin.ext (by dsimp; omega)
+      rw [hEq]; exact hw1 ⟨i.val - 6 * b1.val, by omega⟩
+    · have hEq : i = ⟨6 * b2.val + (i.val - 6 * b2.val), by omega⟩ := Fin.ext (by dsimp; omega)
+      rw [hEq]; exact hw2 ⟨i.val - 6 * b2.val, by omega⟩
+  · rw [ite_eq_right hi]; exact Finset.mem_univ _
+
+/-- **Exhaustion bound for 5 sequential `GoldilocksExt5` draws (`≤ 1024 / 2 ^ 384 = 1 / 2 ^ 374`):**
+partitioning `Fin 192` into `32` disjoint 6-word blocks, if at most one block is all-non-canonical
+then at least `31 ≥ 25` blocks contain a canonical word and consecutive good blocks are at most
+`16 < 64 = sampleFuel` words apart, so `xofScanFiveExt5 ws 0` MUST succeed! -/
+theorem fractionLE_xofScanFiveExt5_none :
+    FractionLE (fun ws : Fin 192 → UInt64 => xofScanFiveExt5 ws 0 = none)
+      (1024 / (2 : ℝ) ^ 384) := by
+  let blkBad (b : Fin 32) (ws : Fin 192 → UInt64) : Prop :=
+    ∀ j : Fin 6, ¬ (ws ⟨6 * b.val + j.val, by omega⟩).toNat < Goldilocks.order
+  let pairPred (idx : Fin 1024) (ws : Fin 192 → UInt64) : Prop :=
+    let b1 : Fin 32 := ⟨idx.val / 32, by omega⟩
+    let b2 : Fin 32 := ⟨idx.val % 32, by omega⟩
+    b1 ≠ b2 ∧ blkBad b1 ws ∧ blkBad b2 ws
+  have hEach : ∀ idx : Fin 1024, FractionLE (pairPred idx) (1 / (2 : ℝ) ^ 384) := by
+    intro idx
+    let b1 : Fin 32 := ⟨idx.val / 32, by omega⟩
+    let b2 : Fin 32 := ⟨idx.val % 32, by omega⟩
+    by_cases hne : b1 ≠ b2
+    · exact (fractionLE_block6_pair_nonCanon b1 b2 hne).mono_left fun ws h => h.2
+    · refine ⟨∅, by simp, fun ws h => absurd h.1 hne⟩
+  have hunion : FractionLE (fun ws : Fin 192 → UInt64 => ∃ idx : Fin 1024, pairPred idx ws)
+      (1024 / (2 : ℝ) ^ 384) := by
+    have h := fractionLE_fin_exists (m := 1024) hEach
+    refine h.mono_right (by rw [mul_one_div, Nat.cast_ofNat])
+  refine hunion.mono_left fun ws hnone => ?_
+  by_contra hNoPair
+  push Not at hNoPair
+  -- At most one block `bBad : Fin 32` is all-non-canonical!
+  have hAtMostOne : ∃ bBad : Fin 32, ∀ b : Fin 32, b ≠ bBad →
+      ∃ j : Fin 6, (ws ⟨6 * b.val + j.val, by omega⟩).toNat < Goldilocks.order := by
+    by_cases hex : ∃ b0 : Fin 32, blkBad b0 ws
+    · obtain ⟨b0, hb0⟩ := hex
+      refine ⟨b0, fun b hne => ?_⟩
+      by_contra hbad
+      let idx : Fin 1024 := ⟨32 * b0.val + b.val, by omega⟩
+      have hb1 : (⟨idx.val / 32, by omega⟩ : Fin 32) = b0 := Fin.ext (by dsimp [idx]; omega)
+      have hb2 : (⟨idx.val % 32, by omega⟩ : Fin 32) = b := Fin.ext (by dsimp [idx]; omega)
+      have hfail := hNoPair idx
+      dsimp only [pairPred] at hfail
+      rw [hb1, hb2] at hfail
+      exact hfail ⟨hne.symm, hb0, fun j hj => hbad ⟨j, hj⟩⟩
+    · push Not at hex
+      refine ⟨0, fun b _ => ?_⟩
+      have hb := hex b
+      unfold blkBad at hb
+      push Not at hb
+      exact hb
+  obtain ⟨bBad, hGood⟩ := hAtMostOne
+  let goodBlk (k : ℕ) : ℕ := if k < bBad.val then k else k + 1
+  have hgoodNe : ∀ k, goodBlk k ≠ bBad.val := fun k => by
+    dsimp only [goodBlk]; split_ifs <;> omega
+  have hgoodStep : ∀ k, goodBlk k + 1 ≤ goodBlk (k + 1) := fun k => by
+    dsimp only [goodBlk]; split_ifs <;> omega
+  have hgoodLt : ∀ k, k < 25 → goodBlk k < 32 := fun k hk => by
+    dsimp only [goodBlk]; split_ifs <;> omega
+  have getB : ∀ (k : ℕ), k < 25 → ∀ p : ℕ, p ≤ 6 * goodBlk k →
+      ∃ np x, xofScanBase ws p sampleFuel = some (np, x) ∧ np ≤ 6 * goodBlk (k + 1) := by
+    intro k hk p hp
+    let b0 : ℕ := (p + 5) / 6
+    let bNat : ℕ := if b0 = bBad.val then b0 + 1 else b0
+    have hb0Le : b0 ≤ goodBlk k := by dsimp only [b0]; omega
+    have hbLe : bNat ≤ goodBlk k := by
+      have hne := hgoodNe k
+      dsimp only [bNat]; split_ifs with h <;> omega
+    have hbLt32 : bNat < 32 := lt_of_le_of_lt hbLe (hgoodLt k hk)
+    let b : Fin 32 := ⟨bNat, hbLt32⟩
+    have hbNe : b ≠ bBad := fun heq => by
+      have hv : bNat = bBad.val := congrArg Fin.val heq
+      dsimp only [bNat] at hv; split_ifs at hv <;> omega
+    obtain ⟨j, hj⟩ := hGood b hbNe
+    have hpLeB : p ≤ 6 * bNat := by dsimp only [bNat, b0]; split_ifs <;> omega
+    have hdist : 6 * bNat + j.val - p < sampleFuel := by
+      unfold sampleFuel; dsimp only [bNat, b0]; split_ifs <;> omega
+    have hlt192 : p + (6 * bNat + j.val - p) < 192 := by omega
+    have hcan : (ws ⟨p + (6 * bNat + j.val - p), hlt192⟩).toNat < Goldilocks.order := by
+      have heq : (⟨p + (6 * bNat + j.val - p), hlt192⟩ : Fin 192) =
+          ⟨6 * b.val + j.val, by omega⟩ := Fin.ext (by dsimp [b]; omega)
+      rw [heq]; exact hj
+    obtain ⟨np, x, hs, _, hle⟩ :=
+      xofScanBase_of_exists_canon ws sampleFuel p (6 * bNat + j.val - p) hdist hlt192 hcan
+    have hstep := hgoodStep k
+    exact ⟨np, x, hs, by omega⟩
+  have get5 : ∀ (q : Fin 5) (p : ℕ), p ≤ 6 * goodBlk (5 * q.val) →
+      ∃ np x, xofScanExt5 ws p = some (np, x) ∧ np ≤ 6 * goodBlk (5 * (q.val + 1)) := by
+    intro q p hp
+    obtain ⟨p1, c0, h0, hp1⟩ := getB (5 * q.val) (by omega) p hp
+    obtain ⟨p2, c1, h1, hp2⟩ := getB (5 * q.val + 1) (by omega) p1 hp1
+    obtain ⟨p3, c2, h2, hp3⟩ := getB (5 * q.val + 2) (by omega) p2 hp2
+    obtain ⟨p4, c3, h3, hp4⟩ := getB (5 * q.val + 3) (by omega) p3 hp3
+    obtain ⟨p5, c4, h4, hp5⟩ := getB (5 * q.val + 4) (by omega) p4 hp4
+    exact ⟨p5, ⟨c0, c1, c2, c3, c4⟩, xofScanExt5_of_steps h0 h1 h2 h3 h4, by
+      simpa [Nat.mul_add] using hp5⟩
+  obtain ⟨p1, a, ha, hp1⟩ := get5 0 0 (by omega)
+  obtain ⟨p2, b, hb, hp2⟩ := get5 1 p1 (by simpa using hp1)
+  obtain ⟨p3, c, hc, hp3⟩ := get5 2 p2 (by simpa using hp2)
+  obtain ⟨p4, d, hd, hp4⟩ := get5 3 p3 (by simpa using hp3)
+  obtain ⟨p5, e, he, _⟩ := get5 4 p4 (by simpa using hp4)
+  have hsome : xofScanFiveExt5 ws 0 = some (p5, a, b, c, d, e) := by
+    unfold xofScanFiveExt5
+    rw [ha]; simp only [opt_bind_some]
+    rw [hb]; simp only [opt_bind_some]
+    rw [hc]; simp only [opt_bind_some]
+    rw [hd]; simp only [opt_bind_some]
+    rw [he]; rfl
+  rw [hsome] at hnone; cases hnone
+
+theorem fractionLE_whirQromY_abs_fiveExt5_none :
+    FractionLE (fun y : WhirQromY =>
+        xofScanFiveExt5 (xofWords fun i : Fin 24 => y i.succ) 0 = none)
+      (1024 / (2 : ℝ) ^ 384) :=
+  fractionLE_equiv whirQromYPowEquiv (fractionLE_proj_snd fractionLE_xofScanFiveExt5_none)
+
+set_option maxRecDepth 2000 in
+/-- **Exact Constant-1 `FractionLE` for Sequential Five-`Ext5` Sampling
+(`zookRho, batchGamma, betaMask, ood0_0, ood0_1`) with 3-Stage Predicate `(P₁ ρ, P₂ ρ γ, P₃ ρ γ β)`:**
+bounds `xofScanFiveExt5 ws 0 = none ∨ P₁ ρ ∨ P₂ ρ γ ∨ P₃ ρ γ β` by
+`e₁ + e₂ + e₃ + 1024 / 2 ^ 384` (`= e₁ + e₂ + e₃ + 1 / 2 ^ 374`)! -/
+theorem fractionLE_xofScanFiveExt5_hitOrNone
+    {P₁ : Fp5Model → Prop} {P₂ : Fp5Model → Fp5Model → Prop}
+    {P₃ : Fp5Model → Fp5Model → Fp5Model → Prop} {e₁ e₂ e₃ : ℝ}
+    (hP₁ : FractionLE P₁ e₁)
+    (hP₂ : ∀ ρ, FractionLE (P₂ ρ) e₂)
+    (hP₃ : ∀ ρ γ, FractionLE (P₃ ρ γ) e₃) :
+    FractionLE (fun ws : Fin 192 → UInt64 =>
+        match xofScanFiveExt5 ws 0 with
+        | none => True
+        | some (_, ρ, γ, β, _, _) =>
+          P₁ (GoldilocksExt5.toModel ρ) ∨
+          P₂ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) ∨
+          P₃ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) (GoldilocksExt5.toModel β))
+      (e₁ + e₂ + e₃ + 1024 / (2 : ℝ) ^ 384) := by
+  classical
+  have baseEqPref : ∀ (lim : ℕ) (hlim : lim ≤ 192) (ws₁ ws₂ : Fin 192 → UInt64),
+      (∀ i : ℕ, (hi : i < lim) → ws₁ ⟨i, by omega⟩ = ws₂ ⟨i, by omega⟩) →
+      ∀ fuel pos np x, np ≤ lim →
+        xofScanBase ws₁ pos fuel = some (np, x) → xofScanBase ws₂ pos fuel = some (np, x) := by
+    intro lim hlim ws₁ ws₂ heq fuel
+    induction fuel with
+    | zero => intro _ _ _ _ h; simp [xofScanBase] at h
+    | succ fuel ih =>
+      intro pos np x hle h
+      obtain ⟨h1, h2, _⟩ := xofScanBase_spec ws₁ (fuel + 1) pos np x h
+      unfold xofScanBase at h ⊢
+      rw [dite_eq_left (by omega : pos < 192)] at h ⊢
+      rw [← heq pos (by omega)]
+      cases hc : Goldilocks.ofCanonical? (ws₁ ⟨pos, by omega⟩) with
+      | some v => simp only [hc] at h ⊢; exact h
+      | none => simp only [hc] at h ⊢; exact ih (pos + 1) np x hle h
+  have ext5EqPref : ∀ (lim : ℕ) (hlim : lim ≤ 192) (ws₁ ws₂ : Fin 192 → UInt64),
+      (∀ i : ℕ, (hi : i < lim) → ws₁ ⟨i, by omega⟩ = ws₂ ⟨i, by omega⟩) →
+      ∀ start np x, np ≤ lim →
+        xofScanExt5 ws₁ start = some (np, x) → xofScanExt5 ws₂ start = some (np, x) := by
+    intro lim hlim ws₁ ws₂ heq start np x hle h
+    unfold xofScanExt5 at h
+    rcases Option.bind_eq_some_iff.mp h with ⟨⟨q1, c0⟩, hs0, h⟩
+    rcases Option.bind_eq_some_iff.mp h with ⟨⟨q2, c1⟩, hs1, h⟩
+    rcases Option.bind_eq_some_iff.mp h with ⟨⟨q3, c2⟩, hs2, h⟩
+    rcases Option.bind_eq_some_iff.mp h with ⟨⟨q4, c3⟩, hs3, h⟩
+    rcases Option.bind_eq_some_iff.mp h with ⟨⟨q5, c4⟩, hs4, h⟩
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨sp0_1, _, _⟩ := xofScanBase_spec ws₁ sampleFuel start q1 c0 hs0
+    obtain ⟨sp1_1, _, _⟩ := xofScanBase_spec ws₁ sampleFuel q1 q2 c1 hs1
+    obtain ⟨sp2_1, _, _⟩ := xofScanBase_spec ws₁ sampleFuel q2 q3 c2 hs2
+    obtain ⟨sp3_1, _, _⟩ := xofScanBase_spec ws₁ sampleFuel q3 q4 c3 hs3
+    obtain ⟨sp4_1, _, _⟩ := xofScanBase_spec ws₁ sampleFuel q4 q5 c4 hs4
+    exact xofScanExt5_of_steps
+      (baseEqPref lim hlim ws₁ ws₂ heq sampleFuel start q1 c0 (by omega) hs0)
+      (baseEqPref lim hlim ws₁ ws₂ heq sampleFuel q1 q2 c1 (by omega) hs1)
+      (baseEqPref lim hlim ws₁ ws₂ heq sampleFuel q2 q3 c2 (by omega) hs2)
+      (baseEqPref lim hlim ws₁ ws₂ heq sampleFuel q3 q4 c3 (by omega) hs3)
+      (baseEqPref lim hlim ws₁ ws₂ heq sampleFuel q4 q5 c4 hle hs4)
+  have twoExt5EqPref : ∀ (p2 : ℕ) (hp2 : p2 ≤ 192) (ws₁ ws₂ : Fin 192 → UInt64),
+      (∀ i : Fin p2, ws₁ ⟨i.val, by omega⟩ = ws₂ ⟨i.val, by omega⟩) →
+      ∀ ρ γ, xofScanTwoExt5 ws₁ 0 = some (p2, ρ, γ) → xofScanTwoExt5 ws₂ 0 = some (p2, ρ, γ) := by
+    intro p2 hp2 ws₁ ws₂ heq ρ γ h
+    unfold xofScanTwoExt5 at h
+    rcases Option.bind_eq_some_iff.mp h with ⟨⟨q1, ρ'⟩, h1, h⟩
+    rcases Option.bind_eq_some_iff.mp h with ⟨⟨q2, γ'⟩, h2, h⟩
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    have hq1le : q1 ≤ q2 := by
+      unfold xofScanExt5 at h2
+      rcases Option.bind_eq_some_iff.mp h2 with ⟨⟨a1, c0⟩, hs0, h2⟩
+      rcases Option.bind_eq_some_iff.mp h2 with ⟨⟨a2, c1⟩, hs1, h2⟩
+      rcases Option.bind_eq_some_iff.mp h2 with ⟨⟨a3, c2⟩, hs2, h2⟩
+      rcases Option.bind_eq_some_iff.mp h2 with ⟨⟨a4, c3⟩, hs3, h2⟩
+      rcases Option.bind_eq_some_iff.mp h2 with ⟨⟨a5, c4⟩, hs4, h2⟩
+      simp only [Option.some.injEq, Prod.mk.injEq] at h2
+      obtain ⟨rfl, _⟩ := h2
+      have := (xofScanBase_spec ws₁ sampleFuel q1 a1 c0 hs0).1
+      have := (xofScanBase_spec ws₁ sampleFuel a1 a2 c1 hs1).1
+      have := (xofScanBase_spec ws₁ sampleFuel a2 a3 c2 hs2).1
+      have := (xofScanBase_spec ws₁ sampleFuel a3 a4 c3 hs3).1
+      have := (xofScanBase_spec ws₁ sampleFuel a4 a5 c4 hs4).1
+      omega
+    have heq' : ∀ i : ℕ, (hi : i < q2) → ws₁ ⟨i, by omega⟩ = ws₂ ⟨i, by omega⟩ :=
+      fun i hi => heq ⟨i, hi⟩
+    exact xofScanTwoExt5_of_steps
+      (ext5EqPref q2 hp2 ws₁ ws₂ heq' 0 q1 ρ' hq1le h1)
+      (ext5EqPref q2 hp2 ws₁ ws₂ heq' q1 q2 γ' le_rfl h2)
+  have hscan_suf : ∀ (p : ℕ) (ws₁ ws₂ : Fin 192 → UInt64),
+      (∀ i : Fin 192, p ≤ i.val → ws₁ i = ws₂ i) →
+      ∀ fuel pos, p ≤ pos → xofScanBase ws₁ pos fuel = xofScanBase ws₂ pos fuel := by
+    intro p ws₁ ws₂ heq fuel
+    induction fuel with
+    | zero => intro _ _; rfl
+    | succ fuel ih =>
+      intro pos hge
+      unfold xofScanBase
+      split_ifs with hp
+      · rw [heq ⟨pos, hp⟩ hge]
+        cases Goldilocks.ofCanonical? (ws₂ ⟨pos, hp⟩) with
+        | some _ => rfl
+        | none => exact ih (pos + 1) (by omega)
+      · rfl
+  have hext5_suf : ∀ (p : ℕ) (ws₁ ws₂ : Fin 192 → UInt64),
+      (∀ i : Fin 192, p ≤ i.val → ws₁ i = ws₂ i) →
+      xofScanExt5 ws₁ p = xofScanExt5 ws₂ p := by
+    intro p ws₁ ws₂ heq
+    unfold xofScanExt5
+    rw [hscan_suf p ws₁ ws₂ heq sampleFuel p le_rfl]
+    cases h0 : xofScanBase ws₂ p sampleFuel with
+    | none => rfl
+    | some a0 =>
+      obtain ⟨sp0_1, _, _⟩ := xofScanBase_spec ws₂ sampleFuel p a0.1 a0.2 h0
+      simp only [opt_bind_some]
+      rw [hscan_suf p ws₁ ws₂ heq sampleFuel a0.1 (by omega)]
+      cases h1 : xofScanBase ws₂ a0.1 sampleFuel with
+      | none => rfl
+      | some a1 =>
+        obtain ⟨sp1_1, _, _⟩ := xofScanBase_spec ws₂ sampleFuel a0.1 a1.1 a1.2 h1
+        simp only [opt_bind_some]
+        rw [hscan_suf p ws₁ ws₂ heq sampleFuel a1.1 (by omega)]
+        cases h2 : xofScanBase ws₂ a1.1 sampleFuel with
+        | none => rfl
+        | some a2 =>
+          obtain ⟨sp2_1, _, _⟩ := xofScanBase_spec ws₂ sampleFuel a1.1 a2.1 a2.2 h2
+          simp only [opt_bind_some]
+          rw [hscan_suf p ws₁ ws₂ heq sampleFuel a2.1 (by omega)]
+          cases h3 : xofScanBase ws₂ a2.1 sampleFuel with
+          | none => rfl
+          | some a3 =>
+            obtain ⟨sp3_1, _, _⟩ := xofScanBase_spec ws₂ sampleFuel a2.1 a3.1 a3.2 h3
+            simp only [opt_bind_some]
+            rw [hscan_suf p ws₁ ws₂ heq sampleFuel a3.1 (by omega)]
+  have hcyl_bound : ∀ (p : Fin 192) (pref : Fin p.val → UInt64)
+      (Q : Fp5Model → Prop) (eQ : ℝ), FractionLE Q eQ →
+      ((Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          (∀ i : Fin p.val, ws ⟨i.val, by omega⟩ = pref i) ∧
+          ∃ np x, xofScanExt5 ws p.val = some (np, x) ∧ Q (GoldilocksExt5.toModel x)).card : ℝ) ≤
+      eQ * ((Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          ∀ i : Fin p.val, ws ⟨i.val, by omega⟩ = pref i).card : ℝ) := by
+    intro p pref Q eQ hQ
+    let sufEqv : (Fin 192 → UInt64) ≃ (Fin p.val → UInt64) × (Fin (192 - p.val) → UInt64) :=
+      { toFun := fun ws => (fun i => ws ⟨i.val, by omega⟩, fun j => ws ⟨p.val + j.val, by omega⟩)
+        invFun := fun ⟨pr, sf⟩ i =>
+          if h : i.val < p.val then pr ⟨i.val, h⟩ else sf ⟨i.val - p.val, by omega⟩
+        left_inv := fun ws => by
+          funext i; dsimp only; split_ifs with h
+          · rfl
+          · congr 1; exact Fin.ext (by dsimp; omega)
+        right_inv := fun ⟨pr, sf⟩ => by
+          apply Prod.ext
+          · funext i; dsimp only; simp [i.isLt]
+          · funext i; dsimp only; simp [show ¬ p.val + i.val < p.val by omega] }
+    let badSuf : Finset (Fin (192 - p.val) → UInt64) :=
+      Finset.univ.filter fun sf =>
+        ∃ np x, xofScanExt5 (sufEqv.symm (pref, sf)) p.val = some (np, x) ∧
+          Q (GoldilocksExt5.toModel x)
+    have hLHS_card : (Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          (∀ i : Fin p.val, ws ⟨i.val, by omega⟩ = pref i) ∧
+          ∃ np x, xofScanExt5 ws p.val = some (np, x) ∧ Q (GoldilocksExt5.toModel x)).card =
+        badSuf.card := by
+      have hmap : (Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          (∀ i : Fin p.val, ws ⟨i.val, by omega⟩ = pref i) ∧
+          ∃ np x, xofScanExt5 ws p.val = some (np, x) ∧ Q (GoldilocksExt5.toModel x)).map
+          sufEqv.toEmbedding = ({pref} : Finset _) ×ˢ badSuf := by
+        ext ⟨pr, sf⟩
+        simp only [Finset.mem_map, Equiv.toEmbedding_apply, Finset.mem_product,
+          Finset.mem_singleton, badSuf, Finset.mem_filter, Finset.mem_univ, true_and]
+        constructor
+        · rintro ⟨ws, ⟨hpr, hsf⟩, heq⟩
+          have h1 : pr = pref := (congrArg Prod.fst heq).symm.trans (funext hpr)
+          refine ⟨h1, ?_⟩
+          have hwsEq : ws = sufEqv.symm (pref, sf) := by rw [← h1, ← heq, sufEqv.symm_apply_apply]
+          rwa [← hwsEq]
+        · rintro ⟨rfl, hsf⟩
+          refine ⟨sufEqv.symm (pr, sf), ⟨fun i => ?_, hsf⟩, sufEqv.apply_symm_apply _⟩
+          exact congrFun (congrArg Prod.fst (sufEqv.apply_symm_apply (pr, sf))) i
+      rw [← Finset.card_map sufEqv.toEmbedding, hmap, Finset.card_product, Finset.card_singleton, one_mul]
+    have hCyl_card : (Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          ∀ i : Fin p.val, ws ⟨i.val, by omega⟩ = pref i).card =
+        Fintype.card (Fin (192 - p.val) → UInt64) := by
+      have hmap : (Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          ∀ i : Fin p.val, ws ⟨i.val, by omega⟩ = pref i).map sufEqv.toEmbedding =
+          ({pref} : Finset _) ×ˢ Finset.univ := by
+        ext ⟨pr, sf⟩
+        simp only [Finset.mem_map, Equiv.toEmbedding_apply, Finset.mem_product,
+          Finset.mem_singleton, Finset.mem_filter, Finset.mem_univ, true_and, and_true]
+        constructor
+        · rintro ⟨ws, hpr, heq⟩; exact (congrArg Prod.fst heq).symm.trans (funext hpr)
+        · rintro rfl
+          refine ⟨sufEqv.symm (pr, sf), fun i => ?_, sufEqv.apply_symm_apply _⟩
+          exact congrFun (congrArg Prod.fst (sufEqv.apply_symm_apply (pr, sf))) i
+      rw [← Finset.card_map sufEqv.toEmbedding, hmap, Finset.card_product, Finset.card_singleton,
+        one_mul, Finset.card_univ]
+    have hGlob := fractionLE_xofScanExt5_cond p.val (by omega) (fun _ => Q) (fun _ => hQ)
+    have hGlobCard := hGlob.card_filter_le
+    have hGlobEq : (Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          ∃ np x, xofScanExt5 ws p.val = some (np, x) ∧ Q (GoldilocksExt5.toModel x)).card =
+        Fintype.card (Fin p.val → UInt64) * badSuf.card := by
+      have hmap : (Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          ∃ np x, xofScanExt5 ws p.val = some (np, x) ∧ Q (GoldilocksExt5.toModel x)).map
+          sufEqv.toEmbedding = Finset.univ ×ˢ badSuf := by
+        ext ⟨pr, sf⟩
+        simp only [Finset.mem_map, Equiv.toEmbedding_apply, Finset.mem_product,
+          Finset.mem_univ, true_and, badSuf, Finset.mem_filter]
+        constructor
+        · rintro ⟨ws, hws, heq⟩
+          have hwsEq : ws = sufEqv.symm (pr, sf) := by rw [← heq, sufEqv.symm_apply_apply]
+          have hsame : xofScanExt5 ws p.val = xofScanExt5 (sufEqv.symm (pref, sf)) p.val := by
+            rw [hwsEq]
+            exact hext5_suf p.val _ _ fun i hi => by
+              simp only [sufEqv, Equiv.coe_fn_symm_mk, show ¬ i.val < p.val by omega, ↓reduceDIte]
+          rwa [← hsame]
+        · intro hsf
+          refine ⟨sufEqv.symm (pr, sf), ?_, sufEqv.apply_symm_apply _⟩
+          have hsame : xofScanExt5 (sufEqv.symm (pr, sf)) p.val =
+              xofScanExt5 (sufEqv.symm (pref, sf)) p.val :=
+            hext5_suf p.val _ _ fun i hi => by
+              simp only [sufEqv, Equiv.coe_fn_symm_mk, show ¬ i.val < p.val by omega, ↓reduceDIte]
+          rwa [hsame]
+      rw [← Finset.card_map sufEqv.toEmbedding, hmap, Finset.card_product, Finset.card_univ]
+    rw [hLHS_card, hCyl_card]
+    rw [hGlobEq, Fintype.card_congr sufEqv, Fintype.card_prod, Nat.cast_mul, Nat.cast_mul] at hGlobCard
+    have hpos : (0 : ℝ) < Fintype.card (Fin p.val → UInt64) := Nat.cast_pos.mpr Fintype.card_pos
+    nlinarith
+  -- Event 1: `P₁ ρ` (`≤ e₁`)
+  have h1 : FractionLE (fun ws : Fin 192 → UInt64 =>
+      ∃ p1 ρ, xofScanExt5 ws 0 = some (p1, ρ) ∧ P₁ (GoldilocksExt5.toModel ρ)) e₁ :=
+    fractionLE_xofScanExt5_cond 0 (by omega) (fun _ => P₁) (fun _ => hP₁)
+  -- Event 2: `P₂ ρ γ` (`≤ e₂`)
+  have h2 : FractionLE (fun ws : Fin 192 → UInt64 =>
+      ∃ p1 p2 ρ γ, xofScanExt5 ws 0 = some (p1, ρ) ∧ xofScanExt5 ws p1 = some (p2, γ) ∧
+        P₂ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ)) e₂ := by
+    let Key := Σ p1 : Fin 192, Fin p1.val → UInt64
+    let cyl (k : Key) : Finset (Fin 192 → UInt64) :=
+      Finset.univ.filter fun ws => ∀ i : Fin k.1.val, ws ⟨i.val, by omega⟩ = k.2 i
+    let hasRho (k : Key) : Prop :=
+      ∃ ws ∈ cyl k, ∃ ρ, xofScanExt5 ws 0 = some (k.1.val, ρ)
+    let hit2 : Finset (Fin 192 → UInt64) :=
+      Finset.univ.filter fun ws =>
+        ∃ p1 p2 ρ γ, xofScanExt5 ws 0 = some (p1, ρ) ∧ xofScanExt5 ws p1 = some (p2, γ) ∧
+          P₂ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ)
+    have hdisjK : Set.PairwiseDisjoint (↑(Finset.univ.filter hasRho) : Set Key) cyl := by
+      intro k1 hk1 k2 hk2 hne
+      dsimp only [Function.onFun]
+      rw [Finset.disjoint_left]
+      intro ws hw1 hw2
+      obtain ⟨ws1, hws1, ρ1, h1'⟩ := (Finset.mem_filter.mp hk1).2
+      obtain ⟨ws2, hws2, ρ2, h2'⟩ := (Finset.mem_filter.mp hk2).2
+      have hw1' := ext5EqPref k1.1.val (by omega) ws1 ws
+        (fun i hi => ((Finset.mem_filter.mp hws1).2 ⟨i, hi⟩).trans ((Finset.mem_filter.mp hw1).2 ⟨i, hi⟩).symm)
+        0 k1.1.val ρ1 le_rfl h1'
+      have hw2' := ext5EqPref k2.1.val (by omega) ws2 ws
+        (fun i hi => ((Finset.mem_filter.mp hws2).2 ⟨i, hi⟩).trans ((Finset.mem_filter.mp hw2).2 ⟨i, hi⟩).symm)
+        0 k2.1.val ρ2 le_rfl h2'
+      have hp1eq : k1.1 = k2.1 := Fin.ext (congrArg Prod.fst (Option.some.inj (hw1'.symm.trans hw2')))
+      rcases k1 with ⟨p1, pr1⟩; rcases k2 with ⟨p2, pr2⟩
+      dsimp only at hp1eq; subst hp1eq
+      apply hne; congr 1; funext i
+      exact ((Finset.mem_filter.mp hw1).2 i).symm.trans ((Finset.mem_filter.mp hw2).2 i)
+    have hcov2 : hit2 ⊆ (Finset.univ.filter hasRho).biUnion fun k => hit2 ∩ cyl k := by
+      intro ws hws
+      obtain ⟨p1, p2, ρ, γ, h1', h2', _⟩ := (Finset.mem_filter.mp hws).2
+      have hp1lt : p1 < 192 := by
+        unfold xofScanExt5 at h2'
+        rcases Option.bind_eq_some_iff.mp h2' with ⟨⟨q1, c0⟩, hs0, _⟩
+        obtain ⟨sp1, sp2, _⟩ := xofScanBase_spec ws sampleFuel p1 q1 c0 hs0; omega
+      let k : Key := ⟨⟨p1, hp1lt⟩, fun i => ws ⟨i.val, by omega⟩⟩
+      have hmemC : ws ∈ cyl k := Finset.mem_filter.mpr ⟨Finset.mem_univ _, fun _ => rfl⟩
+      exact Finset.mem_biUnion.mpr ⟨k, Finset.mem_filter.mpr ⟨Finset.mem_univ _, ⟨ws, hmemC, ρ, h1'⟩⟩,
+        Finset.mem_inter.mpr ⟨hws, hmemC⟩⟩
+    have hEachK : ∀ k ∈ Finset.univ.filter hasRho,
+        ((hit2 ∩ cyl k).card : ℝ) ≤ e₂ * ((cyl k).card : ℝ) := by
+      intro k hk
+      obtain ⟨ws0, hws0, ρ0, hρ0⟩ := (Finset.mem_filter.mp hk).2
+      have hsub : hit2 ∩ cyl k ⊆ Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          (∀ i : Fin k.1.val, ws ⟨i.val, by omega⟩ = k.2 i) ∧
+          ∃ p2 γ, xofScanExt5 ws k.1.val = some (p2, γ) ∧
+            P₂ (GoldilocksExt5.toModel ρ0) (GoldilocksExt5.toModel γ) := by
+        intro ws hws
+        rcases Finset.mem_inter.mp hws with ⟨hH, hC⟩
+        have hpr := (Finset.mem_filter.mp hC).2
+        have hwsEq : xofScanExt5 ws 0 = some (k.1.val, ρ0) :=
+          ext5EqPref k.1.val (by omega) ws0 ws
+            (fun i hi => ((Finset.mem_filter.mp hws0).2 ⟨i, hi⟩).trans (hpr ⟨i, hi⟩).symm)
+            0 k.1.val ρ0 le_rfl hρ0
+        obtain ⟨p1, p2, ρ, γ, h1', h2', hP⟩ := (Finset.mem_filter.mp hH).2
+        have hpair := Option.some.inj (h1'.symm.trans hwsEq)
+        have hp1e : p1 = k.1.val := congrArg Prod.fst hpair
+        have hρe : ρ = ρ0 := congrArg Prod.snd hpair
+        subst hp1e hρe
+        exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, hpr, p2, γ, h2', hP⟩
+      exact (show ((hit2 ∩ cyl k).card : ℝ) ≤ _ from by exact_mod_cast Finset.card_le_card hsub).trans
+        (hcyl_bound k.1 k.2 (P₂ (GoldilocksExt5.toModel ρ0)) e₂ (hP₂ _))
+    have he₂0 : 0 ≤ e₂ := (hP₂ 0).nonneg
+    refine ⟨hit2, ?_, fun ws hws => Finset.mem_filter.mpr ⟨Finset.mem_univ _, hws⟩⟩
+    have hsum1 : (hit2.card : ℝ) ≤ ∑ k ∈ Finset.univ.filter hasRho, ((hit2 ∩ cyl k).card : ℝ) := by
+      exact_mod_cast (Finset.card_le_card hcov2).trans Finset.card_biUnion_le
+    have hsum2 : (∑ k ∈ Finset.univ.filter hasRho, (cyl k).card) ≤
+        Fintype.card (Fin 192 → UInt64) := by
+      rw [← Finset.card_biUnion hdisjK]; exact Finset.card_le_univ _
+    calc (hit2.card : ℝ)
+        ≤ ∑ k ∈ Finset.univ.filter hasRho, ((hit2 ∩ cyl k).card : ℝ) := hsum1
+      _ ≤ ∑ k ∈ Finset.univ.filter hasRho, e₂ * ((cyl k).card : ℝ) := Finset.sum_le_sum hEachK
+      _ = e₂ * (∑ k ∈ Finset.univ.filter hasRho, ((cyl k).card : ℝ)) := (Finset.mul_sum _ _ _).symm
+      _ ≤ e₂ * (Fintype.card (Fin 192 → UInt64) : ℝ) := by
+          refine mul_le_mul_of_nonneg_left ?_ he₂0; exact_mod_cast hsum2
+  -- Event 3: `P₃ ρ γ β` (`≤ e₃`)
+  have h3 : FractionLE (fun ws : Fin 192 → UInt64 =>
+      ∃ p2 p3 ρ γ β, xofScanTwoExt5 ws 0 = some (p2, ρ, γ) ∧ xofScanExt5 ws p2 = some (p3, β) ∧
+        P₃ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) (GoldilocksExt5.toModel β)) e₃ := by
+    let Key := Σ p2 : Fin 192, Fin p2.val → UInt64
+    let cyl (k : Key) : Finset (Fin 192 → UInt64) :=
+      Finset.univ.filter fun ws => ∀ i : Fin k.1.val, ws ⟨i.val, by omega⟩ = k.2 i
+    let hasPair (k : Key) : Prop :=
+      ∃ ws ∈ cyl k, ∃ ρ γ, xofScanTwoExt5 ws 0 = some (k.1.val, ρ, γ)
+    let hit3 : Finset (Fin 192 → UInt64) :=
+      Finset.univ.filter fun ws =>
+        ∃ p2 p3 ρ γ β, xofScanTwoExt5 ws 0 = some (p2, ρ, γ) ∧ xofScanExt5 ws p2 = some (p3, β) ∧
+          P₃ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) (GoldilocksExt5.toModel β)
+    have hdisjK : Set.PairwiseDisjoint (↑(Finset.univ.filter hasPair) : Set Key) cyl := by
+      intro k1 hk1 k2 hk2 hne
+      dsimp only [Function.onFun]
+      rw [Finset.disjoint_left]
+      intro ws hw1 hw2
+      obtain ⟨ws1, hws1, ρ1, γ1, h1'⟩ := (Finset.mem_filter.mp hk1).2
+      obtain ⟨ws2, hws2, ρ2, γ2, h2'⟩ := (Finset.mem_filter.mp hk2).2
+      have hw1' := twoExt5EqPref k1.1.val (by omega) ws1 ws
+        (fun i => ((Finset.mem_filter.mp hws1).2 i).trans ((Finset.mem_filter.mp hw1).2 i).symm) ρ1 γ1 h1'
+      have hw2' := twoExt5EqPref k2.1.val (by omega) ws2 ws
+        (fun i => ((Finset.mem_filter.mp hws2).2 i).trans ((Finset.mem_filter.mp hw2).2 i).symm) ρ2 γ2 h2'
+      have hp2eq : k1.1 = k2.1 := Fin.ext (congrArg Prod.fst (Option.some.inj (hw1'.symm.trans hw2')))
+      rcases k1 with ⟨p1, pr1⟩; rcases k2 with ⟨p2, pr2⟩
+      dsimp only at hp2eq; subst hp2eq
+      apply hne; congr 1; funext i
+      exact ((Finset.mem_filter.mp hw1).2 i).symm.trans ((Finset.mem_filter.mp hw2).2 i)
+    have hcov3 : hit3 ⊆ (Finset.univ.filter hasPair).biUnion fun k => hit3 ∩ cyl k := by
+      intro ws hws
+      obtain ⟨p2, p3, ρ, γ, β, h12, h3', _⟩ := (Finset.mem_filter.mp hws).2
+      have hp2lt : p2 < 192 := by
+        unfold xofScanExt5 at h3'
+        rcases Option.bind_eq_some_iff.mp h3' with ⟨⟨q1, c0⟩, hs0, _⟩
+        obtain ⟨sp1, sp2, _⟩ := xofScanBase_spec ws sampleFuel p2 q1 c0 hs0; omega
+      let k : Key := ⟨⟨p2, hp2lt⟩, fun i => ws ⟨i.val, by omega⟩⟩
+      have hmemC : ws ∈ cyl k := Finset.mem_filter.mpr ⟨Finset.mem_univ _, fun _ => rfl⟩
+      exact Finset.mem_biUnion.mpr ⟨k, Finset.mem_filter.mpr ⟨Finset.mem_univ _, ⟨ws, hmemC, ρ, γ, h12⟩⟩,
+        Finset.mem_inter.mpr ⟨hws, hmemC⟩⟩
+    have hEachK : ∀ k ∈ Finset.univ.filter hasPair,
+        ((hit3 ∩ cyl k).card : ℝ) ≤ e₃ * ((cyl k).card : ℝ) := by
+      intro k hk
+      obtain ⟨ws0, hws0, ρ0, γ0, hρ0⟩ := (Finset.mem_filter.mp hk).2
+      have hsub : hit3 ∩ cyl k ⊆ Finset.univ.filter fun ws : Fin 192 → UInt64 =>
+          (∀ i : Fin k.1.val, ws ⟨i.val, by omega⟩ = k.2 i) ∧
+          ∃ p3 β, xofScanExt5 ws k.1.val = some (p3, β) ∧
+            P₃ (GoldilocksExt5.toModel ρ0) (GoldilocksExt5.toModel γ0) (GoldilocksExt5.toModel β) := by
+        intro ws hws
+        rcases Finset.mem_inter.mp hws with ⟨hH, hC⟩
+        have hpr := (Finset.mem_filter.mp hC).2
+        have hwsEq : xofScanTwoExt5 ws 0 = some (k.1.val, ρ0, γ0) :=
+          twoExt5EqPref k.1.val (by omega) ws0 ws
+            (fun i => ((Finset.mem_filter.mp hws0).2 i).trans (hpr i).symm) ρ0 γ0 hρ0
+        obtain ⟨p2, p3, ρ, γ, β, h12, h3', hP⟩ := (Finset.mem_filter.mp hH).2
+        have htup := Option.some.inj (h12.symm.trans hwsEq)
+        have hp2e : p2 = k.1.val := congrArg Prod.fst htup
+        have hρe : ρ = ρ0 := congrArg (fun t => t.2.1) htup
+        have hγe : γ = γ0 := congrArg (fun t => t.2.2) htup
+        subst hp2e hρe hγe
+        exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, hpr, p3, β, h3', hP⟩
+      exact (show ((hit3 ∩ cyl k).card : ℝ) ≤ _ from by exact_mod_cast Finset.card_le_card hsub).trans
+        (hcyl_bound k.1 k.2 (P₃ (GoldilocksExt5.toModel ρ0) (GoldilocksExt5.toModel γ0)) e₃ (hP₃ _ _))
+    have he₃0 : 0 ≤ e₃ := (hP₃ 0 0).nonneg
+    refine ⟨hit3, ?_, fun ws hws => Finset.mem_filter.mpr ⟨Finset.mem_univ _, hws⟩⟩
+    have hsum1 : (hit3.card : ℝ) ≤ ∑ k ∈ Finset.univ.filter hasPair, ((hit3 ∩ cyl k).card : ℝ) := by
+      exact_mod_cast (Finset.card_le_card hcov3).trans Finset.card_biUnion_le
+    have hsum2 : (∑ k ∈ Finset.univ.filter hasPair, (cyl k).card) ≤
+        Fintype.card (Fin 192 → UInt64) := by
+      rw [← Finset.card_biUnion hdisjK]; exact Finset.card_le_univ _
+    calc (hit3.card : ℝ)
+        ≤ ∑ k ∈ Finset.univ.filter hasPair, ((hit3 ∩ cyl k).card : ℝ) := hsum1
+      _ ≤ ∑ k ∈ Finset.univ.filter hasPair, e₃ * ((cyl k).card : ℝ) := Finset.sum_le_sum hEachK
+      _ = e₃ * (∑ k ∈ Finset.univ.filter hasPair, ((cyl k).card : ℝ)) := (Finset.mul_sum _ _ _).symm
+      _ ≤ e₃ * (Fintype.card (Fin 192 → UInt64) : ℝ) := by
+          refine mul_le_mul_of_nonneg_left ?_ he₃0; exact_mod_cast hsum2
+  -- Combine `h1`, `h2`, `h3`, and `fractionLE_xofScanFiveExt5_none`!
+  refine (((h1.or h2).or h3).or fractionLE_xofScanFiveExt5_none).mono_left fun ws h => ?_
+  cases hsc : xofScanFiveExt5 ws 0 with
+  | none => exact Or.inr rfl
+  | some t =>
+    rcases t with ⟨p5, ρ, γ, β, o0, o1⟩
+    simp only [hsc] at h
+    unfold xofScanFiveExt5 at hsc
+    rcases Option.bind_eq_some_iff.mp hsc with ⟨⟨p1, ρ'⟩, h1', hsc⟩
+    rcases Option.bind_eq_some_iff.mp hsc with ⟨⟨p2, γ'⟩, h2', hsc⟩
+    rcases Option.bind_eq_some_iff.mp hsc with ⟨⟨p3, β'⟩, h3', hsc⟩
+    rcases Option.bind_eq_some_iff.mp hsc with ⟨⟨p4, o0'⟩, _, hsc⟩
+    rcases Option.bind_eq_some_iff.mp hsc with ⟨⟨p5', o1'⟩, _, hsc⟩
+    simp only [Option.some.injEq, Prod.mk.injEq] at hsc
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := hsc
+    rcases h with hP1 | hP2 | hP3
+    · exact Or.inl (Or.inl (Or.inl ⟨p1, ρ', h1', hP1⟩))
+    · exact Or.inl (Or.inl (Or.inr ⟨p1, p2, ρ', γ', h1', h2', hP2⟩))
+    · exact Or.inl (Or.inr ⟨p2, p3, ρ', γ', β', xofScanTwoExt5_of_steps h1' h2', h3', hP3⟩)
+
+theorem fractionLE_whirQromY_abs_fiveExt5
+    {P₁ : Fp5Model → Prop} {P₂ : Fp5Model → Fp5Model → Prop}
+    {P₃ : Fp5Model → Fp5Model → Fp5Model → Prop} {e₁ e₂ e₃ : ℝ}
+    (hP₁ : FractionLE P₁ e₁)
+    (hP₂ : ∀ ρ, FractionLE (P₂ ρ) e₂)
+    (hP₃ : ∀ ρ γ, FractionLE (P₃ ρ γ) e₃) :
+    FractionLE (fun y : WhirQromY =>
+        match xofScanFiveExt5 (xofWords fun i : Fin 24 => y i.succ) 0 with
+        | none => True
+        | some (_, ρ, γ, β, _, _) =>
+          P₁ (GoldilocksExt5.toModel ρ) ∨
+          P₂ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) ∨
+          P₃ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) (GoldilocksExt5.toModel β))
+      (e₁ + e₂ + e₃ + 1024 / (2 : ℝ) ^ 384) :=
+  fractionLE_equiv whirQromYPowEquiv
+    (fractionLE_proj_snd (fractionLE_xofScanFiveExt5_hitOrNone hP₁ hP₂ hP₃))
+
+theorem fractionLE_xofScanThreeExt5_hitOrNone
+    {P₁ : Fp5Model → Prop} {P₂ : Fp5Model → Fp5Model → Prop}
+    {P₃ : Fp5Model → Fp5Model → Fp5Model → Prop} {e₁ e₂ e₃ : ℝ}
+    (hP₁ : FractionLE P₁ e₁)
+    (hP₂ : ∀ ρ, FractionLE (P₂ ρ) e₂)
+    (hP₃ : ∀ ρ γ, FractionLE (P₃ ρ γ) e₃) :
+    FractionLE (fun ws : Fin 192 → UInt64 =>
+        match xofScanThreeExt5 ws 0 with
+        | none => True
+        | some (_, ρ, γ, β) =>
+          P₁ (GoldilocksExt5.toModel ρ) ∨
+          P₂ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) ∨
+          P₃ (GoldilocksExt5.toModel ρ) (GoldilocksExt5.toModel γ) (GoldilocksExt5.toModel β))
+      (e₁ + e₂ + e₃ + 1024 / (2 : ℝ) ^ 384) := by
+  refine (fractionLE_xofScanFiveExt5_hitOrNone hP₁ hP₂ hP₃).mono_left fun ws h => ?_
+  cases h3 : xofScanThreeExt5 ws 0 with
+  | none =>
+    have h5 : xofScanFiveExt5 ws 0 = none := by
+      unfold xofScanFiveExt5
+      unfold xofScanThreeExt5 at h3
+      cases ha : xofScanExt5 ws 0 with
+      | none => rfl
+      | some a =>
+        simp only [ha, opt_bind_some] at h3 ⊢
+        cases hb : xofScanExt5 ws a.1 with
+        | none => rfl
+        | some b =>
+          simp only [hb, opt_bind_some] at h3 ⊢
+          cases hc : xofScanExt5 ws b.1 with
+          | none => rfl
+          | some c => simp [hc] at h3
+    simp [h5]
+  | some t3 =>
+    rcases t3 with ⟨p3, ρ, γ, β⟩
+    simp only [h3] at h
+    cases h5 : xofScanFiveExt5 ws 0 with
+    | none => simp
+    | some t5 =>
+      rcases t5 with ⟨p5, ρ', γ', β', o0, o1⟩
+      unfold xofScanThreeExt5 at h3
+      unfold xofScanFiveExt5 at h5
+      rcases Option.bind_eq_some_iff.mp h3 with ⟨⟨q1, ρ1⟩, ha, h3⟩
+      rcases Option.bind_eq_some_iff.mp h3 with ⟨⟨q2, γ1⟩, hb, h3⟩
+      rcases Option.bind_eq_some_iff.mp h3 with ⟨⟨q3, β1⟩, hc, h3⟩
+      simp only [Option.some.injEq, Prod.mk.injEq] at h3
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := h3
+      rw [ha] at h5; simp only [opt_bind_some] at h5
+      rw [hb] at h5; simp only [opt_bind_some] at h5
+      rw [hc] at h5; simp only [opt_bind_some] at h5
+      rcases Option.bind_eq_some_iff.mp h5 with ⟨⟨q4, o0'⟩, _, h5⟩
+      rcases Option.bind_eq_some_iff.mp h5 with ⟨⟨q5, o1'⟩, _, h5⟩
+      simp only [Option.some.injEq, Prod.mk.injEq] at h5
+      obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := h5
+      exact h
+
 /-- One block of 9 consecutive non-canonical `UInt64`s has fraction `≤ 1 / 2 ^ 288`. -/
 theorem fractionLE_block9_nonCanon (start : ℕ) (hstart : start + 9 ≤ 192) :
     FractionLE (fun ws : Fin 192 → UInt64 =>

@@ -13,6 +13,7 @@
 -/
 
 import CryptixProofs.CertiWHIR.Exec.TraceExtract.WhirVerCore
+import CryptixProofs.CertiWHIR.Exec.TraceExtract.DagPushSound
 
 set_option autoImplicit false
 
@@ -1251,6 +1252,323 @@ theorem whirVer_offline_ram_sound {m : ℕ} {W : Fin (2 ^ (m - 2)) → MacroRow 
             Goldilocks.toZMod_mul, Goldilocks.toZMod_mul, toZMod_ofNat, toZMod_fieldOfNat]; ring)
       rwa [haddrEq] at h
 
+/-- Factored 5-chip `addr < cfg.memSize` bounds from `whirVer_offline_ram_sound`. -/
+private theorem whirVer_ram_addr_bounds {m : ℕ}
+    {W : Fin (2 ^ (m - 2)) → MacroRow Goldilocks} {cfg : WhirVerConfig}
+    {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
+    (C : WhirVerAirBusCtx m cfg.phaseTable W (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+    {g : Fin (2 ^ (m - 2))} {e : FsmExecVertex × FsmExecVertex × MacroRow Goldilocks}
+    (hRam : wvMemEn (W g) = 1 → (wvMemAddrGl (W g)).toNat < cfg.memSize) :
+    (whirVerRowModeOf (W g) = .sFsmMathA → (1 : Goldilocks) - W g 1 2 = 1 →
+      (W g 1 18 + W g 1 19 * W g 1 5).toNat < cfg.memSize) ∧
+    (whirVerRowModeOf (W g) = .sFsmMathB → W g 2 14 + W g 2 15 + W g 2 16 + W g 2 17 = 1 →
+      (W g 1 18 + (W g 2 14 + W g 2 15 + W g 2 17) * W g 1 4 + W g 2 16 * W g 1 5).toNat < cfg.memSize) ∧
+    (whirVerRowModeOf (W g) = .sFsmMerkle → W g 2 14 + W g 2 15 + W g 2 17 + W g 2 18 = 1 →
+      (W g 1 18 + W g 1 19 * W g 1 5).toNat < cfg.memSize) ∧
+    (whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨2, by decide⟩ = 1 →
+      (W g 1 18).toNat < cfg.memSize) ∧
+    (whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨10, by decide⟩ = 1 →
+      (W g 1 18 + (W g 0 5 + fieldOfNat 256 * W g 0 6)).toNat < cfg.memSize) := by
+  have _ := e
+  refine ⟨fun hmd hen => ?_, fun hmd hen => ?_, fun hmd hen => ?_, fun hmd h2 => ?_, fun hmd h10 => ?_⟩
+  · have h := hRam (by unfold wvMemEn; rw [hmd]; exact hen)
+    unfold wvMemAddrGl at h; rw [hmd] at h; exact h
+  · have h := hRam (by unfold wvMemEn; rw [hmd]; exact hen)
+    unfold wvMemAddrGl at h; rw [hmd] at h; exact h
+  · have h := hRam (by unfold wvMemEn; rw [hmd]; exact hen)
+    unfold wvMemAddrGl at h; rw [hmd] at h; exact h
+  · obtain ⟨_, k0, _, hk0⟩ := C.fsmChOh_oneHot hmd
+    have hk2 : k0 = ⟨2, by decide⟩ := by
+      by_contra hne; rw [hk0 ⟨2, by decide⟩ (Ne.symm hne)] at h2; exact absurd h2 (by decide)
+    have h10 : fsmChOh (W g) ⟨10, by decide⟩ = 0 := hk0 ⟨10, by decide⟩ (by rw [hk2]; decide)
+    have hch := (C.mode_iff g).2.2.2.2.2.2.2.2.2.2.2.2.1.mpr hmd
+    have h11 : selFsmCh (W g) * fsmChOh (W g) ⟨2, by decide⟩ = 1 := by rw [hch, h2]; exact wv_gl_one_mul_one
+    have hw5 : W g 0 5 = 0 := gl_mul_eq_zero_of_one h11 (C.hFsmChRes g _ (by
+      unfold fsmChResiduals
+      exact List.mem_append_right _ (wv_list_mem_at 20 (by simp only [List.length_cons, List.length_nil]; decide) rfl)))
+    have hw6 : W g 0 6 = 0 := gl_mul_eq_zero_of_one h11 (C.hFsmChRes g _ (by
+      unfold fsmChResiduals
+      exact List.mem_append_right _ (wv_list_mem_at 21 (by simp only [List.length_cons, List.length_nil]; decide) rfl)))
+    have h := hRam (by unfold wvMemEn; rw [hmd, h2, h10]; exact wv_gl_one_add_zero)
+    unfold wvMemAddrGl at h; rw [hmd, hw5, hw6] at h
+    have hEq : W g 1 18 + 0 + Goldilocks.ofNat 256 * 0 = W g 1 18 := toZMod_injective (by
+      simp [Goldilocks.toZMod_add, Goldilocks.toZMod_mul, Goldilocks.toZMod_zero])
+    rwa [hEq] at h
+  · obtain ⟨_, k0, _, hk0⟩ := C.fsmChOh_oneHot hmd
+    have hk10 : k0 = ⟨10, by decide⟩ := by
+      by_contra hne; rw [hk0 ⟨10, by decide⟩ (Ne.symm hne)] at h10; exact absurd h10 (by decide)
+    have h2 : fsmChOh (W g) ⟨2, by decide⟩ = 0 := hk0 ⟨2, by decide⟩ (by rw [hk10]; decide)
+    have h := hRam (by unfold wvMemEn; rw [hmd, h2, h10]; exact wv_gl_zero_add_one)
+    unfold wvMemAddrGl at h; rw [hmd] at h
+    have hEq : W g 1 18 + W g 0 5 + Goldilocks.ofNat 256 * W g 0 6 =
+        W g 1 18 + (W g 0 5 + fieldOfNat 256 * W g 0 6) := toZMod_injective (by
+      rw [Goldilocks.toZMod_add, Goldilocks.toZMod_add, Goldilocks.toZMod_add, Goldilocks.toZMod_add,
+          Goldilocks.toZMod_mul, Goldilocks.toZMod_mul, toZMod_ofNat, toZMod_fieldOfNat]; ring)
+    rwa [hEq] at h
+
+/-- **Machine-Checked PCC Discharge of `WhirVerDagPushOk W dag`:**
+Whenever `checkDagPushSafe cfg.phaseTable cfg.memSize cert = true` and `DagOutputsOutside dag 16 349`,
+every concrete execution encoded in a valid `WhirVerAirBusCtx` unconditionally satisfies
+`WhirVerDagPushOk W dag` (all `opChDagPush` writes stay inside `[16, 349)` and never collide),
+completely eliminating the unbounded `¬ WhirVerDagPushOk W dag` disjunct! -/
+theorem whirVer_dagPushOk_of_checkDagPushSafe {m : ℕ}
+    {W : Fin (2 ^ (m - 2)) → MacroRow Goldilocks} {cfg : WhirVerConfig}
+    {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
+    (C : WhirVerAirBusCtx m cfg.phaseTable W (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+    (hValid : cfg.isValid = true) (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (cert : DagPushCert) (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (dag : Array DagEntry) (hDagOut : DagOutputsOutside dag 16 349) :
+    WhirVerDagPushOk W dag := by
+  classical
+  let fsmRows := (List.finRange (2 ^ (m - 2))).filterMap (whirVerFsmEdge W)
+  let edges := fsmRows.map fun e => (e.1, e.2.1)
+  have hFlow := whirVer_fsmExec_flow_sound C
+  have hRamAll := whirVer_offline_ram_sound C hValid
+  have htblLe := (whirVerConfig_isValid_unpack hValid).2.2.2.2.2.2
+  have hEdgeValid : ∀ e ∈ edges, e.1 ≠ FsmExecVertex.halt ∧ (e.2 = FsmExecVertex.halt ∨ e.2.step = e.1.step + 1) := by
+    intro e he
+    rcases List.mem_map.mp he with ⟨⟨u, v, w⟩, hm, rfl⟩
+    rcases List.mem_filterMap.mp hm with ⟨g, _, hge⟩
+    have hp := whirVer_fsmRow_pre_header C hge
+    exact ⟨hp.2.2.2.1, hp.2.2.2.2.2.1⟩
+  have hneIH : FsmExecVertex.init ≠ FsmExecVertex.halt := by
+    intro h; have := congrArg FsmExecVertex.st h
+    dsimp [FsmExecVertex.init, FsmExecVertex.halt, fsmHaltSentinel, pcHaltSentinel] at this; omega
+  obtain ⟨path, h2, hP0, hPLast, hPStep, hPerm⟩ := dag_flow_zero_ghost_exec
+    FsmExecVertex.step FsmExecVertex.init FsmExecVertex.halt hneIH rfl edges
+    (fun e he => hEdgeValid e he) hFlow.1 hFlow.2.1 hFlow.2.2
+  let N := path.length - 1
+  have hStepCnt : ∀ s : ℕ, ((List.finRange (2 ^ (m - 2))).filter fun g =>
+      decide (∃ e, whirVerFsmEdge W g = some e ∧ e.1.step = s)).length = if s < N then 1 else 0 := by
+    intro s
+    have h1 : ∀ l : List (Fin (2 ^ (m - 2))),
+        (l.filter fun g => decide (∃ e, whirVerFsmEdge W g = some e ∧ e.1.step = s)).length =
+        (((l.filterMap (whirVerFsmEdge W)).map fun e => (e.1, e.2.1)).filter fun e => decide (e.1.step = s)).length := by
+      intro l; induction l with
+      | nil => rfl
+      | cons g tl ih =>
+        simp only [List.filter_cons, List.filterMap_cons]
+        cases hg : whirVerFsmEdge W g with
+        | none =>
+          have hne : ¬∃ e : FsmExecVertex × FsmExecVertex × MacroRow Goldilocks,
+              (none : Option _) = some e ∧ e.1.step = s := by rintro ⟨_, h, _⟩; cases h
+          rw [decide_eq_false hne]; exact ih
+        | some e =>
+          simp only [List.map_cons, List.filter_cons, Option.some.injEq, exists_eq_left']
+          by_cases hs : e.1.step = s <;>
+            simp only [hs, decide_true, decide_false, Bool.false_eq_true, ↓reduceIte, List.length_cons, ih]
+    rw [h1, (hPerm.filter (fun e => decide (e.1.step = s))).length_eq]
+    have h2' : (((List.finRange (path.length - 1)).map fun k : Fin (path.length - 1) =>
+        (path[k.val]'(by omega), path[k.val + 1]'(by omega))).filter fun e => decide (e.1.step = s)).length =
+        ((List.finRange (path.length - 1)).filter fun k : Fin (path.length - 1) => decide (k.val = s)).length := by
+      rw [List.filter_map, List.length_map]
+      exact congrArg List.length (List.filter_congr fun k _ => by simp only [Function.comp_apply]; rw [hPStep k.val (by omega)])
+    rw [h2']
+    change ((List.finRange N).filter fun k : Fin N => decide (k.val = s)).length = if s < N then 1 else 0
+    by_cases hs : s < N
+    · simp only [hs, ↓reduceIte]
+      have hnd := (List.nodup_finRange N).filter (fun k : Fin N => decide (k.val = s))
+      have heq : (List.finRange N).filter (fun k : Fin N => decide (k.val = s)) = [⟨s, hs⟩] := by
+        cases hf : (List.finRange N).filter (fun k : Fin N => decide (k.val = s)) with
+        | nil =>
+          have hmem : (⟨s, hs⟩ : Fin N) ∈ (List.finRange N).filter (fun k : Fin N => decide (k.val = s)) :=
+            List.mem_filter.mpr ⟨List.mem_finRange _, by simp⟩
+          rw [hf] at hmem; cases hmem
+        | cons a tl =>
+          have haMem : a ∈ (List.finRange N).filter (fun k : Fin N => decide (k.val = s)) := by
+            rw [hf]; exact List.mem_cons_self
+          have ha : a = ⟨s, hs⟩ := Fin.ext (of_decide_eq_true (List.mem_filter.mp haMem).2)
+          subst ha
+          cases tl with
+          | nil => rfl
+          | cons b _ =>
+            exfalso
+            have hbMem : b ∈ (List.finRange N).filter (fun k : Fin N => decide (k.val = s)) := by
+              rw [hf]; exact List.mem_cons_of_mem _ List.mem_cons_self
+            have hb : b = ⟨s, hs⟩ := Fin.ext (of_decide_eq_true (List.mem_filter.mp hbMem).2)
+            subst hb; rw [hf] at hnd; exact (List.nodup_cons.mp hnd).1 List.mem_cons_self
+      rw [heq]; rfl
+    · simp only [hs, ↓reduceIte]
+      rw [List.length_eq_zero_iff, List.filter_eq_nil_iff]
+      intro k _; simp only [decide_eq_true_eq]; omega
+  have hPathRow : ∀ k : Fin N,
+      ∃ g, whirVerFsmEdge W g = some (path[k.val]'(by omega), path[k.val + 1]'(by omega), W g) := fun k => by
+    have hmem : (path[k.val]'(by omega), path[k.val + 1]'(by omega)) ∈ edges :=
+      hPerm.mem_iff.mpr (List.mem_map.mpr ⟨k, List.mem_finRange k, rfl⟩)
+    rcases List.mem_map.mp hmem with ⟨⟨u, v, w⟩, hm, heq⟩
+    rcases Prod.mk.inj heq with ⟨rfl, rfl⟩
+    rcases List.mem_filterMap.mp hm with ⟨g, _, hge⟩
+    have hwEq : w = W g := (whirVerFsmEdge_lt hge).2.2
+    exact ⟨g, hwEq ▸ hge⟩
+  let gStep : Fin N → Fin (2 ^ (m - 2)) := fun k => Classical.choose (hPathRow k)
+  have hgStepSpec : ∀ k : Fin N,
+      whirVerFsmEdge W (gStep k) = some (path[k.val]'(by omega), path[k.val + 1]'(by omega), W (gStep k)) :=
+    fun k => Classical.choose_spec (hPathRow k)
+  have hgStepUniq : ∀ g u v w, whirVerFsmEdge W g = some (u, v, w) →
+      ∃ (hk : u.step < N),
+        g = gStep ⟨u.step, hk⟩ ∧ u = path[u.step]'(by omega) ∧
+        v = path[u.step + 1]'(by omega) ∧ w = W g := by
+    intro g u v w hge
+    have hmem : (u, v) ∈ edges :=
+      List.mem_map.mpr ⟨(u, v, w), List.mem_filterMap.mpr ⟨g, List.mem_finRange g, hge⟩, rfl⟩
+    rcases List.mem_map.mp (hPerm.mem_iff.mp hmem) with ⟨k, _, heq⟩
+    rcases Prod.mk.inj heq with ⟨hu, hv⟩
+    have hks : u.step = k.val := by rw [← hu]; exact hPStep k.val (by omega)
+    have hk : u.step < N := by omega
+    have hStepG : gStep ⟨u.step, hk⟩ = g := by
+      have hcnt := hStepCnt u.step
+      simp only [hk, ↓reduceIte] at hcnt
+      have hm1 : g ∈ (List.finRange (2 ^ (m - 2))).filter fun g' =>
+          decide (∃ e, whirVerFsmEdge W g' = some e ∧ e.1.step = u.step) :=
+        List.mem_filter.mpr ⟨List.mem_finRange g, decide_eq_true ⟨(u, v, w), hge, rfl⟩⟩
+      have hm2 : gStep ⟨u.step, hk⟩ ∈ (List.finRange (2 ^ (m - 2))).filter fun g' =>
+          decide (∃ e, whirVerFsmEdge W g' = some e ∧ e.1.step = u.step) :=
+        List.mem_filter.mpr ⟨List.mem_finRange _, decide_eq_true
+          ⟨_, hgStepSpec ⟨u.step, hk⟩, hPStep u.step (by omega)⟩⟩
+      rcases List.length_eq_one_iff.mp hcnt with ⟨x, hx⟩
+      rw [hx] at hm1 hm2
+      exact (List.mem_singleton.mp hm2).trans (List.mem_singleton.mp hm1).symm
+    refine ⟨hk, hStepG.symm, ?_, ?_, (whirVerFsmEdge_lt hge).2.2⟩
+    · exact hu.symm.trans (by congr 1; exact hks.symm)
+    · exact hv.symm.trans (by congr 1; omega)
+  -- Chronological step-by-step memory prefix
+  let rowOf : ℕ → FsmExecVertex × FsmExecVertex × MacroRow Goldilocks := fun k =>
+    if hk : k < N then (path[k]'(by omega), path[k + 1]'(by omega), W (gStep ⟨k, hk⟩))
+    else (FsmExecVertex.init, FsmExecVertex.halt, fun _ _ => 0)
+  let histOf : ℕ → List (FsmExecVertex × FsmExecVertex × MacroRow Goldilocks) := fun k =>
+    (List.range k).map rowOf
+  let memAt : ℕ → ℕ → GoldilocksExt5 := fun k =>
+    (histOf k).foldl (fun acc e => whirVerMemStep e.1 e.2.2 acc) (fun _ => GoldilocksExt5.zero)
+  have hMemAtSucc : ∀ k : Fin N,
+      memAt (k.val + 1) = whirVerMemStep (path[k.val]'(by omega)) (W (gStep k)) (memAt k.val) := fun k => by
+    dsimp only [memAt, histOf]
+    rw [List.range_succ, List.map_append, List.foldl_append]
+    simp only [List.map_cons, List.map_nil, List.foldl_cons, List.foldl_nil, rowOf, k.isLt, ↓reduceDIte]
+  have hScalarAt : ∀ k : Fin N,
+      ((path[k.val + 1]'(by omega)).st = fsmHaltSentinel ∧
+        cfg.phaseTable[(path[k.val]'(by omega)).st]!.op = opFsmHaltAccept) ∨
+      FsmScalarStep cfg.memSize cfg.phaseTable[(path[k.val]'(by omega)).st]!
+        (FsmSnap.ofFsmState
+          { step := (path[k.val]'(by omega)).step, st := (path[k.val]'(by omega)).st,
+            idx := (path[k.val]'(by omega)).idx, j := (path[k.val]'(by omega)).j,
+            a0 := (path[k.val]'(by omega)).a0, a1 := (path[k.val]'(by omega)).a1,
+            e := (path[k.val]'(by omega)).e, y := (path[k.val]'(by omega)).y,
+            mem := memAt k.val })
+        (FsmSnap.ofFsmState
+          { step := (path[k.val + 1]'(by omega)).step, st := (path[k.val + 1]'(by omega)).st,
+            idx := (path[k.val + 1]'(by omega)).idx, j := (path[k.val + 1]'(by omega)).j,
+            a0 := (path[k.val + 1]'(by omega)).a0, a1 := (path[k.val + 1]'(by omega)).a1,
+            e := (path[k.val + 1]'(by omega)).e, y := (path[k.val + 1]'(by omega)).y,
+            mem := memAt (k.val + 1) }) := fun k => by
+    have hge := hgStepSpec k
+    have hAB := whirVer_ram_addr_bounds C
+      (e := (path[k.val]'(by omega), path[k.val + 1]'(by omega), W (gStep k)))
+      (hRamAll.1 (gStep k) _ hge)
+    have hmc := hRamAll.2 (histOf k.val) (path[k.val]'(by omega)) (path[k.val + 1]'(by omega)) (W (gStep k))
+      (List.mem_filterMap.mpr ⟨gStep k, List.mem_finRange _, hge⟩)
+      (by dsimp only [histOf]; rw [List.length_map, List.length_range, hPStep k.val (by omega)])
+      (fun j hj => by
+        have hjk : j < k.val := by dsimp only [histOf] at hj; rw [List.length_map, List.length_range] at hj; exact hj
+        have hget : (histOf k.val)[j]'hj = rowOf j := by
+          dsimp only [histOf]; rw [List.getElem_map, List.getElem_range]
+        rw [hget]
+        have hjN : j < N := by omega
+        simp only [rowOf, hjN, ↓reduceDIte]
+        exact ⟨List.mem_filterMap.mpr ⟨gStep ⟨j, hjN⟩, List.mem_finRange _, hgStepSpec ⟨j, hjN⟩⟩,
+               hPStep j (by omega)⟩)
+    rw [hMemAtSucc k]
+    exact whirVer_fsmRow_scalarStep_noDag C hValid hPhWf hge (memAt k.val)
+      hAB.1 hAB.2.1 hAB.2.2.1 hAB.2.2.2.1 hAB.2.2.2.2
+      hmc.1 hmc.2.1 hmc.2.2.1 hmc.2.2.2
+  -- Build the `M := N - 1` scalar trace `snap : Fin (M + 1) → FsmSnap` and invoke `checkDagPushSafe_sound`!
+  let M := N - 1
+  let snap : Fin (M + 1) → FsmSnap := fun k =>
+    let u := path[k.val]'(by omega)
+    FsmSnap.ofFsmState
+      { step := u.step, st := u.st, idx := u.idx, j := u.j, a0 := u.a0, a1 := u.a1,
+        e := u.e, y := u.y, mem := memAt k.val }
+  have hInit : snap 0 = FsmSnap.init := by
+    simp only [snap, Fin.val_zero, hP0]; rfl
+  have hSteps : ∀ t : Fin M,
+      (snap t.castSucc).st < cfg.phaseTable.size ∧
+      (snap t.succ).st < cfg.phaseTable.size ∧
+      FsmScalarStep cfg.memSize cfg.phaseTable[(snap t.castSucc).st]! (snap t.castSucc) (snap t.succ) := fun t => by
+    have htN : t.val < N := by omega
+    have ht1N : t.val + 1 < N := by omega
+    have hst0 : (path[t.val]'(by omega)).st < cfg.phaseTable.size :=
+      whirVer_fsm_st_lt_size C hValid (gStep ⟨t.val, htN⟩) _ (hgStepSpec ⟨t.val, htN⟩)
+    have hst1 : (path[t.val + 1]'(by omega)).st < cfg.phaseTable.size :=
+      whirVer_fsm_st_lt_size C hValid (gStep ⟨t.val + 1, ht1N⟩) _ (hgStepSpec ⟨t.val + 1, ht1N⟩)
+    refine ⟨hst0, hst1, ?_⟩
+    rcases hScalarAt ⟨t.val, htN⟩ with ⟨hHalt, _⟩ | hSc
+    · exfalso
+      dsimp only at hHalt
+      unfold fsmHaltSentinel pcHaltSentinel at hHalt
+      unfold phaseLutSize at htblLe
+      omega
+    · exact hSc
+  obtain ⟨hSafeBounds, hSafeInj⟩ := checkDagPushSafe_sound hSafe snap hInit hSteps
+  -- Every `.sFsmCh` `opChDagPush` row `g` maps to a unique step `t : Fin M` with matching `p0 + j`!
+  have hPushStep : ∀ g : Fin (2 ^ (m - 2)),
+      whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨11, by decide⟩ = 1 →
+      ∃ t : Fin M,
+        g = gStep ⟨t.val, by omega⟩ ∧
+        cfg.phaseTable[(snap t.castSucc).st]!.op = opChDagPush ∧
+        W g 1 18 + W g 1 4 = cfg.phaseTable[(snap t.castSucc).st]!.p0.add (snap t.castSucc).j := by
+    intro g hmd h11
+    obtain ⟨⟨u, v, w⟩, hge⟩ := Option.isSome_iff_exists.mp
+      (whirVerFsmEdge_some_iff.mpr (Or.inr (Or.inr (Or.inr hmd))))
+    obtain ⟨hkN, hgEq, huEq, hvEq, hwEq⟩ := hgStepUniq g u v w hge
+    have hdr := whirVer_fsmRow_header_sound C hValid hPhWf hge
+    obtain ⟨k0, _, hk0, hopW⟩ := fsmCh_oh_op_eq C hmd
+    have hk11 : k0 = ⟨11, by decide⟩ := by
+      by_contra hne; rw [hk0 ⟨11, by decide⟩ (Ne.symm hne)] at h11; exact absurd h11 (by decide)
+    have hOpOrd : cfg.phaseTable[u.st]!.op < Goldilocks.order := by
+      have := hdr.hop_lt; unfold Goldilocks.order; omega
+    have hOp30 : cfg.phaseTable[u.st]!.op = opChDagPush := by
+      have h1 := gl_ofNat_inj_of_lt hOpOrd (by have := k0.isLt; unfold opChPubIo Goldilocks.order; omega)
+        (hdr.hwOp.symm.trans (hwEq ▸ hopW))
+      rw [h1, hk11]; rfl
+    have huLtM : u.step < M := by
+      by_contra hNotLt
+      have huLast : u.step = N - 1 := by omega
+      have hvHalt : v = FsmExecVertex.halt := by
+        rw [hvEq]
+        have hi : u.step + 1 = path.length - 1 := by omega
+        simp only [hi]; exact hPLast
+      have hvSt : (path[u.step + 1]'(by omega)).st = fsmHaltSentinel := by
+        rw [← hvEq, hvHalt]; rfl
+      rcases hScalarAt ⟨u.step, hkN⟩ with ⟨_, hOp17⟩ | hSc
+      · rw [← huEq, hOp30] at hOp17; exact absurd hOp17 (by decide)
+      · unfold FsmScalarStep at hSc
+        rw [← huEq, hOp30] at hSc; dsimp only [opChDagPush] at hSc
+        have hNxt : (path[u.step + 1]'(by omega)).st = cfg.phaseTable[u.st]!.nxt := hSc.1
+        rw [hvSt] at hNxt
+        exact absurd hNxt.symm (Nat.ne_of_lt hdr.hnxt_lt)
+    let t : Fin M := ⟨u.step, huLtM⟩
+    refine ⟨t, hgEq, ?_, ?_⟩
+    · simp only [snap, FsmSnap.ofFsmState, t, Fin.val_castSucc]; rw [← huEq]; exact hOp30
+    · simp only [snap, FsmSnap.ofFsmState, t, Fin.val_castSucc]
+      rw [← huEq, gl_add_eq, ← hdr.hwP0, hwEq]
+      have hjEq : u.j = W g 1 4 := by
+        unfold whirVerFsmEdge at hge; dsimp only at hge; rw [hmd] at hge
+        cases Option.some.inj hge; rfl
+      rw [hjEq]
+  refine ⟨fun g hmd h11 => ?_, fun g1 g2 hmd1 h11_1 hmd2 h11_2 hEqSum => ?_⟩
+  · obtain ⟨t, _, hOp, hSum⟩ := hPushStep g hmd h11
+    obtain ⟨hLo, hHi⟩ := hSafeBounds t hOp
+    rw [← hSum] at hLo hHi
+    refine ⟨by unfold dagInvSentinel; omega, fun i hi => ?_⟩
+    have hO := hDagOut i hi
+    cases hEntry : dag[i]'hi with
+    | const reg _ => rw [hEntry] at hO; omega
+    | ops g0 g1 => rw [hEntry] at hO; omega
+  · obtain ⟨t1, hg1, hOp1, hSum1⟩ := hPushStep g1 hmd1 h11_1
+    obtain ⟨t2, hg2, hOp2, hSum2⟩ := hPushStep g2 hmd2 h11_2
+    have htEq : t1 = t2 := hSafeInj t1 t2 hOp1 hOp2 (hSum1.symm.trans (hEqSum.trans hSum2))
+    have hgEq : g1 = g2 := by rw [hg1, hg2, htEq]
+    rw [hgEq]
+
 /-- **Complete `WhirVerAirBusCtx` → Concrete `ChronWhirVerAirTrace` Extraction:**
 Works uniformly for BOTH direct (`hop4aVk? = none`) AND bridged (`hop4aVk? = some h4a`) `Hop 4`/`4a`/`4b`! -/
 noncomputable def whirVerAirBusCtx_extract_trace {m : ℕ}
@@ -1274,48 +1592,10 @@ noncomputable def whirVerAirBusCtx_extract_trace {m : ℕ}
   fsm_flow_mid := (whirVer_fsmExec_flow_sound C).2.2
   fsmRows_valid := fun e he => by
     rcases List.mem_filterMap.mp he with ⟨g, _, hge⟩
-    have hRam := (whirVer_offline_ram_sound C hValid).1 g e hge
-    refine ⟨whirVer_fsmRow_header_sound C hValid hPhWf hge,
+    have hAB := whirVer_ram_addr_bounds C (e := e) ((whirVer_offline_ram_sound C hValid).1 g e hge)
+    exact ⟨whirVer_fsmRow_header_sound C hValid hPhWf hge,
       whirVer_fsmRow_chip_base C hValid hPhWf dag hSsa hPushOk hCfgLen hCfgDig hNoColl hge
-        (fun hmd hen => by
-          have h := hRam (by unfold wvMemEn; rw [hmd]; exact hen)
-          unfold wvMemAddrGl at h; rw [hmd] at h; exact h)
-        (fun hmd hen => by
-          have h := hRam (by unfold wvMemEn; rw [hmd]; exact hen)
-          unfold wvMemAddrGl at h; rw [hmd] at h; exact h)
-        (fun hmd hen => by
-          have h := hRam (by unfold wvMemEn; rw [hmd]; exact hen)
-          unfold wvMemAddrGl at h; rw [hmd] at h; exact h)
-        (fun hmd h2 => by
-          obtain ⟨_, k0, hk1, hk0⟩ := C.fsmChOh_oneHot hmd
-          have hk2 : k0 = ⟨2, by decide⟩ := by
-            by_contra hne; rw [hk0 ⟨2, by decide⟩ (Ne.symm hne)] at h2; exact absurd h2 (by decide)
-          have h10 : fsmChOh (W g) ⟨10, by decide⟩ = 0 := hk0 ⟨10, by decide⟩ (by rw [hk2]; decide)
-          have hch := (C.mode_iff g).2.2.2.2.2.2.2.2.2.2.2.2.1.mpr hmd
-          have h11 : selFsmCh (W g) * fsmChOh (W g) ⟨2, by decide⟩ = 1 := by rw [hch, h2]; exact wv_gl_one_mul_one
-          have hw5 : W g 0 5 = 0 := gl_mul_eq_zero_of_one h11 (C.hFsmChRes g _ (by
-            unfold fsmChResiduals
-            exact List.mem_append_right _ (wv_list_mem_at 20 (by simp only [List.length_cons, List.length_nil]; decide) rfl)))
-          have hw6 : W g 0 6 = 0 := gl_mul_eq_zero_of_one h11 (C.hFsmChRes g _ (by
-            unfold fsmChResiduals
-            exact List.mem_append_right _ (wv_list_mem_at 21 (by simp only [List.length_cons, List.length_nil]; decide) rfl)))
-          have h := hRam (by unfold wvMemEn; rw [hmd, h2, h10]; exact wv_gl_one_add_zero)
-          unfold wvMemAddrGl at h; rw [hmd, hw5, hw6] at h
-          have hEq : W g 1 18 + 0 + Goldilocks.ofNat 256 * 0 = W g 1 18 := toZMod_injective (by
-            simp [Goldilocks.toZMod_add, Goldilocks.toZMod_mul, Goldilocks.toZMod_zero])
-          rwa [hEq] at h)
-        (fun hmd h10 => by
-          obtain ⟨_, k0, hk1, hk0⟩ := C.fsmChOh_oneHot hmd
-          have hk10 : k0 = ⟨10, by decide⟩ := by
-            by_contra hne; rw [hk0 ⟨10, by decide⟩ (Ne.symm hne)] at h10; exact absurd h10 (by decide)
-          have h2 : fsmChOh (W g) ⟨2, by decide⟩ = 0 := hk0 ⟨2, by decide⟩ (by rw [hk10]; decide)
-          have h := hRam (by unfold wvMemEn; rw [hmd, h2, h10]; exact wv_gl_zero_add_one)
-          unfold wvMemAddrGl at h; rw [hmd] at h
-          have hEq : W g 1 18 + W g 0 5 + Goldilocks.ofNat 256 * W g 0 6 =
-              W g 1 18 + (W g 0 5 + fieldOfNat 256 * W g 0 6) := toZMod_injective (by
-            rw [Goldilocks.toZMod_add, Goldilocks.toZMod_add, Goldilocks.toZMod_add, Goldilocks.toZMod_add,
-                Goldilocks.toZMod_mul, Goldilocks.toZMod_mul, toZMod_ofNat, toZMod_fieldOfNat]; ring)
-          rwa [hEq] at h)⟩
+        hAB.1 hAB.2.1 hAB.2.2.1 hAB.2.2.2.1 hAB.2.2.2.2⟩
   mem_consistent := (whirVer_offline_ram_sound C hValid).2
 
 /-! ## 2. End-to-End Transparent `Hop 4` / `Hop 4a` Extraction (`verifyBoundHop4TransparentForWhirVerWith`) -/
@@ -1392,16 +1672,19 @@ def BadWhirVerAirTransTranscript {H : WhirHashOracle} {p : WhirParams}
 /-- **Master Transparent `Hop 4` / `Hop 4a` Boundary 1 Extraction Theorem:**
 Whenever `verifyBoundHop4TransparentForWhirVerWith` accepts with `p.logNumRows ≤ 27`,
 a committed transparent WHIR opening `ExistsValidWhirOpeningTransparent`, well-formed
-`phaseTableWellFormed cfg.phaseTable`, and SSA DAG `DagEntriesSsa dag`:
+`phaseTableWellFormed cfg.phaseTable`, certified static `OP_CH_DAG_PUSH` safety
+`checkDagPushSafe cfg.phaseTable cfg.memSize cert = true`, and SSA DAG `DagEntriesSsa dag`
+with `DagOutputsOutside dag 16 349`:
 EITHER `BadWhirVerAirTransTranscript` occurs on the extracted base-field trace `W`,
-OR the extracted trace `W` violates `OP_CH_DAG_PUSH` SSA/disjointness (`¬ WhirVerDagPushOk W dag`),
 OR **`W` directly constructs a concrete `ChronWhirVerAirTrace (hop4PubIoMapOpt ...) cfg dag`**! -/
 theorem extract_whirVerAirTrace_of_verifyBoundHop4Transparent
     {H : WhirHashOracle} {D : WhirQromX → Option WhirQromY} {p : WhirParams} {rc0 : WhirMCA.WhirRoundCert}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
-    {env : ByteArray} (dag : Array DagEntry)
+    {env : ByteArray} (dag : Array DagEntry) (cert : DagPushCert)
     (hmLe : p.logNumRows ≤ 27) (hd : rc0.cert.d ≤ rc0.cert.thrLo)
-    (hPhWf : phaseTableWellFormed cfg.phaseTable) (hSsa : DagEntriesSsa dag)
+    (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
     (hCfgLen : cfg.dagLen = dag.size)
     (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
     (hAccept : verifyBoundHop4TransparentForWhirVerWith H cfg p
@@ -1424,7 +1707,6 @@ theorem extract_whirVerAirTrace_of_verifyBoundHop4Transparent
       (chain : GkrTransChain 0 (gkrLayerSchedule (p.logNumRows + 2)).toList
         #[] (wit.pubRat.mul den0) den0 wit.rLu wit.vNum wit.vDen),
       BadWhirVerAirTransTranscript dag W wit den0 chain ∨
-      ¬ WhirVerDagPushOk W dag ∨
       Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) := by
   obtain ⟨_, _, _, hCfgValid, airSection, whirBody, outer, hUnp, hAir, hRoot, hWhir⟩ :=
     verifyBoundHop4TransparentForWhirVerWith_binds_root0_and_whir H cfg p
@@ -1436,77 +1718,78 @@ theorem extract_whirVerAirTrace_of_verifyBoundHop4Transparent
   refine ⟨outer, W, wit, den0, chain, ?_⟩
   by_cases hBad : BadWhirVerAirTransTranscript dag W wit den0 chain
   · exact Or.inl hBad
-  · by_cases hPushOk : WhirVerDagPushOk W dag
-    · right; right
-      have hNotSh : ¬ BadShiftBatchTrans wit.hm W (macroRowToModel wit.wCur) (shiftInToModel wit.wShift)
-          (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.zHi)
-          wit.z0.toModel wit.z1.toModel wit.muA.toModel wit.muB.toModel wit.muC.toModel wit.muD.toModel
-          wit.gammaSh.toModel wit.trSh := fun h => hBad (Or.inl h)
-      have hNotAir : ¬ BadOuterAirTrans whirVerAirResidualCount
-          (whirVerAirEvalFn W wit.zeta)
-          (whirVerLeafNumFn cfg.phaseTable W wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
-          (whirVerLeafDenFn cfg.phaseTable W wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
-          (whirVerResRowsFn W)
-          wit.vNum.toModel wit.vDen.toModel
-          (Qrom.arrayToFinExt5 (p.logNumRows - 2) (wit.rLu.extract 4 wit.rLu.size))
-          (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.tauHi)
-          wit.zeta.toModel wit.lamNum.toModel wit.lamDen.toModel wit.trAir :=
-        fun h => hBad (Or.inr (Or.inl h))
-      have hNotGkr : ¬ BadGkrTransChain chain
-          (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
-            (flattenLeafTable (by have := wit.hm; omega) (whirVerLeafNumTable cfg.phaseTable wit.alphaLu wit.betaBus W)))
-          (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
-            (flattenLeafTable (by have := wit.hm; omega) (whirVerLeafDenTable cfg.phaseTable wit.alphaLu wit.betaBus W))) :=
-        fun h => hBad (Or.inr (Or.inr (Or.inl h)))
-      have hNotAlpha : ¬ BadLogUpAlpha
-          ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
-            negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
-          wit.alphaLu.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inl h))))
-      have hNotBeta : ¬ BadLogUpBeta
-          ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
-            negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
-          wit.alphaLu.toModel wit.betaBus.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
-      have hNotDag : ¬ BadWhirVerDagHash W dag :=
-        fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))
-      obtain ⟨hwCur, hwShift⟩ := shiftBatch_extract_transparent wit.hm
-        (fun c => by simpa [Qrom.arrayToFinExt5] using hWtargets c)
-        wit.hShChk wit.hShChals wit.hShClm hNotSh
-      have hrSlotSz : (wit.rLu.extract 0 4).size = 4 := by simp [Array.size_extract, wit.hrLuSz]; have := wit.hm; omega
-      obtain ⟨hRes0, hvN, hvD⟩ := whirVer_outer_air_extract_transparent cfg.phaseTable W
-        wit.alphaLu wit.betaBus wit.vNum wit.vDen wit.zeta wit.lamNum wit.lamDen
-        (wit.rLu.extract 0 4) hrSlotSz
+  · right
+    have hNotSh : ¬ BadShiftBatchTrans wit.hm W (macroRowToModel wit.wCur) (shiftInToModel wit.wShift)
+        (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.zHi)
+        wit.z0.toModel wit.z1.toModel wit.muA.toModel wit.muB.toModel wit.muC.toModel wit.muD.toModel
+        wit.gammaSh.toModel wit.trSh := fun h => hBad (Or.inl h)
+    have hNotAir : ¬ BadOuterAirTrans whirVerAirResidualCount
+        (whirVerAirEvalFn W wit.zeta)
+        (whirVerLeafNumFn cfg.phaseTable W wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
+        (whirVerLeafDenFn cfg.phaseTable W wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
+        (whirVerResRowsFn W)
+        wit.vNum.toModel wit.vDen.toModel
         (Qrom.arrayToFinExt5 (p.logNumRows - 2) (wit.rLu.extract 4 wit.rLu.size))
         (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.tauHi)
-        (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.zHi)
-        wit.wCur wit.wShift hwCur hwShift wit.zHi wit.hzHiSz rfl
-        wit.luNum wit.luDen wit.hLeaves wit.trAir wit.hAirChk wit.hAirChals wit.hAirClm hNotAir
-      have hBalRaw := whirVer_gkr_logup_extract_transparent wit.hm cfg.phaseTable W
-        wit.alphaLu wit.betaBus wit.pubRat den0 wit.vNum wit.vDen
-        (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)
-        wit.rLu wit.hrLuSz wit.hpubRat hdenNe chain hRes0 hvN hvD hNotGkr hNotAlpha hNotBeta
-      have hBF := hop4WhirVerSignedPubEntriesOpt_isBaseField cfg innerVk claim hop3Vk hop4aVk?
-      have hBal : Cryptix.CertiFRI.Stark.Model.Balanced
-          ((whirVerTraceBusItems cfg.phaseTable W ++
-            negSignedPubGlItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)).map GlBusItem.toModel) := by
-        rw [List.map_append, negSignedPubGlItems_toModel _ hBF]; exact hBalRaw
-      let C : WhirVerAirBusCtx p.logNumRows cfg.phaseTable W
-          (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) :=
-        { hm_ge := wit.hm, hm_le := hmLe,
-          hPubLen := hop4WhirVerSignedPubEntriesOpt_len_le cfg innerVk claim hop3Vk hop4aVk?,
-          hPubBF := hBF,
-          hPubTags := hop4WhirVerSignedPubEntriesOpt_tags cfg innerVk claim hop3Vk hop4aVk?,
-          hRes := hRes0,
-          hBal := hBal }
-      exact ⟨whirVerAirBusCtx_extract_trace C hCfgValid hPhWf dag hSsa hPushOk hCfgLen hCfgDig hNotDag⟩
-    · exact Or.inr (Or.inl hPushOk)
+        wit.zeta.toModel wit.lamNum.toModel wit.lamDen.toModel wit.trAir :=
+      fun h => hBad (Or.inr (Or.inl h))
+    have hNotGkr : ¬ BadGkrTransChain chain
+        (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
+          (flattenLeafTable (by have := wit.hm; omega) (whirVerLeafNumTable cfg.phaseTable wit.alphaLu wit.betaBus W)))
+        (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
+          (flattenLeafTable (by have := wit.hm; omega) (whirVerLeafDenTable cfg.phaseTable wit.alphaLu wit.betaBus W))) :=
+      fun h => hBad (Or.inr (Or.inr (Or.inl h)))
+    have hNotAlpha : ¬ BadLogUpAlpha
+        ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
+          negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+        wit.alphaLu.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inl h))))
+    have hNotBeta : ¬ BadLogUpBeta
+        ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
+          negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+        wit.alphaLu.toModel wit.betaBus.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
+    have hNotDag : ¬ BadWhirVerDagHash W dag :=
+      fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))
+    obtain ⟨hwCur, hwShift⟩ := shiftBatch_extract_transparent wit.hm
+      (fun c => by simpa [Qrom.arrayToFinExt5] using hWtargets c)
+      wit.hShChk wit.hShChals wit.hShClm hNotSh
+    have hrSlotSz : (wit.rLu.extract 0 4).size = 4 := by simp [Array.size_extract, wit.hrLuSz]; have := wit.hm; omega
+    obtain ⟨hRes0, hvN, hvD⟩ := whirVer_outer_air_extract_transparent cfg.phaseTable W
+      wit.alphaLu wit.betaBus wit.vNum wit.vDen wit.zeta wit.lamNum wit.lamDen
+      (wit.rLu.extract 0 4) hrSlotSz
+      (Qrom.arrayToFinExt5 (p.logNumRows - 2) (wit.rLu.extract 4 wit.rLu.size))
+      (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.tauHi)
+      (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.zHi)
+      wit.wCur wit.wShift hwCur hwShift wit.zHi wit.hzHiSz rfl
+      wit.luNum wit.luDen wit.hLeaves wit.trAir wit.hAirChk wit.hAirChals wit.hAirClm hNotAir
+    have hBalRaw := whirVer_gkr_logup_extract_transparent wit.hm cfg.phaseTable W
+      wit.alphaLu wit.betaBus wit.pubRat den0 wit.vNum wit.vDen
+      (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)
+      wit.rLu wit.hrLuSz wit.hpubRat hdenNe chain hRes0 hvN hvD hNotGkr hNotAlpha hNotBeta
+    have hBF := hop4WhirVerSignedPubEntriesOpt_isBaseField cfg innerVk claim hop3Vk hop4aVk?
+    have hBal : Cryptix.CertiFRI.Stark.Model.Balanced
+        ((whirVerTraceBusItems cfg.phaseTable W ++
+          negSignedPubGlItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)).map GlBusItem.toModel) := by
+      rw [List.map_append, negSignedPubGlItems_toModel _ hBF]; exact hBalRaw
+    let C : WhirVerAirBusCtx p.logNumRows cfg.phaseTable W
+        (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) :=
+      { hm_ge := wit.hm, hm_le := hmLe,
+        hPubLen := hop4WhirVerSignedPubEntriesOpt_len_le cfg innerVk claim hop3Vk hop4aVk?,
+        hPubBF := hBF,
+        hPubTags := hop4WhirVerSignedPubEntriesOpt_tags cfg innerVk claim hop3Vk hop4aVk?,
+        hRes := hRes0,
+        hBal := hBal }
+    have hPushOk := whirVer_dagPushOk_of_checkDagPushSafe C hCfgValid hPhWf cert hSafe dag hDagOut
+    exact ⟨whirVerAirBusCtx_extract_trace C hCfgValid hPhWf dag hSsa hPushOk hCfgLen hCfgDig hNotDag⟩
 
 /-- **End-to-End Transparent `Hop 4` / `Hop 4a` Verifier Acceptance → `DagSatisfied ∧ runWhirVerFsm = some true`:** -/
 theorem verifyBoundHop4Transparent_implies_runWhirVerFsm
     {H : WhirHashOracle} {D : WhirQromX → Option WhirQromY} {p : WhirParams} {rc0 : WhirMCA.WhirRoundCert}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
-    {env : ByteArray} (dag : Array DagEntry)
+    {env : ByteArray} (dag : Array DagEntry) (cert : DagPushCert)
     (hmLe : p.logNumRows ≤ 27) (hd : rc0.cert.d ≤ rc0.cert.thrLo)
-    (hPhWf : phaseTableWellFormed cfg.phaseTable) (hSsa : DagEntriesSsa dag)
+    (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
     (hCfgLen : cfg.dagLen = dag.size)
     (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
     (hAccept : verifyBoundHop4TransparentForWhirVerWith H cfg p
@@ -1528,15 +1811,14 @@ theorem verifyBoundHop4Transparent_implies_runWhirVerFsm
       (den0 : GoldilocksExt5)
       (chain : GkrTransChain 0 (gkrLayerSchedule (p.logNumRows + 2)).toList
         #[] (wit.pubRat.mul den0) den0 wit.rLu wit.vNum wit.vDen),
-      BadWhirVerAirTransTranscript dag W wit den0 chain ∨ ¬ WhirVerDagPushOk W dag) ∨
+      BadWhirVerAirTransTranscript dag W wit den0 chain) ∨
     (∃ (tape : FsmTape) (steps : Nat),
       DagSatisfied dag tape.dagRegs ∧
       runWhirVerFsm cfg.phaseTable (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg.memSize (steps + 1) tape = some true) := by
   obtain ⟨outer, W, wit, den0, chain, hRes⟩ :=
-    extract_whirVerAirTrace_of_verifyBoundHop4Transparent dag hmLe hd hPhWf hSsa hCfgLen hCfgDig hAccept hOpen
-  rcases hRes with hBad | hNotPush | hT
-  · exact Or.inl ⟨outer, W, wit, den0, chain, Or.inl hBad⟩
-  · exact Or.inl ⟨outer, W, wit, den0, chain, Or.inr hNotPush⟩
+    extract_whirVerAirTrace_of_verifyBoundHop4Transparent dag cert hmLe hd hPhWf hSafe hSsa hDagOut hCfgLen hCfgDig hAccept hOpen
+  rcases hRes with hBad | hT
+  · exact Or.inl ⟨outer, W, wit, den0, chain, hBad⟩
   · obtain ⟨T⟩ := hT
     exact Or.inr (chron_whirVerAir_sound T)
 
@@ -1624,17 +1906,20 @@ def BadWhirVerAirZkTranscript {H : WhirHashOracle} {p : WhirParams}
 /-- **Master Hiding ZK `Hop 4` / `Hop 4b` Boundary 1 Extraction Theorem:**
 Whenever `verifyBoundHop4ZkForWhirVerWith` accepts with `p.logNumRows ≤ 27`, a committed ZK
 opening `ExistsValidWhirZkWithWeightOpening` (matching `outer.extraMask`), well-formed
-`phaseTableWellFormed cfg.phaseTable`, and SSA DAG `DagEntriesSsa dag`:
+`phaseTableWellFormed cfg.phaseTable`, certified static `OP_CH_DAG_PUSH` safety
+`checkDagPushSafe cfg.phaseTable cfg.memSize cert = true`, and SSA DAG `DagEntriesSsa dag`
+with `DagOutputsOutside dag 16 349`:
 EITHER `BadWhirVerAirZkTranscript` occurs on `(WExt, gMask)`,
-OR the unblinded lower half `W := lowerHalfTrace WExt` violates `OP_CH_DAG_PUSH` SSA/disjointness
-(`¬ WhirVerDagPushOk W dag`),
-OR **`W` directly constructs a concrete `ChronWhirVerAirTrace (hop4PubIoMapOpt ...) cfg dag`**! -/
+OR the unblinded lower half **`W := lowerHalfTrace WExt` directly constructs a concrete
+`ChronWhirVerAirTrace (hop4PubIoMapOpt ...) cfg dag`**! -/
 theorem extract_whirVerAirTrace_of_verifyBoundHop4Zk
     {H : WhirHashOracle} {D : WhirQromX → Option WhirQromY} {p : WhirParams} {rc0 : WhirMCA.WhirRoundCert}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
-    {env : ByteArray} (dag : Array DagEntry)
+    {env : ByteArray} (dag : Array DagEntry) (cert : DagPushCert)
     (hmLe : p.logNumRows ≤ 27) (hd : rc0.cert.d ≤ rc0.cert.thrLo)
-    (hPhWf : phaseTableWellFormed cfg.phaseTable) (hSsa : DagEntriesSsa dag)
+    (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
     (hCfgLen : cfg.dagLen = dag.size)
     (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
     (hAccept : verifyBoundHop4ZkForWhirVerWith H cfg p
@@ -1660,7 +1945,6 @@ theorem extract_whirVerAirTrace_of_verifyBoundHop4Zk
       (chain : GkrZkChain 0 0 (gkrLayerSchedule (p.logNumRows + 2)).toList wit.gkrRecords.toList
         #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
       BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain ∨
-      ¬ WhirVerDagPushOk (lowerHalfTrace (by have := wit.hm; omega) WExt) dag ∨
       Nonempty (ChronWhirVerAirTrace (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg dag) := by
   obtain ⟨hCfgValid, layout, airSection, whirBody, outer, maskT, hLay, hUnp, hAir, hWhir⟩ :=
     verifyBoundHop4ZkForWhirVerWith_binds_root0_and_whir H cfg p
@@ -1688,103 +1972,104 @@ theorem extract_whirVerAirTrace_of_verifyBoundHop4Zk
   refine ⟨outer, WExt, gMask, wit, y0, vDen0, chain, ?_⟩
   by_cases hBad : BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain
   · exact Or.inl hBad
-  · let W := lowerHalfTrace (by omega : 2 ≤ p.logNumRows) WExt
-    by_cases hPushOk : WhirVerDagPushOk W dag
-    · right; right
-      have hNotSh : ¬ BadShiftBatchZk wit.hm WExt gMask (Hop4ZkMaskLayout.build p.logNumRows)
-          wit.pubRat wit.gkrRecords wit.rLu wit.yFinal wit.lamNum wit.lamDen wit.offsetAir
-          (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh
-          wit.eta (macroRowToModel wit.wCur) (shiftInToModel wit.wShift)
-          (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.zHi) wit.zM.toModel
-          wit.z0.toModel wit.z1.toModel wit.muA.toModel wit.muB.toModel wit.muC.toModel wit.muD.toModel
-          wit.gammaSh.toModel wit.trSh := fun h => hBad (Or.inl h)
-      have hNotAir : ¬ BadOuterAirZk whirVerAirResidualCount
-          (whirVerAirEvalZkFn (by omega) WExt wit.zeta)
-          (whirVerLeafNumZkFn (by omega) cfg.phaseTable WExt wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
-          (whirVerLeafDenZkFn (by omega) cfg.phaseTable WExt wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
-          (whirVerResRowsFn W)
-          gMask (Hop4ZkMaskLayout.build p.logNumRows) wit.gkrRecords.size wit.pubRat wit.rLu wit.yFinal
-          wit.vNum wit.vDen wit.lamNum wit.lamDen wit.offsetAir
-          (Qrom.arrayToFinExt5 (p.logNumRows - 2) (wit.rLu.extract 4 wit.rLu.size))
-          (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.tauHi) wit.zeta.toModel wit.trAir :=
-        fun h => hBad (Or.inr (Or.inl h))
-      have hNotGkr : ¬ BadGkrZkChain gMask (Hop4ZkMaskLayout.build p.logNumRows) wit.pubRat chain
-          (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
-            (flattenLeafTable (by omega) (whirVerLeafNumTable cfg.phaseTable wit.alphaLu wit.betaBus W)))
-          (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
-            (flattenLeafTable (by omega) (whirVerLeafDenTable cfg.phaseTable wit.alphaLu wit.betaBus W))) :=
-        fun h => hBad (Or.inr (Or.inr (Or.inl h)))
-      have hNotAlpha : ¬ BadLogUpAlpha
-          ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
-            negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
-          wit.alphaLu.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inl h))))
-      have hNotBeta : ¬ BadLogUpBeta
-          ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
-            negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
-          wit.alphaLu.toModel wit.betaBus.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
-      have hNotDag : ¬ BadWhirVerDagHash W dag :=
-        fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))
-      -- Unconditional `Hop4ZkBatchSlotBounds` for `Hop4ZkMaskLayout.build p.logNumRows`!
-      have hLayLayers : (Hop4ZkMaskLayout.build p.logNumRows).layers = gkrLayerSchedule (p.logNumRows + 2) := rfl
-      have hLayM : (Hop4ZkMaskLayout.build p.logNumRows).m = p.logNumRows := rfl
-      have hzAirSz : (wit.zHi.push wit.zM).size = p.logNumRows - 1 := by simp [wit.hzHiSz]; omega
-      have hzShSz : (outer.zWhir.push wit.zMSh).size = p.logNumRows + 1 := by simp [wit.hzWhirSz]
-      have hBounds := hop4ZkMaskLayout_build_slotBounds wit.hm (hLayLayers.symm ▸ hrecSz)
-        (fun k hk => hLayLayers.symm ▸ hrecSpec k hk) hzAirSz hzShSz
-      have hMaskBatch :
-          let res := buildHop4ZkMaskBatch (Hop4ZkMaskLayout.build p.logNumRows) wit.pubRat wit.gkrRecords
-            wit.rLu wit.yFinal wit.lamNum wit.lamDen wit.offsetAir
-            (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh wit.eta
-          maskInner res.1 gMask = GoldilocksExt5.toModel res.2 := by
-        dsimp only; rw [← wit.hMaskBatch.1, ← wit.hMaskBatch.2]; exact hgMaskEval
-      -- Stage 1B (ZK): Extract ALL `2 * records.size + 4` ZOOK mask discrepancies = 0 + `(wCur, wShift)`!
-      obtain ⟨hdiscs0, hwCur, hwShift⟩ := shiftBatch_extract_zk wit.hm hLayM hzShSz
-        (arrayToFinExt5_push_snoc outer.zWhir wit.zMSh wit.hzWhirSz)
-        hBounds hMaskBatch hWtargets wit.hShChk wit.hShChals wit.hShClm hNotSh
-      -- Stage 1C (ZK): Extract exact base-field residuals = 0 on `W = lowerHalfTrace WExt` + GKR boundaries!
-      have hrSlotSz : (wit.rLu.extract 0 4).size = 4 := by simp [Array.size_extract, wit.hrLuSz]; omega
-      obtain ⟨hRes0, hvN, hvD⟩ := whirVer_outer_air_extract_zk wit.hm cfg.phaseTable WExt gMask
-        (Hop4ZkMaskLayout.build p.logNumRows) wit.gkrRecords wit.pubRat wit.alphaLu wit.betaBus
-        wit.yFinal wit.vNum wit.vDen wit.zeta wit.lamNum wit.lamDen wit.offsetAir
-        wit.rLu (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh
-        (wit.rLu.extract 0 4) hrSlotSz
-        (Qrom.arrayToFinExt5 (p.logNumRows - 2) (wit.rLu.extract 4 wit.rLu.size))
-        (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.tauHi)
+  · right
+    let W := lowerHalfTrace (by omega : 2 ≤ p.logNumRows) WExt
+    have hNotSh : ¬ BadShiftBatchZk wit.hm WExt gMask (Hop4ZkMaskLayout.build p.logNumRows)
+        wit.pubRat wit.gkrRecords wit.rLu wit.yFinal wit.lamNum wit.lamDen wit.offsetAir
+        (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh
+        wit.eta (macroRowToModel wit.wCur) (shiftInToModel wit.wShift)
         (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.zHi) wit.zM.toModel
-        wit.wCur wit.wShift hLayM hwCur hwShift wit.zHi wit.hzHiSz rfl
-        (by simp [wit.hzHiSz]) (arrayToFinExt5_push_snoc wit.zHi wit.zM wit.hzHiSz)
-        hdiscs0 wit.luNum wit.luDen wit.hLeaves wit.trAir wit.hAirChk wit.hAirChals wit.hAirClm hNotAir
-      -- Stage 1D/1E (ZK): Extract `Model.Balanced` on `W`!
-      have hBalRaw := whirVer_gkr_logup_extract_zk wit.hm cfg.phaseTable W gMask
-        wit.alphaLu wit.betaBus wit.pubRat y0 vDen0 wit.yFinal wit.vNum wit.vDen
-        wit.lamNum wit.lamDen wit.offsetAir
-        (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)
-        wit.rLu (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh
-        wit.gkrRecords wit.hrLuSz wit.hpubRat hy0Ne1 hrecSz hrecSpec hdiscs0 chain
-        hRes0 hvN hvD hNotGkr hNotAlpha hNotBeta
-      have hBF := hop4WhirVerSignedPubEntriesOpt_isBaseField cfg innerVk claim hop3Vk hop4aVk?
-      have hBal : Cryptix.CertiFRI.Stark.Model.Balanced
-          ((whirVerTraceBusItems cfg.phaseTable W ++
-            negSignedPubGlItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)).map GlBusItem.toModel) := by
-        rw [List.map_append, negSignedPubGlItems_toModel _ hBF]; exact hBalRaw
-      let C : WhirVerAirBusCtx p.logNumRows cfg.phaseTable W
-          (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) :=
-        { hm_ge := wit.hm, hm_le := hmLe,
-          hPubLen := hop4WhirVerSignedPubEntriesOpt_len_le cfg innerVk claim hop3Vk hop4aVk?,
-          hPubBF := hBF,
-          hPubTags := hop4WhirVerSignedPubEntriesOpt_tags cfg innerVk claim hop3Vk hop4aVk?,
-          hRes := hRes0,
-          hBal := hBal }
-      exact ⟨whirVerAirBusCtx_extract_trace C hCfgValid hPhWf dag hSsa hPushOk hCfgLen hCfgDig hNotDag⟩
-    · exact Or.inr (Or.inl hPushOk)
+        wit.z0.toModel wit.z1.toModel wit.muA.toModel wit.muB.toModel wit.muC.toModel wit.muD.toModel
+        wit.gammaSh.toModel wit.trSh := fun h => hBad (Or.inl h)
+    have hNotAir : ¬ BadOuterAirZk whirVerAirResidualCount
+        (whirVerAirEvalZkFn (by omega) WExt wit.zeta)
+        (whirVerLeafNumZkFn (by omega) cfg.phaseTable WExt wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
+        (whirVerLeafDenZkFn (by omega) cfg.phaseTable WExt wit.alphaLu wit.betaBus (wit.rLu.extract 0 4))
+        (whirVerResRowsFn W)
+        gMask (Hop4ZkMaskLayout.build p.logNumRows) wit.gkrRecords.size wit.pubRat wit.rLu wit.yFinal
+        wit.vNum wit.vDen wit.lamNum wit.lamDen wit.offsetAir
+        (Qrom.arrayToFinExt5 (p.logNumRows - 2) (wit.rLu.extract 4 wit.rLu.size))
+        (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.tauHi) wit.zeta.toModel wit.trAir :=
+      fun h => hBad (Or.inr (Or.inl h))
+    have hNotGkr : ¬ BadGkrZkChain gMask (Hop4ZkMaskLayout.build p.logNumRows) wit.pubRat chain
+        (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
+          (flattenLeafTable (by omega) (whirVerLeafNumTable cfg.phaseTable wit.alphaLu wit.betaBus W)))
+        (castCube (by simp [(gkrLayerSchedule_valid (p.logNumRows + 2)).2])
+          (flattenLeafTable (by omega) (whirVerLeafDenTable cfg.phaseTable wit.alphaLu wit.betaBus W))) :=
+      fun h => hBad (Or.inr (Or.inr (Or.inl h)))
+    have hNotAlpha : ¬ BadLogUpAlpha
+        ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
+          negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+        wit.alphaLu.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inl h))))
+    have hNotBeta : ¬ BadLogUpBeta
+        ((whirVerTraceBusItems cfg.phaseTable W).map GlBusItem.toModel ++
+          negSignedPubBusItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+        wit.alphaLu.toModel wit.betaBus.toModel := fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
+    have hNotDag : ¬ BadWhirVerDagHash W dag :=
+      fun h => hBad (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))
+    -- Unconditional `Hop4ZkBatchSlotBounds` for `Hop4ZkMaskLayout.build p.logNumRows`!
+    have hLayLayers : (Hop4ZkMaskLayout.build p.logNumRows).layers = gkrLayerSchedule (p.logNumRows + 2) := rfl
+    have hLayM : (Hop4ZkMaskLayout.build p.logNumRows).m = p.logNumRows := rfl
+    have hzAirSz : (wit.zHi.push wit.zM).size = p.logNumRows - 1 := by simp [wit.hzHiSz]; omega
+    have hzShSz : (outer.zWhir.push wit.zMSh).size = p.logNumRows + 1 := by simp [wit.hzWhirSz]
+    have hBounds := hop4ZkMaskLayout_build_slotBounds wit.hm (hLayLayers.symm ▸ hrecSz)
+      (fun k hk => hLayLayers.symm ▸ hrecSpec k hk) hzAirSz hzShSz
+    have hMaskBatch :
+        let res := buildHop4ZkMaskBatch (Hop4ZkMaskLayout.build p.logNumRows) wit.pubRat wit.gkrRecords
+          wit.rLu wit.yFinal wit.lamNum wit.lamDen wit.offsetAir
+          (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh wit.eta
+        maskInner res.1 gMask = GoldilocksExt5.toModel res.2 := by
+      dsimp only; rw [← wit.hMaskBatch.1, ← wit.hMaskBatch.2]; exact hgMaskEval
+    -- Stage 1B (ZK): Extract ALL `2 * records.size + 4` ZOOK mask discrepancies = 0 + `(wCur, wShift)`!
+    obtain ⟨hdiscs0, hwCur, hwShift⟩ := shiftBatch_extract_zk wit.hm hLayM hzShSz
+      (arrayToFinExt5_push_snoc outer.zWhir wit.zMSh wit.hzWhirSz)
+      hBounds hMaskBatch hWtargets wit.hShChk wit.hShChals wit.hShClm hNotSh
+    -- Stage 1C (ZK): Extract exact base-field residuals = 0 on `W = lowerHalfTrace WExt` + GKR boundaries!
+    have hrSlotSz : (wit.rLu.extract 0 4).size = 4 := by simp [Array.size_extract, wit.hrLuSz]; omega
+    obtain ⟨hRes0, hvN, hvD⟩ := whirVer_outer_air_extract_zk wit.hm cfg.phaseTable WExt gMask
+      (Hop4ZkMaskLayout.build p.logNumRows) wit.gkrRecords wit.pubRat wit.alphaLu wit.betaBus
+      wit.yFinal wit.vNum wit.vDen wit.zeta wit.lamNum wit.lamDen wit.offsetAir
+      wit.rLu (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh
+      (wit.rLu.extract 0 4) hrSlotSz
+      (Qrom.arrayToFinExt5 (p.logNumRows - 2) (wit.rLu.extract 4 wit.rLu.size))
+      (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.tauHi)
+      (Qrom.arrayToFinExt5 (p.logNumRows - 2) wit.zHi) wit.zM.toModel
+      wit.wCur wit.wShift hLayM hwCur hwShift wit.zHi wit.hzHiSz rfl
+      (by simp [wit.hzHiSz]) (arrayToFinExt5_push_snoc wit.zHi wit.zM wit.hzHiSz)
+      hdiscs0 wit.luNum wit.luDen wit.hLeaves wit.trAir wit.hAirChk wit.hAirChals wit.hAirClm hNotAir
+    -- Stage 1D/1E (ZK): Extract `Model.Balanced` on `W`!
+    have hBalRaw := whirVer_gkr_logup_extract_zk wit.hm cfg.phaseTable W gMask
+      wit.alphaLu wit.betaBus wit.pubRat y0 vDen0 wit.yFinal wit.vNum wit.vDen
+      wit.lamNum wit.lamDen wit.offsetAir
+      (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)
+      wit.rLu (wit.zHi.push wit.zM) wit.maskEvalAir wit.offsetSh (outer.zWhir.push wit.zMSh) wit.maskEvalSh
+      wit.gkrRecords wit.hrLuSz wit.hpubRat hy0Ne1 hrecSz hrecSpec hdiscs0 chain
+      hRes0 hvN hvD hNotGkr hNotAlpha hNotBeta
+    have hBF := hop4WhirVerSignedPubEntriesOpt_isBaseField cfg innerVk claim hop3Vk hop4aVk?
+    have hBal : Cryptix.CertiFRI.Stark.Model.Balanced
+        ((whirVerTraceBusItems cfg.phaseTable W ++
+          negSignedPubGlItems (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?)).map GlBusItem.toModel) := by
+      rw [List.map_append, negSignedPubGlItems_toModel _ hBF]; exact hBalRaw
+    let C : WhirVerAirBusCtx p.logNumRows cfg.phaseTable W
+        (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?) :=
+      { hm_ge := wit.hm, hm_le := hmLe,
+        hPubLen := hop4WhirVerSignedPubEntriesOpt_len_le cfg innerVk claim hop3Vk hop4aVk?,
+        hPubBF := hBF,
+        hPubTags := hop4WhirVerSignedPubEntriesOpt_tags cfg innerVk claim hop3Vk hop4aVk?,
+        hRes := hRes0,
+        hBal := hBal }
+    have hPushOk := whirVer_dagPushOk_of_checkDagPushSafe C hCfgValid hPhWf cert hSafe dag hDagOut
+    exact ⟨whirVerAirBusCtx_extract_trace C hCfgValid hPhWf dag hSsa hPushOk hCfgLen hCfgDig hNotDag⟩
 
 /-- **End-to-End Hiding ZK `Hop 4` / `Hop 4b` Verifier Acceptance → `DagSatisfied ∧ runWhirVerFsm = some true`:** -/
 theorem verifyBoundHop4Zk_implies_runWhirVerFsm
     {H : WhirHashOracle} {D : WhirQromX → Option WhirQromY} {p : WhirParams} {rc0 : WhirMCA.WhirRoundCert}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
-    {env : ByteArray} (dag : Array DagEntry)
+    {env : ByteArray} (dag : Array DagEntry) (cert : DagPushCert)
     (hmLe : p.logNumRows ≤ 27) (hd : rc0.cert.d ≤ rc0.cert.thrLo)
-    (hPhWf : phaseTableWellFormed cfg.phaseTable) (hSsa : DagEntriesSsa dag)
+    (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (hSafe : checkDagPushSafe cfg.phaseTable cfg.memSize cert = true)
+    (hSsa : DagEntriesSsa dag) (hDagOut : DagOutputsOutside dag 16 349)
     (hCfgLen : cfg.dagLen = dag.size)
     (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
     (hAccept : verifyBoundHop4ZkForWhirVerWith H cfg p
@@ -1809,20 +2094,26 @@ theorem verifyBoundHop4Zk_implies_runWhirVerFsm
       (y0 vDen0 : GoldilocksExt5)
       (chain : GkrZkChain 0 0 (gkrLayerSchedule (p.logNumRows + 2)).toList wit.gkrRecords.toList
         #[] y0 (wit.pubRat.mul vDen0) vDen0 wit.rLu wit.yFinal wit.vNum wit.vDen),
-      BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain ∨
-        ¬ WhirVerDagPushOk (lowerHalfTrace (by have := wit.hm; omega) WExt) dag) ∨
+      BadWhirVerAirZkTranscript dag WExt gMask wit y0 vDen0 chain) ∨
     (∃ (tape : FsmTape) (steps : Nat),
       DagSatisfied dag tape.dagRegs ∧
       runWhirVerFsm cfg.phaseTable (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg.memSize (steps + 1) tape = some true) := by
   obtain ⟨outer, WExt, gMask, wit, y0, vDen0, chain, hRes⟩ :=
-    extract_whirVerAirTrace_of_verifyBoundHop4Zk dag hmLe hd hPhWf hSsa hCfgLen hCfgDig hAccept hOpen
-  rcases hRes with hBad | hNotPush | hT
-  · exact Or.inl ⟨outer, WExt, gMask, wit, y0, vDen0, chain, Or.inl hBad⟩
-  · exact Or.inl ⟨outer, WExt, gMask, wit, y0, vDen0, chain, Or.inr hNotPush⟩
+    extract_whirVerAirTrace_of_verifyBoundHop4Zk dag cert hmLe hd hPhWf hSafe hSsa hDagOut hCfgLen hCfgDig hAccept hOpen
+  rcases hRes with hBad | hT
+  · exact Or.inl ⟨outer, WExt, gMask, wit, y0, vDen0, chain, hBad⟩
   · obtain ⟨T⟩ := hT
     exact Or.inr (chron_whirVerAir_sound T)
 
 /-! ## 4. Strict Axiom Fences (`⊆ [propext, Classical.choice, Quot.sound]`) -/
+
+/--
+info: 'Cryptix.CertiWHIR.Exec.TraceExtract.whirVer_dagPushOk_of_checkDagPushSafe' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms whirVer_dagPushOk_of_checkDagPushSafe
 
 /--
 info: 'Cryptix.CertiWHIR.Exec.TraceExtract.whirVerAirBusCtx_extract_trace' depends on axioms: [propext,

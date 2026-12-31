@@ -151,6 +151,46 @@ theorem v7Zk_salt64_advantage_le_two_neg_355 {L_total N_RO : ℕ}
         rw [show (2 : ℝ) ^ 512 = (2 : ℝ) ^ 157 * (2 : ℝ) ^ 355 by rw [← pow_add]]
         field_simp
 
+/-- Concrete 512-bit unindexed leaf-salt ROM advantage floor (`RO(payload || salt_64B)`):
+for ANY `N_RO ≤ 2 ^ 128` oracle queries and ANY tree with `L_total ≤ 2 ^ 29` leaves (so
+`L_unopened ≤ L_total ≤ 2 ^ 29` and `L_total - 1 ≤ 2 ^ 29`), BOTH the oracle-guessing term
+`N_RO * L_unopened / 2 ^ 512` and the cross-leaf salt-collision term
+`L_unopened * (L_total - 1) / 2 ^ 512` sum to at most `1 / 2 ^ 354`. -/
+theorem v7Zk_salt64_unindexed_advantage_le_two_neg_354 {L_total N_RO : ℕ}
+    (hN : N_RO ≤ 2 ^ 128) (hL : L_total ≤ 2 ^ 29) {opened : Finset (Fin L_total)} :
+    (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 512 +
+      ((Finset.univ \ opened).card : ℝ) * ((L_total - 1 : ℕ) : ℝ) / (2 : ℝ) ^ 512 ≤
+      1 / (2 : ℝ) ^ 354 := by
+  have hu : (Finset.univ \ opened).card ≤ 2 ^ 29 := by
+    calc (Finset.univ \ opened).card ≤ (Finset.univ : Finset (Fin L_total)).card :=
+          Finset.card_le_card (Finset.subset_univ _)
+      _ = L_total := Finset.card_fin L_total
+      _ ≤ 2 ^ 29 := hL
+  have h1 : N_RO * (Finset.univ \ opened).card ≤ 2 ^ 157 := by
+    calc N_RO * (Finset.univ \ opened).card ≤ 2 ^ 128 * 2 ^ 29 := Nat.mul_le_mul hN hu
+      _ = 2 ^ 157 := by rw [← pow_add]
+  have h2 : (Finset.univ \ opened).card * (L_total - 1) ≤ 2 ^ 157 := by
+    have hL1 : L_total - 1 ≤ 2 ^ 128 := by
+      have h29 : (2 : ℕ) ^ 29 ≤ 2 ^ 128 := Nat.pow_le_pow_right two_pos (by decide)
+      omega
+    calc (Finset.univ \ opened).card * (L_total - 1) ≤ 2 ^ 29 * 2 ^ 128 := Nat.mul_le_mul hu hL1
+      _ = 2 ^ 157 := by rw [mul_comm, ← pow_add]
+  have hnum : (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) +
+      ((Finset.univ \ opened).card : ℝ) * ((L_total - 1 : ℕ) : ℝ) ≤ (2 : ℝ) ^ 158 := by
+    have hnat : N_RO * (Finset.univ \ opened).card + (Finset.univ \ opened).card * (L_total - 1) ≤
+        2 ^ 158 := by
+      have h158 : (2 : ℕ) ^ 157 + 2 ^ 157 = 2 ^ 158 := by
+        rw [show (158 : ℕ) = 157 + 1 by decide, pow_succ]; omega
+      omega
+    exact_mod_cast hnat
+  rw [← add_div]
+  calc ((N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) +
+        ((Finset.univ \ opened).card : ℝ) * ((L_total - 1 : ℕ) : ℝ)) / (2 : ℝ) ^ 512
+      ≤ (2 : ℝ) ^ 158 / (2 : ℝ) ^ 512 := div_le_div_of_nonneg_right hnum (by positivity)
+    _ = 1 / (2 : ℝ) ^ 354 := by
+        rw [show (2 : ℝ) ^ 512 = (2 : ℝ) ^ 158 * (2 : ℝ) ^ 354 by rw [← pow_add]]
+        field_simp
+
 end V7ZkPrimitives
 
 /-! ## Section 2: Generic Protocol `v7-zk` (`Fp5Model` + `Salt64` + `Digest64`) ROM HVZK -/
@@ -209,6 +249,35 @@ theorem goldilocksExt5_v7Zk_hvzk_unindexed_salt64
   refine ⟨(v6Zk_alg_perfect_hvzk pub ch hB hch w).1, ?_⟩
   have h := v6Zk_hvzk_unindexed pub ch hB hch w depth opened leafRows openedRowsOf hOpenedMatch D hD
   simpa only [v7Zk_salt64_card, Nat.cast_pow, Nat.cast_ofNat] using h
+
+/-- **Generic Shipped `v7-zk` Unindexed-Leaf (`UnindexedSaltedAns`, `RO(payload || salt_64B)`)
+ROM HVZK over `Fp5Model` + `Salt64` + `Digest64` (`goldilocksExt5_v7Zk_unindexed_hvzk_salt64`):**
+matches `Blake2b8Way.v7ZkInputMmcs` (`v7ZkBaseHasher` / `v7ZkExt5Hasher` hash Merkle leaves
+WITHOUT a leaf index) with exact algebraic `tvDist = 0` and explicit two-term ROM advantage
+`N_RO * L_unopened / 2 ^ 512 + L_unopened * (L_total - 1) / 2 ^ 512` (accounting for both
+adaptive oracle guessing and cross-leaf 512-bit salt collisions). -/
+theorem goldilocksExt5_v7Zk_unindexed_hvzk_salt64
+    {P : V6ZkParams} {L_total N_RO : ℕ} {Row : Type} [DecidableEq Row]
+    (pub : V6ZkPublic Fp5Model P) (ch : V6ZkChallenges Fp5Model P)
+    (hB : P.BlindingOk ch.traceEvalSet.card ch.quotEvalSet.card) (hch : ch.Ok)
+    (w : V6ZkWitness Fp5Model P pub ch) (depth : ℕ) (opened : Finset (Fin L_total))
+    (leafRows : V6ZkProverRand Fp5Model P → Fin L_total → Row)
+    (openedRowsOf : V6ZkAlgView Fp5Model P ch → {i : Fin L_total // i ∈ opened} → Row)
+    (hOpenedMatch : ∀ (rand : V6ZkProverRand Fp5Model P) (i : {i : Fin L_total // i ∈ opened}),
+      leafRows rand i.1 = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i)
+    (D : V6ZkView Fp5Model P ch L_total Row Salt64 Digest64 opened →
+      OracleComp (UnindexedSaltedAns Row Salt64 Digest64) Bool)
+    (hD : ∀ v, (D v).QueryBound N_RO) :
+    tvDist (v6ZkRealAlgProver pub ch w) (v6ZkAlgSimulator pub ch hB.1) = 0 ∧
+    |v6ZkRealGameUnindexed pub ch w depth opened leafRows D -
+      v6ZkSimulatorUnindexed pub ch hB.1 depth opened openedRowsOf D| ≤
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 512 +
+        ((Finset.univ \ opened).card : ℝ) * ((L_total - 1 : ℕ) : ℝ) / (2 : ℝ) ^ 512 := by
+  have ⟨htv, hrom⟩ :=
+    goldilocksExt5_v7Zk_hvzk_unindexed_salt64 pub ch hB hch w depth opened leafRows openedRowsOf
+      hOpenedMatch D hD
+  refine ⟨htv, ?_⟩
+  rwa [add_div] at hrom
 
 end GenericV7ZkFp5
 
@@ -395,6 +464,136 @@ theorem goldilocksExt5_v7Zk_lb4_ep1_hvzk_salt64
       hOpenedMatch D hD
   exact ⟨htv, hrom, fun hN hUn => hrom.trans (v7Zk_salt64_advantage_le_two_neg_355 hN hUn)⟩
 
+/-- **Concrete Contractive Protocol `v7-zk` `lb = 3` (`mla = 4, lfp = 8, q = 187`) Shipped
+Unindexed-Leaf (`UnindexedSaltedAns`, `RO(payload || salt_64B)`) ROM HVZK over `Fp5Model` +
+`Salt64` (`2^512`) + `Digest64` (`goldilocksExt5_v7Zk_lb3_unindexed_hvzk_salt64`):**
+matches `Blake2b8Way.v7ZkInputMmcs` for every trace log-height `logTraceHeight ≥ 13`:
+1. Exact zero algebraic TV distance (`tvDist = 0`),
+2. Full unindexed ROM distinguishing advantage
+   `≤ N_RO * L_unopened / 2 ^ 512 + L_unopened * (L_total - 1) / 2 ^ 512`, and
+3. Concrete `≤ 1 / (2 : ℝ) ^ 354` distinguishing advantage whenever `N_RO ≤ 2 ^ 128` and
+   `L_total ≤ 2 ^ 29`. -/
+theorem goldilocksExt5_v7Zk_lb3_unindexed_hvzk_salt64
+    (logTraceHeight : ℕ) (hlogN : 13 ≤ logTraceHeight) (arities : List ℕ)
+    (numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth : ℕ)
+    (hq1 : 1 ≤ halfQuotientSlices)
+    {L_total N_RO : ℕ} {Row : Type} [DecidableEq Row]
+    (pub : V6ZkPublic Fp5Model (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth))
+    (ch : V6ZkChallenges Fp5Model (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth))
+    (hopen : ch.numOpenings ≤ (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).numQueries *
+      (v7ZkLb3Params logTraceHeight arities
+        numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).maxArity)
+    (hch : ch.Ok)
+    (w : V6ZkWitness Fp5Model (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) pub ch)
+    (depth : ℕ) (opened : Finset (Fin L_total))
+    (leafRows : V6ZkProverRand Fp5Model (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) → Fin L_total → Row)
+    (openedRowsOf : V6ZkAlgView Fp5Model (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) ch →
+      {i : Fin L_total // i ∈ opened} → Row)
+    (hOpenedMatch : ∀ (rand : V6ZkProverRand Fp5Model (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth))
+      (i : {i : Fin L_total // i ∈ opened}),
+      leafRows rand i.1 = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i)
+    (D : V6ZkView Fp5Model (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) ch
+      L_total Row Salt64 Digest64 opened →
+      OracleComp (UnindexedSaltedAns Row Salt64 Digest64) Bool)
+    (hD : ∀ v, (D v).QueryBound N_RO) :
+    tvDist (v6ZkRealAlgProver pub ch w) (v6ZkAlgSimulator pub ch hq1) = 0 ∧
+    |v6ZkRealGameUnindexed pub ch w depth opened leafRows D -
+      v6ZkSimulatorUnindexed pub ch hq1 depth opened openedRowsOf D| ≤
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 512 +
+        ((Finset.univ \ opened).card : ℝ) * ((L_total - 1 : ℕ) : ℝ) / (2 : ℝ) ^ 512 ∧
+    (N_RO ≤ 2 ^ 128 → L_total ≤ 2 ^ 29 →
+      |v6ZkRealGameUnindexed pub ch w depth opened leafRows D -
+        v6ZkSimulatorUnindexed pub ch hq1 depth opened openedRowsOf D| ≤
+        1 / (2 : ℝ) ^ 354) := by
+  have hqFin : (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).numQueries ≤
+      (v7ZkLb3Params logTraceHeight arities
+        numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).finalPolyLen := by
+    change 187 ≤ 2 ^ 8
+    decide
+  have hB : (v7ZkLb3Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).BlindingOk
+      ch.traceEvalSet.card ch.quotEvalSet.card :=
+    blindingOk_of_query_budget hq1 hqFin hopen (v7ZkLb3_blinding_budget_le hlogN)
+  have ⟨htv, hrom⟩ :=
+    goldilocksExt5_v7Zk_unindexed_hvzk_salt64 pub ch hB hch w depth opened leafRows openedRowsOf
+      hOpenedMatch D hD
+  exact ⟨htv, hrom, fun hN hL =>
+    hrom.trans (v7Zk_salt64_unindexed_advantage_le_two_neg_354 hN hL)⟩
+
+/-- **Concrete Contractive Protocol `v7-zk` Endpoint-1 `lb = 4` (`mla = 3, lfp = 8, q = 136`)
+Shipped Unindexed-Leaf (`UnindexedSaltedAns`, `RO(payload || salt_64B)`) ROM HVZK over `Fp5Model` +
+`Salt64` (`2^512`) + `Digest64` (`goldilocksExt5_v7Zk_lb4_ep1_unindexed_hvzk_salt64`):**
+matches `Blake2b8Way.v7ZkInputMmcs` for every trace log-height `logTraceHeight ≥ 12`:
+1. Exact zero algebraic TV distance (`tvDist = 0`),
+2. Full unindexed ROM distinguishing advantage
+   `≤ N_RO * L_unopened / 2 ^ 512 + L_unopened * (L_total - 1) / 2 ^ 512`, and
+3. Concrete `≤ 1 / (2 : ℝ) ^ 354` distinguishing advantage whenever `N_RO ≤ 2 ^ 128` and
+   `L_total ≤ 2 ^ 29`. -/
+theorem goldilocksExt5_v7Zk_lb4_ep1_unindexed_hvzk_salt64
+    (logTraceHeight : ℕ) (hlogN : 12 ≤ logTraceHeight) (arities : List ℕ)
+    (numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth : ℕ)
+    (hq1 : 1 ≤ halfQuotientSlices)
+    {L_total N_RO : ℕ} {Row : Type} [DecidableEq Row]
+    (pub : V6ZkPublic Fp5Model (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth))
+    (ch : V6ZkChallenges Fp5Model (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth))
+    (hopen : ch.numOpenings ≤ (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).numQueries *
+      (v7ZkLb4Ep1Params logTraceHeight arities
+        numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).maxArity)
+    (hch : ch.Ok)
+    (w : V6ZkWitness Fp5Model (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) pub ch)
+    (depth : ℕ) (opened : Finset (Fin L_total))
+    (leafRows : V6ZkProverRand Fp5Model (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) → Fin L_total → Row)
+    (openedRowsOf : V6ZkAlgView Fp5Model (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) ch →
+      {i : Fin L_total // i ∈ opened} → Row)
+    (hOpenedMatch : ∀ (rand : V6ZkProverRand Fp5Model (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth))
+      (i : {i : Fin L_total // i ∈ opened}),
+      leafRows rand i.1 = openedRowsOf (v6ZkRealAlgProver pub ch w rand) i)
+    (D : V6ZkView Fp5Model (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth) ch
+      L_total Row Salt64 Digest64 opened →
+      OracleComp (UnindexedSaltedAns Row Salt64 Digest64) Bool)
+    (hD : ∀ v, (D v).QueryBound N_RO) :
+    tvDist (v6ZkRealAlgProver pub ch w) (v6ZkAlgSimulator pub ch hq1) = 0 ∧
+    |v6ZkRealGameUnindexed pub ch w depth opened leafRows D -
+      v6ZkSimulatorUnindexed pub ch hq1 depth opened openedRowsOf D| ≤
+      (N_RO : ℝ) * ((Finset.univ \ opened).card : ℝ) / (2 : ℝ) ^ 512 +
+        ((Finset.univ \ opened).card : ℝ) * ((L_total - 1 : ℕ) : ℝ) / (2 : ℝ) ^ 512 ∧
+    (N_RO ≤ 2 ^ 128 → L_total ≤ 2 ^ 29 →
+      |v6ZkRealGameUnindexed pub ch w depth opened leafRows D -
+        v6ZkSimulatorUnindexed pub ch hq1 depth opened openedRowsOf D| ≤
+        1 / (2 : ℝ) ^ 354) := by
+  have hqFin : (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).numQueries ≤
+      (v7ZkLb4Ep1Params logTraceHeight arities
+        numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).finalPolyLen := by
+    change 136 ≤ 2 ^ 8
+    decide
+  have hB : (v7ZkLb4Ep1Params logTraceHeight arities
+      numMainCols numLogupCols numCircuits halfQuotientSlices randomizerWidth).BlindingOk
+      ch.traceEvalSet.card ch.quotEvalSet.card :=
+    blindingOk_of_query_budget hq1 hqFin hopen (v7ZkLb4Ep1_blinding_budget_le hlogN)
+  have ⟨htv, hrom⟩ :=
+    goldilocksExt5_v7Zk_unindexed_hvzk_salt64 pub ch hB hch w depth opened leafRows openedRowsOf
+      hOpenedMatch D hD
+  exact ⟨htv, hrom, fun hN hL =>
+    hrom.trans (v7Zk_salt64_unindexed_advantage_le_two_neg_354 hN hL)⟩
+
 end ConcreteV7ZkProfiles
 
 /-! ## Section 4: Strict Axiom Audit Fences (`⊆ [propext, Classical.choice, Quot.sound]`) -/
@@ -434,5 +633,23 @@ info: 'Cryptix.CertiFRI.P3.Exec.goldilocksExt5_v7Zk_lb4_ep1_hvzk_salt64' depends
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms goldilocksExt5_v7Zk_lb4_ep1_hvzk_salt64
+
+/--
+info: 'Cryptix.CertiFRI.P3.Exec.goldilocksExt5_v7Zk_unindexed_hvzk_salt64' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms goldilocksExt5_v7Zk_unindexed_hvzk_salt64
+
+/--
+info: 'Cryptix.CertiFRI.P3.Exec.goldilocksExt5_v7Zk_lb3_unindexed_hvzk_salt64' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms goldilocksExt5_v7Zk_lb3_unindexed_hvzk_salt64
+
+/--
+info: 'Cryptix.CertiFRI.P3.Exec.goldilocksExt5_v7Zk_lb4_ep1_unindexed_hvzk_salt64' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms goldilocksExt5_v7Zk_lb4_ep1_unindexed_hvzk_salt64
 
 end Cryptix.CertiFRI.P3.Exec

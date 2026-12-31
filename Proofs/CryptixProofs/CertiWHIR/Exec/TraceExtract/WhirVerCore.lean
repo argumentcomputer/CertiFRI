@@ -13,6 +13,7 @@
 -/
 
 import CryptixProofs.CertiWHIR.Exec.TraceExtract.CoreChipExtract
+import CryptixProofs.CertiWHIR.Exec.TraceExtract.DagPushSafe
 
 set_option autoImplicit false
 
@@ -355,9 +356,10 @@ private theorem chron_step_merkle {pubIo : PubIoMap} {cfg : WhirVerConfig}
              else if cfg.phaseTable[u.st]!.op = 15 then ⟨w 0 15, w 0 16, w 0 17, w 0 18, w 0 19⟩
              else if cfg.phaseTable[u.st]!.op = 16 then ⟨w 0 0, w 0 1, w 0 2, w 0 3, w 0 4⟩
              else u.e) ∧ v.y = u.y) :
-    fsmStep pubIo cfg.memSize tape cfg.phaseTable[u.st]!
+    (v.st = fsmHaltSentinel ∧ cfg.phaseTable[u.st]!.op = opFsmHaltAccept ∧
+     fsmStep pubIo cfg.memSize tape cfg.phaseTable[u.st]!
       { step := u.step, st := u.st, idx := u.idx, j := u.j, a0 := u.a0, a1 := u.a1,
-        e := u.e, y := u.y, mem := memCur } = some (Sum.inl true) ∨
+        e := u.e, y := u.y, mem := memCur } = some (Sum.inl true)) ∨
     (v.step = i + 1 ∧
      fsmStep pubIo cfg.memSize tape cfg.phaseTable[u.st]!
        { step := u.step, st := u.st, idx := u.idx, j := u.j, a0 := u.a0, a1 := u.a1,
@@ -375,10 +377,12 @@ private theorem chron_step_merkle {pubIo : PubIoMap} {cfg : WhirVerConfig}
       memCur (fun hEn => ⟨hMkAddr hEn, hMkMem hEn⟩) tape hTapeWit hTapeInv hMkPack
   have hop_eq : cfg.phaseTable[u.st]!.op = op :=
     gl_ofNat_inj_of_lt (lt_trans hdr.hop_lt hord39) (by omega) (hdr.hwOp.symm.trans hwOp')
-  rcases hmkCase with ⟨rfl, _, _, _, _, _, _, _, hhalt⟩ |
+  rcases hmkCase with ⟨rfl, _, _, hw18, _, _, _, _, hhalt⟩ |
                       ⟨hop_ne17, sN, hstep, hsN_step, hsN_st_lt, hstepN, hstN, hidxN, hjN, ha0N, ha1N,
                        heN, hyN, hwrR0, hneR0⟩
-  · left; rw [hdr_entry_eq hdr, hop_eq, hdr_sCur_eq hdr memCur]; exact hhalt
+  · left
+    refine ⟨gl_ofNat_inj_of_lt hdr.hvSt_lt hord (hdr.hwStN.symm.trans hw18), hop_eq, ?_⟩
+    rw [hdr_entry_eq hdr, hop_eq, hdr_sCur_eq hdr memCur]; exact hhalt
   · right
     have hvstep : v.step = i + 1 := by
       have h1 := gl_ofNat_inj_of_lt hdr.hvStep_lt (by have := hdr.hstep_lt; unfold Goldilocks.order; omega) (hdr.hwStepN.symm.trans hstepN)
@@ -543,10 +547,10 @@ private theorem chron_whirVer_step_sim {pubIo : PubIoMap} {cfg : WhirVerConfig} 
   | mathB hsMb hsMa0 hsMk0 hsCh0 hFma hMbR hMbAddr hve hvy =>
     exact Or.inr (chron_step_mathB htblLe hdr hi_step hsMb hsMa0 hsMk0 hsCh0 hFma hMbR hMbAddr (hmc.2.1 hsMb) hve hvy)
   | merkle hsMk hsMa0 hsCh0 hFma hMkR hMkAddr hMkPack hve_y =>
-    exact chron_step_merkle hdr hi_step hsMk hsMa0 hsCh0 hFma hMkR hMkAddr (hmc.2.2.1 hsMk)
+    exact (chron_step_merkle hdr hi_step hsMk hsMa0 hsCh0 hFma hMkR hMkAddr (hmc.2.2.1 hsMk)
       (by rw [hi_step]; exact chronWhirVerTape_witMk T rowAt i hsMk)
       (by dsimp only [chronWhirVerTape]; rw [hi_step])
-      hMkPack hve_y
+      hMkPack hve_y).imp (fun h => h.2.2) id
   | ch hsCh hsMa0 hsMk0 hChR hve hvy hRpc =>
     exact Or.inr (chron_step_ch hdr hi_step hsCh hsMa0 hsMk0 hChR (hmc.2.2.2 hsCh)
       ⟨fun h10 => by rw [hi_step]; exact chronWhirVerTape_witCh1 T rowAt i hsMk0 hsCh h10,
@@ -717,6 +721,26 @@ def phaseTableWellFormed (table : Array PhaseEntry) : Prop :=
       (table[i]'hi).p0 = Goldilocks.ofNat splitModeBit) ∧
     ((table[i]'hi).op = opChMrkMergeSib1 →
       (table[i]'hi).p1 = 0 ∨ (table[i]'hi).p1 = 1)
+
+/-- Soundness of the kernel-decidable checker `checkPhaseTableWellFormed`. -/
+theorem checkPhaseTableWellFormed_sound {table : Array PhaseEntry}
+    (h : checkPhaseTableWellFormed table = true) : phaseTableWellFormed table := by
+  unfold checkPhaseTableWellFormed at h
+  rw [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  refine ⟨h.1, fun i hi => ?_⟩
+  have he := h.2 (table[i]'hi) (Array.mem_toList_iff.mpr (Array.getElem_mem hi))
+  unfold checkPhaseEntryWf at he
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at he
+  refine ⟨he.1.1.1, he.1.1.2, fun h25 => ?_, fun h28 => ?_⟩
+  · have h3 := he.1.2
+    simp only [h25, beq_self_eq_true, ↓reduceIte, Bool.or_eq_true, beq_iff_eq] at h3
+    rcases h3 with (h1 | h2) | h3
+    · exact Or.inl h1
+    · exact Or.inr (Or.inl h2)
+    · exact Or.inr (Or.inr h3)
+  · have h4 := he.2
+    simp only [h28, beq_self_eq_true, ↓reduceIte, Bool.or_eq_true, beq_iff_eq] at h4
+    exact h4
 
 /-- Next-state `eNext` vector emitted on `TAG_FSM_EXEC` by each of the 4 FSM chips. -/
 def fsmEn (md : WhirVerRowMode) (w : MacroRow Goldilocks) : Fin 5 → Goldilocks :=
@@ -1466,7 +1490,7 @@ private theorem fsmMerkle_oh_oneHot {m : ℕ} {phaseTable : Array PhaseEntry}
   fin_cases k0 <;> decide
 
 /-- Helper: exact `op = 19 + k0.val` on `s_FsmCh` (`20` opcodes `19..38`). -/
-private theorem fsmCh_oh_op_eq {m : ℕ} {phaseTable : Array PhaseEntry}
+theorem fsmCh_oh_op_eq {m : ℕ} {phaseTable : Array PhaseEntry}
     {W : Fin (2 ^ (m - 2)) → MacroRow Goldilocks} {pubEntries : Array SignedPubEntry}
     (C : WhirVerAirBusCtx m phaseTable W pubEntries) {g : Fin (2 ^ (m - 2))}
     (hmd : whirVerRowModeOf (W g) = .sFsmCh) :
@@ -2547,17 +2571,12 @@ private theorem whirVer_fsmCh_rpc_sound {m : ℕ} {W : Fin (2 ^ (m - 2)) → Mac
       rpc11 := hDagRpc.2.1
       rpc12 := hDagRpc.2.2 }
 
-/-- **Base Chip + Complete Non-Memory `WhirVerChRpc` Extraction on EVERY FSM Row `g`:**
-Given the `addr < cfg.memSize` bounds (discharged by `whirVer_offline_ram_sound` in `WhirVerExtract.lean`),
-constructs `WhirVerRowChip` across all 4 FSM chips (`s_FsmMathA`, `s_FsmMathB`, `s_FsmMerkle`, `s_FsmCh`)! -/
-theorem whirVer_fsmRow_chip_base {m : ℕ} {W : Fin (2 ^ (m - 2)) → MacroRow Goldilocks}
+/-- Factored 4-chip `WhirVerRowChip` builder parameterized by a `.sFsmCh` RPC callback. -/
+private theorem whirVer_fsmRow_chip_core {m : ℕ} {W : Fin (2 ^ (m - 2)) → MacroRow Goldilocks}
     {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
     (C : WhirVerAirBusCtx m cfg.phaseTable W (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
     (hValid : cfg.isValid = true) (hPhWf : phaseTableWellFormed cfg.phaseTable)
-    (dag : Array DagEntry) (hSsa : DagEntriesSsa dag) (hPushOk : WhirVerDagPushOk W dag)
-    (hCfgLen : cfg.dagLen = dag.size)
-    (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
-    (hNoColl : ¬ BadWhirVerDagHash W dag)
+    (pubIo : PubIoMap) (dagRegs : Nat → GoldilocksExt5)
     {g : Fin (2 ^ (m - 2))} {u v : FsmExecVertex} {w : MacroRow Goldilocks}
     (he : whirVerFsmEdge W g = some (u, v, w))
     (hAddrMa : whirVerRowModeOf (W g) = .sFsmMathA → (1 : Goldilocks) - W g 1 2 = 1 →
@@ -2566,13 +2585,13 @@ theorem whirVer_fsmRow_chip_base {m : ℕ} {W : Fin (2 ^ (m - 2)) → MacroRow G
       (W g 1 18 + (W g 2 14 + W g 2 15 + W g 2 17) * W g 1 4 + W g 2 16 * W g 1 5).toNat < cfg.memSize)
     (hAddrMk : whirVerRowModeOf (W g) = .sFsmMerkle → W g 2 14 + W g 2 15 + W g 2 17 + W g 2 18 = 1 →
       (W g 1 18 + W g 1 19 * W g 1 5).toNat < cfg.memSize)
-    (hAddrCh2 : whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨2, by decide⟩ = 1 →
-      (W g 1 18).toNat < cfg.memSize)
-    (hAddrCh10 : whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨10, by decide⟩ = 1 →
-      (W g 1 18 + (W g 0 5 + fieldOfNat 256 * W g 0 6)).toNat < cfg.memSize) :
-    WhirVerRowChip (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg
-      (packTableOfTrace W (fun g' => C.toSharedBlake2b.isSM g' 0))
-      (b2TableOfTrace W) (dagRegsOfTrace W dag) u v w := by
+    (hChRpc : WhirVerRowHeader cfg u v (W g) → whirVerRowModeOf (W g) = .sFsmCh →
+      ∀ (k0 : Fin 20), (∀ j : Fin 20, j ≠ k0 → fsmChOh (W g) j = 0) →
+      cfg.phaseTable[u.st]!.op = opChPubIo + k0.val →
+      WhirVerChRpc pubIo cfg.memSize (packTableOfTrace W (fun g' => C.toSharedBlake2b.isSM g' 0))
+        (b2TableOfTrace W) dagRegs (W g)) :
+    WhirVerRowChip pubIo cfg (packTableOfTrace W (fun g' => C.toSharedBlake2b.isSM g' 0))
+      (b2TableOfTrace W) dagRegs u v w := by
   have hdr := whirVer_fsmRow_header_sound C hValid hPhWf he
   have hwEq : w = W g := (whirVerFsmEdge_lt he).2.2
   have hSel0 := whirVer_fsmSel_zero_of_ne C (g := g)
@@ -2712,8 +2731,154 @@ theorem whirVer_fsmRow_chip_base {m : ℕ} {W : Fin (2 ^ (m - 2)) → MacroRow G
         cases Option.some.inj he
         rw [hopN]
         exact (fsmCh_eN_yN_eq (W g) k0 hk1 hk0).2)
-      (whirVer_fsmCh_rpc_sound C hPhWf dag hSsa hPushOk hCfgLen hCfgDig hNoColl hdr hmd hk0 hopN
+      (hChRpc hdr hmd k0 hk0 hopN)
+
+/-- **Base Chip + Complete Non-Memory `WhirVerChRpc` Extraction on EVERY FSM Row `g`:**
+Given the `addr < cfg.memSize` bounds (discharged by `whirVer_offline_ram_sound` in `WhirVerExtract.lean`),
+constructs `WhirVerRowChip` across all 4 FSM chips (`s_FsmMathA`, `s_FsmMathB`, `s_FsmMerkle`, `s_FsmCh`)! -/
+theorem whirVer_fsmRow_chip_base {m : ℕ} {W : Fin (2 ^ (m - 2)) → MacroRow Goldilocks}
+    {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
+    (C : WhirVerAirBusCtx m cfg.phaseTable W (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+    (hValid : cfg.isValid = true) (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    (dag : Array DagEntry) (hSsa : DagEntriesSsa dag) (hPushOk : WhirVerDagPushOk W dag)
+    (hCfgLen : cfg.dagLen = dag.size)
+    (hCfgDig : cfg.innerDagDigest64 = dagDigest64With blake2bWhirOracle dag)
+    (hNoColl : ¬ BadWhirVerDagHash W dag)
+    {g : Fin (2 ^ (m - 2))} {u v : FsmExecVertex} {w : MacroRow Goldilocks}
+    (he : whirVerFsmEdge W g = some (u, v, w))
+    (hAddrMa : whirVerRowModeOf (W g) = .sFsmMathA → (1 : Goldilocks) - W g 1 2 = 1 →
+      (W g 1 18 + W g 1 19 * W g 1 5).toNat < cfg.memSize)
+    (hAddrMb : whirVerRowModeOf (W g) = .sFsmMathB → W g 2 14 + W g 2 15 + W g 2 16 + W g 2 17 = 1 →
+      (W g 1 18 + (W g 2 14 + W g 2 15 + W g 2 17) * W g 1 4 + W g 2 16 * W g 1 5).toNat < cfg.memSize)
+    (hAddrMk : whirVerRowModeOf (W g) = .sFsmMerkle → W g 2 14 + W g 2 15 + W g 2 17 + W g 2 18 = 1 →
+      (W g 1 18 + W g 1 19 * W g 1 5).toNat < cfg.memSize)
+    (hAddrCh2 : whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨2, by decide⟩ = 1 →
+      (W g 1 18).toNat < cfg.memSize)
+    (hAddrCh10 : whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨10, by decide⟩ = 1 →
+      (W g 1 18 + (W g 0 5 + fieldOfNat 256 * W g 0 6)).toNat < cfg.memSize) :
+    WhirVerRowChip (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?) cfg
+      (packTableOfTrace W (fun g' => C.toSharedBlake2b.isSM g' 0))
+      (b2TableOfTrace W) (dagRegsOfTrace W dag) u v w :=
+  whirVer_fsmRow_chip_core C hValid hPhWf (hop4PubIoMapOpt innerVk claim hop3Vk hop4aVk?)
+    (dagRegsOfTrace W dag) he hAddrMa hAddrMb hAddrMk
+    (fun hdr hmd _ hk0 hopN =>
+      whirVer_fsmCh_rpc_sound C hPhWf dag hSsa hPushOk hCfgLen hCfgDig hNoColl hdr hmd hk0 hopN
         (hAddrCh2 hmd) (hAddrCh10 hmd))
+
+/-- **DAG-Free Per-Row `FsmScalarStep` Extraction (for PCC `DagPushSafe` Soundness):**
+Extracts either halting acceptance (`v.st = fsmHaltSentinel ∧ op = opFsmHaltAccept`) OR a genuine
+`FsmScalarStep` on ANY FSM row `g`, with ZERO `dag` / `WhirVerDagPushOk` / `BadWhirVerDagHash`
+hypotheses! -/
+theorem whirVer_fsmRow_scalarStep_noDag {m : ℕ} {W : Fin (2 ^ (m - 2)) → MacroRow Goldilocks}
+    {cfg : WhirVerConfig} {innerVk claim hop3Vk : Digest64} {hop4aVk? : Option Digest64}
+    (C : WhirVerAirBusCtx m cfg.phaseTable W (hop4WhirVerSignedPubEntriesOpt cfg innerVk claim hop3Vk hop4aVk?))
+    (hValid : cfg.isValid = true) (hPhWf : phaseTableWellFormed cfg.phaseTable)
+    {g : Fin (2 ^ (m - 2))} {u v : FsmExecVertex} {w : MacroRow Goldilocks}
+    (he : whirVerFsmEdge W g = some (u, v, w))
+    (memCur : Nat → GoldilocksExt5)
+    (hAddrMa : whirVerRowModeOf (W g) = .sFsmMathA → (1 : Goldilocks) - W g 1 2 = 1 →
+      (W g 1 18 + W g 1 19 * W g 1 5).toNat < cfg.memSize)
+    (hAddrMb : whirVerRowModeOf (W g) = .sFsmMathB → W g 2 14 + W g 2 15 + W g 2 16 + W g 2 17 = 1 →
+      (W g 1 18 + (W g 2 14 + W g 2 15 + W g 2 17) * W g 1 4 + W g 2 16 * W g 1 5).toNat < cfg.memSize)
+    (hAddrMk : whirVerRowModeOf (W g) = .sFsmMerkle → W g 2 14 + W g 2 15 + W g 2 17 + W g 2 18 = 1 →
+      (W g 1 18 + W g 1 19 * W g 1 5).toNat < cfg.memSize)
+    (hAddrCh2 : whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨2, by decide⟩ = 1 →
+      (W g 1 18).toNat < cfg.memSize)
+    (hAddrCh10 : whirVerRowModeOf (W g) = .sFsmCh → fsmChOh (W g) ⟨10, by decide⟩ = 1 →
+      (W g 1 18 + (W g 0 5 + fieldOfNat 256 * W g 0 6)).toNat < cfg.memSize)
+    (hMemMa : selFsmMathA w = 1 → 1 - w 1 2 = 1 →
+      memCur (w 1 18 + w 1 19 * w 1 5).toNat = ⟨w 0 5, w 0 6, w 0 7, w 0 8, w 0 9⟩)
+    (hMemMb : selFsmMathB w = 1 → w 2 14 + w 2 15 + w 2 16 + w 2 17 = 1 →
+      let isH := w 2 14 + w 2 15
+      memCur (w 1 18 + (isH + w 2 17) * w 1 4 + w 2 16 * w 1 5).toNat =
+        ⟨isH * w 0 10 + w 2 16 * (w 0 0 + w 2 0) + w 2 17 * w 0 0,
+         isH * w 0 11 + w 2 16 * (w 0 1 + w 2 1) + w 2 17 * w 0 1,
+         isH * w 0 12 + w 2 16 * (w 0 2 + w 2 2) + w 2 17 * w 0 2,
+         isH * w 0 13 + w 2 16 * (w 0 3 + w 2 3) + w 2 17 * w 0 3,
+         isH * w 0 14 + w 2 16 * (w 0 4 + w 2 4) + w 2 17 * w 0 4⟩)
+    (hMemMk : selFsmMerkle w = 1 → w 2 14 + w 2 15 + w 2 17 + w 2 18 = 1 →
+      let isR0 := w 2 14 + w 2 15
+      memCur (w 1 18 + w 1 19 * w 1 5).toNat =
+        ⟨isR0 * w 0 10 + (w 2 17 + w 2 18) * w 0 5,
+         isR0 * w 0 11 + (w 2 17 + w 2 18) * w 0 6,
+         isR0 * w 0 12 + (w 2 17 + w 2 18) * w 0 7,
+         isR0 * w 0 13 + (w 2 17 + w 2 18) * w 0 8,
+         isR0 * w 0 14 + (w 2 17 + w 2 18) * w 0 9⟩)
+    (hMemCh : selFsmCh w = 1 → fsmChOh w ⟨10, by decide⟩ = 1 →
+      memCur (w 1 18 + (w 0 5 + fieldOfNat 256 * w 0 6)).toNat = ⟨w 0 0, w 0 1, w 0 2, w 0 3, w 0 4⟩) :
+    (v.st = fsmHaltSentinel ∧ cfg.phaseTable[u.st]!.op = opFsmHaltAccept) ∨
+    FsmScalarStep cfg.memSize cfg.phaseTable[u.st]!
+      (FsmSnap.ofFsmState
+        { step := u.step, st := u.st, idx := u.idx, j := u.j, a0 := u.a0, a1 := u.a1,
+          e := u.e, y := u.y, mem := memCur })
+      (FsmSnap.ofFsmState
+        { step := v.step, st := v.st, idx := v.idx, j := v.j, a0 := v.a0, a1 := v.a1,
+          e := v.e, y := v.y, mem := whirVerMemStep u w memCur }) := by
+  have hdr := whirVer_fsmRow_header_sound C hValid hPhWf he
+  have htblLe := (whirVerConfig_isValid_unpack hValid).2.2.2.2.2.2
+  let pubIo : PubIoMap := fun _ => some (W g 0 0, W g 0 1, W g 0 2, W g 0 3)
+  let dagRegs : Nat → GoldilocksExt5 := fun _ =>
+    if fsmChOh (W g) ⟨11, by decide⟩ == 1 then ⟨W g 2 0, W g 2 1, W g 2 2, W g 2 3, W g 2 4⟩
+    else ⟨W g 0 0, W g 0 1, W g 0 2, W g 0 3, W g 0 4⟩
+  have hchip : WhirVerRowChip pubIo cfg (packTableOfTrace W (fun g' => C.toSharedBlake2b.isSM g' 0))
+      (b2TableOfTrace W) dagRegs u v w :=
+    whirVer_fsmRow_chip_core C hValid hPhWf pubIo dagRegs he hAddrMa hAddrMb hAddrMk
+      (fun hdr' hmd k0 hk0 hopN =>
+        let h134 := whirVer_fsmCh_rpc134 C hmd
+        let h567 := whirVer_fsmCh_rpc567 C hPhWf hdr' hmd hk0 hopN
+        { rpc0 := fun _ => rfl
+          rpc1 := h134.1
+          rpc2 := hAddrCh2 hmd
+          rpc3 := h134.2.1
+          rpc4 := h134.2.2
+          rpc5 := h567.1
+          rpc6 := h567.2.1
+          rpc7 := h567.2.2
+          rpc8 := whirVer_fsmCh_rpc8 C hmd hk0
+          rpc9 := whirVer_fsmCh_rpc9 C hPhWf hdr' hmd hk0 hopN
+          rpc10 := whirVer_fsmCh_rpc10 C hmd (hAddrCh10 hmd)
+          rpc11 := fun h11 => by
+            dsimp only [dagRegs]
+            rw [h11, beq_self_eq_true (1 : Goldilocks)]; rfl
+          rpc12 := fun h12 => by
+            have hk12 : k0 = ⟨12, by decide⟩ := by
+              by_contra hne; rw [hk0 ⟨12, by decide⟩ (Ne.symm hne)] at h12; exact absurd h12 (by decide)
+            have h11 : fsmChOh (W g) ⟨11, by decide⟩ = 0 := hk0 ⟨11, by decide⟩ (by rw [hk12]; decide)
+            have h0ne1 : ((0 : Goldilocks) == 1) = false := beq_false_of_ne (by decide)
+            dsimp only [dagRegs]; rw [h11, h0ne1]; rfl })
+  let tape : FsmTape :=
+    { packTable := packTableOfTrace W (fun g' => C.toSharedBlake2b.isSM g' 0)
+      b2Table := b2TableOfTrace W
+      dagRegs := dagRegs
+      witScalar := fun _ =>
+        if selFsmMerkle w == 1 then w 2 19
+        else if selFsmCh w == 1 && fsmChOh w ⟨10, by decide⟩ == 1 then w 0 5 + fieldOfNat 256 * w 0 6
+        else w 1 12
+      invWit := fun _ => ⟨w 0 0, w 0 1, w 0 2, w 0 3, w 0 4⟩
+      witSib := fun _ k => w 0 ⟨k.val, by omega⟩ }
+  have h0ne1 : ((0 : Goldilocks) == 1) = false := beq_false_of_ne (by decide)
+  have h1eq1 : ((1 : Goldilocks) == 1) = true := beq_self_eq_true _
+  cases hchip with
+  | mathA hsMa hsMk0 hsCh0 hFma hMaR hMaAddr hve hvy =>
+    exact Or.inr (fsmScalarStep_of_fsmStep
+      (chron_step_mathA (pubIo := pubIo) (tape := tape) hdr rfl hsMa hsMk0 hsCh0 hFma hMaR hMaAddr
+        (hMemMa hsMa) hve hvy).2)
+  | mathB hsMb hsMa0 hsMk0 hsCh0 hFma hMbR hMbAddr hve hvy =>
+    exact Or.inr (fsmScalarStep_of_fsmStep
+      (chron_step_mathB (pubIo := pubIo) (tape := tape) htblLe hdr rfl hsMb hsMa0 hsMk0 hsCh0 hFma hMbR hMbAddr
+        (hMemMb hsMb) hve hvy).2)
+  | merkle hsMk hsMa0 hsCh0 hFma hMkR hMkAddr hMkPack hve_y =>
+    rcases chron_step_merkle (pubIo := pubIo) (tape := tape) hdr rfl hsMk hsMa0 hsCh0 hFma hMkR hMkAddr
+        (hMemMk hsMk) (by dsimp only [tape]; simp only [hsMk, h1eq1, ↓reduceIte]) rfl hMkPack hve_y with
+      ⟨hvSt, hOp, _⟩ | ⟨_, hStep⟩
+    · exact Or.inl ⟨hvSt, hOp⟩
+    · exact Or.inr (fsmScalarStep_of_fsmStep hStep)
+  | ch hsCh hsMa0 hsMk0 hChR hve hvy hRpc =>
+    exact Or.inr (fsmScalarStep_of_fsmStep
+      (chron_step_ch (pubIo := pubIo) (tape := tape) hdr rfl hsCh hsMa0 hsMk0 hChR (hMemCh hsCh)
+        ⟨fun h10 => by dsimp only [tape]; simp only [hsMk0, hsCh, h10, h0ne1, h1eq1, Bool.and_self, Bool.false_eq_true, ↓reduceIte],
+         fun h10 => by dsimp only [tape]; simp only [hsMk0, hsCh, h10, h0ne1, h1eq1, Bool.and_false, Bool.false_eq_true, ↓reduceIte]⟩
+        (fun _ => rfl) hRpc hve hvy).2)
 
 /-! ## Axiom Audit Fences -/
 

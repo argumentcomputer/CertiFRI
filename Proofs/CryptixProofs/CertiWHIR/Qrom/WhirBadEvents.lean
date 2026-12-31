@@ -1,4 +1,5 @@
 import CryptixProofs.CertiWHIR.Qrom.WhirDomain
+import CryptixProofs.CertiWHIR.Exec.Hop4AirSound
 
 /-!
 # Algebraic Bad Events, Multilinear Weights & `FractionLE` Bounds (`P0-1.B`)
@@ -1280,5 +1281,376 @@ theorem whir_three_fold_reconstruct_259 {rc0 : WhirMCA.WhirRoundCert}
         refine Or.inr (Or.inr (Or.inr ⟨P₀, B₀, hP₀Deg, hB₀_sub, by rw [hB₀_card]; exact hBcard,
           hB₀_ag, ?_⟩))
         rw [hP₀Fold, hPm1Fold, hPm2Fold]
+
+/-! ## 6. Extra-Mask (`verifyWhirZkWithWeightWith`, `F9 05`) Multilinear Weights & Bad Events -/
+
+/-- Extended evaluation point `(evalPoint, msbCoord)` in `Fin ctx.m0 → Fp5Model` for
+`verifyWhirZkWithWeightWith ... (some em)`. -/
+def WhirQromGenCtx.evalPtWithMsb (ctx : WhirQromGenCtx) (msbCoord : GoldilocksExt5) :
+    Fin ctx.m0 → Fp5Model :=
+  arrayToFinExt5 ctx.m0 (ctx.evalPointArr.push msbCoord)
+
+/-- Boolean-hypercube table on `Fin m0 → Bool` for an MSB-half sparse weight vector
+`msbWeights : Array GoldilocksExt5` supported on `2 ^ (m0 - 1) + off` (`off < msbWeights.size`):
+assigns `msbWeights[off].toModel` when `natOfBits b = 2 ^ (m0 - 1) + off` and `0` otherwise. -/
+noncomputable def msbSparseWeightTable {m0 : ℕ} (msbWeights : Array GoldilocksExt5) :
+    (Fin m0 → Bool) → Fp5Model :=
+  fun b =>
+    if h : 1 ≤ m0 ∧ 2 ^ (m0 - 1) ≤ natOfBits b ∧ natOfBits b - 2 ^ (m0 - 1) < msbWeights.size then
+      GoldilocksExt5.toModel (msbWeights[natOfBits b - 2 ^ (m0 - 1)]'h.2.2)
+    else 0
+
+private theorem natOfBits_cons {m : ℕ} (b0 : Bool) (b : Fin m → Bool) :
+    natOfBits (Fin.cons b0 b) = (if b0 then 1 else 0) + 2 * natOfBits b := by
+  unfold natOfBits
+  rw [Fin.sum_univ_succ]
+  simp only [Fin.cons_zero, Fin.cons_succ, Fin.val_zero, pow_zero, Fin.val_succ, pow_succ']
+  rw [Finset.mul_sum]
+  congr 1
+  refine Finset.sum_congr rfl fun i _ => by cases b i <;> simp
+
+theorem testBit_natOfBits : ∀ {m : ℕ} (b : Fin m → Bool) (i : Fin m),
+    (natOfBits b).testBit i.val = b i
+  | 0, _, i => Fin.elim0 i
+  | m + 1, b, i => by
+    have hb : b = Fin.cons (b 0) (b ∘ Fin.succ) := by
+      funext j; refine Fin.cases rfl (fun _ => rfl) j
+    rw [hb, natOfBits_cons]
+    refine Fin.cases ?_ ?_ i
+    · cases b 0 <;> simp [Nat.testBit_zero]
+    · intro j
+      simp only [Fin.cons_succ, Function.comp_apply, Fin.val_succ]
+      rw [Nat.testBit_succ]
+      have hdiv : ((if b 0 then 1 else 0) + 2 * natOfBits (b ∘ Fin.succ)) / 2 =
+          natOfBits (b ∘ Fin.succ) := by
+        cases b 0 <;> simp; omega
+      rw [hdiv]
+      exact testBit_natOfBits (b ∘ Fin.succ) j
+
+/-- Exact alignment between `Multilinear.eqPoly` and `Exec.Hop4AirSound.eqPointBitWeight` on `{0, 1}^{m0}`. -/
+theorem eqPoly_bool_eq_eqPointBitWeight {m0 : ℕ} (fullPoint : Array GoldilocksExt5)
+    (hfp : fullPoint.size = m0) (b : Fin m0 → Bool) :
+    eqPoly (fun i => bitF (b i)) (arrayToFinExt5 m0 fullPoint) =
+      Exec.Hop4AirSound.eqPointBitWeight fullPoint (natOfBits b) := by
+  unfold eqPoly Exec.Hop4AirSound.eqPointBitWeight arrayToFinExt5
+  let e : Fin m0 ≃ Fin fullPoint.size := finCongr hfp.symm
+  rw [← Fintype.prod_equiv e
+    (fun i => Exec.Hop4AirSound.eqBitModel (GoldilocksExt5.toModel (fullPoint[e i]))
+      ((natOfBits b).testBit (e i).val))
+    (fun j => Exec.Hop4AirSound.eqBitModel (GoldilocksExt5.toModel (fullPoint[j]))
+      ((natOfBits b).testBit j.val))
+    (fun _ => rfl)]
+  refine Finset.prod_congr rfl fun i _ => ?_
+  have hlt : i.val < fullPoint.size := by omega
+  have hget : fullPoint[i.val]! = fullPoint[e i] := by
+    change fullPoint[i.val]! = fullPoint[i.val]'hlt
+    exact getElem!_pos fullPoint i.val hlt
+  have hbit : (natOfBits b).testBit (e i).val = b i := by
+    change (natOfBits b).testBit i.val = b i
+    exact testBit_natOfBits b i
+  rw [hget, hbit]
+  cases hb : b i <;> simp [Exec.Hop4AirSound.eqBitModel, bitF, hb] <;> rfl
+
+private theorem sum_msbSparseWeightTable {m0 : ℕ} (hm0 : 1 ≤ m0)
+    (msbWeights : Array GoldilocksExt5) (hsz : msbWeights.size ≤ 2 ^ (m0 - 1))
+    (g : ℕ → Fp5Model) :
+    (∑ b : Fin m0 → Bool, msbSparseWeightTable msbWeights b * g (natOfBits b)) =
+      ∑ off : Fin msbWeights.size,
+        GoldilocksExt5.toModel (msbWeights[off]) * g (2 ^ (m0 - 1) + off.val) := by
+  have h2m : 2 ^ (m0 - 1) + 2 ^ (m0 - 1) = 2 ^ m0 := by
+    have hmEq : m0 = (m0 - 1) + 1 := by omega
+    conv_rhs => rw [hmEq, pow_succ]
+    omega
+  let eBits : (Fin m0 → Bool) ≃ Fin (2 ^ m0) :=
+    Equiv.ofBijective (fun b => ⟨natOfBits b, natOfBits_lt b⟩)
+      ⟨fun _ _ h => natOfBits_injective (congrArg Fin.val h), natOfBits_surj m0⟩
+  rw [Fintype.sum_equiv eBits
+    (fun b => msbSparseWeightTable msbWeights b * g (natOfBits b))
+    (fun k =>
+      (if h : 1 ≤ m0 ∧ 2 ^ (m0 - 1) ≤ k.val ∧ k.val - 2 ^ (m0 - 1) < msbWeights.size then
+        GoldilocksExt5.toModel (msbWeights[k.val - 2 ^ (m0 - 1)]'h.2.2)
+       else 0) * g k.val)
+    (fun b => by unfold msbSparseWeightTable; rfl)]
+  let emb : Fin msbWeights.size ↪ Fin (2 ^ m0) :=
+    ⟨fun off => ⟨2 ^ (m0 - 1) + off.val, by have := off.isLt; omega⟩,
+     fun a b hab => Fin.ext (by have := congrArg Fin.val hab; dsimp at this; omega)⟩
+  have hemb : ∀ off : Fin msbWeights.size, (emb off).val = 2 ^ (m0 - 1) + off.val := fun _ => rfl
+  rw [← Finset.sum_subset (Finset.subset_univ (Finset.univ.map emb))]
+  · rw [Finset.sum_map]
+    refine Finset.sum_congr rfl fun off _ => ?_
+    have hcond : 1 ≤ m0 ∧ 2 ^ (m0 - 1) ≤ (emb off).val ∧
+        (emb off).val - 2 ^ (m0 - 1) < msbWeights.size := by
+      refine ⟨hm0, by rw [hemb]; omega, ?_⟩
+      rw [hemb, Nat.add_sub_cancel_left]
+      exact off.isLt
+    rw [dite_eq_left hcond]
+    have hidx : (emb off).val - 2 ^ (m0 - 1) = off.val := by rw [hemb, Nat.add_sub_cancel_left]
+    have hget : msbWeights[(emb off).val - 2 ^ (m0 - 1)]'hcond.2.2 = msbWeights[off] := by
+      congr 1
+    rw [hget]; rfl
+  · intro k _ hkNot
+    by_cases hcond : 1 ≤ m0 ∧ 2 ^ (m0 - 1) ≤ k.val ∧ k.val - 2 ^ (m0 - 1) < msbWeights.size
+    · exfalso; apply hkNot
+      refine Finset.mem_map.mpr ⟨⟨k.val - 2 ^ (m0 - 1), hcond.2.2⟩, Finset.mem_univ _, ?_⟩
+      exact Fin.ext (by rw [hemb]; dsimp; omega)
+    · rw [dite_eq_right hcond, zero_mul]
+
+/-- Exact inner product of `msbSparseWeightTable msbWeights` with `polyTable m0 P`:
+equals `Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))`! -/
+theorem whirClaimSum_msbSparseWeightTable {m0 : ℕ} (hm0 : 1 ≤ m0)
+    (msbWeights : Array GoldilocksExt5) (hsz : msbWeights.size ≤ 2 ^ (m0 - 1))
+    (P : Fp5Model[X]) :
+    whirClaimSum (msbSparseWeightTable msbWeights) (polyTable m0 P) =
+      Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off)) := by
+  unfold whirClaimSum polyTable Exec.Hop4AirSound.maskInner
+  exact sum_msbSparseWeightTable hm0 msbWeights hsz (fun k => P.coeff k)
+
+/-- Exact multilinear evaluation of `msbSparseWeightTable msbWeights` at `fullPoint`:
+equals `GoldilocksExt5.toModel sparseW` whenever `evalMsbSparseWeight msbWeights fullPoint = some sparseW`! -/
+theorem mleEval_msbSparseWeightTable {m0 : ℕ} (hm0 : 1 ≤ m0) (hm0Le : m0 ≤ 65)
+    (msbWeights fullPoint : Array GoldilocksExt5)
+    (hfpSz : fullPoint.size = m0) (sparseW : GoldilocksExt5)
+    (hsp : evalMsbSparseWeight msbWeights fullPoint = some sparseW) :
+    Multilinear.mleEval (msbSparseWeightTable msbWeights) (arrayToFinExt5 m0 fullPoint) =
+      GoldilocksExt5.toModel sparseW := by
+  have ⟨_, hsz, heq⟩ :=
+    Exec.Hop4AirSound.evalMsbSparseWeight_eq_msb_mle msbWeights fullPoint (by omega) sparseW hsp
+  rw [hfpSz] at hsz heq
+  rw [heq]
+  unfold Multilinear.mleEval
+  have hterm :
+      (∑ b : Fin m0 → Bool,
+        msbSparseWeightTable msbWeights b *
+          eqPoly (fun i => bitF (b i)) (arrayToFinExt5 m0 fullPoint)) =
+      ∑ b : Fin m0 → Bool,
+        msbSparseWeightTable msbWeights b * Exec.Hop4AirSound.eqPointBitWeight fullPoint (natOfBits b) :=
+    Finset.sum_congr rfl fun b _ => by rw [eqPoly_bool_eq_eqPointBitWeight fullPoint hfpSz b]
+  rw [hterm]
+  exact sum_msbSparseWeightTable hm0 msbWeights hsz (Exec.Hop4AirSound.eqPointBitWeight fullPoint)
+
+/-- Round-0 combined multilinear weight for `verifyWhirZkWithWeightWith ... (some em)`:
+`eq(b, extPt) + betaMask * msbSparseWeightTable msbWeights b + combRand * z0^{natOfBits b} + combRand^2 * z1^{natOfBits b}`. -/
+noncomputable def whirWeight0WithMask {m0 : ℕ} (evalPt : Fin m0 → Fp5Model)
+    (msbWeights : Array GoldilocksExt5) (betaMask combRand z0 z1 : Fp5Model) :
+    (Fin m0 → Bool) → Fp5Model :=
+  fun b =>
+    eqPoly (fun i => bitF (b i)) evalPt +
+    betaMask * msbSparseWeightTable msbWeights b +
+    combRand * tensorBasis b (tensorPoint z0) +
+    combRand ^ 2 * tensorBasis b (tensorPoint z1)
+
+/-- Exact inner-product expansion of `whirClaimSum (whirWeight0WithMask ...) (polyTable m0 P)`. -/
+theorem whirClaimSum_whirWeight0WithMask {m0 : ℕ} (hm0 : 1 ≤ m0)
+    (evalPt : Fin m0 → Fp5Model) (msbWeights : Array GoldilocksExt5)
+    (hsz : msbWeights.size ≤ 2 ^ (m0 - 1))
+    (betaMask combRand z0 z1 : Fp5Model) {P : Fp5Model[X]} (hP : P.degree < (2 ^ m0 : ℕ)) :
+    whirClaimSum (whirWeight0WithMask evalPt msbWeights betaMask combRand z0 z1) (polyTable m0 P) =
+      (Multilinear.mleEval (polyTable m0 P) evalPt +
+        betaMask * Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))) +
+      combRand * P.eval z0 +
+      combRand ^ 2 * P.eval z1 := by
+  unfold whirClaimSum whirWeight0WithMask
+  have hterm : ∀ b : Fin m0 → Bool,
+      (eqPoly (fun i => bitF (b i)) evalPt +
+        betaMask * msbSparseWeightTable msbWeights b +
+        combRand * tensorBasis b (tensorPoint z0) +
+        combRand ^ 2 * tensorBasis b (tensorPoint z1)) * polyTable m0 P b =
+      (polyTable m0 P b * eqPoly (fun i => bitF (b i)) evalPt +
+        betaMask * (msbSparseWeightTable msbWeights b * polyTable m0 P b)) +
+      combRand * (polyTable m0 P b * tensorBasis b (tensorPoint z0)) +
+      combRand ^ 2 * (polyTable m0 P b * tensorBasis b (tensorPoint z1)) :=
+    fun b => by ring
+  simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
+  have hms := whirClaimSum_msbSparseWeightTable hm0 msbWeights hsz P
+  unfold whirClaimSum at hms
+  rw [hms, eval_eq_tensorEval_polyTable hP z0, eval_eq_tensorEval_polyTable hP z1]
+  rfl
+
+/-- Exact MLE of `whirWeight0WithMask` at `fullPoint` (`fullPoint.size = m0`, `1 ≤ m0 ≤ 65`). -/
+theorem mleEval_whirWeight0WithMask {m0 : ℕ} (hm0 : 1 ≤ m0) (hm0Le : m0 ≤ 65)
+    (evalPt : Fin m0 → Fp5Model) (msbWeights fullPoint : Array GoldilocksExt5)
+    (hfpSz : fullPoint.size = m0) (sparseW : GoldilocksExt5)
+    (hsp : evalMsbSparseWeight msbWeights fullPoint = some sparseW)
+    (betaMask combRand z0 z1 : Fp5Model) :
+    Multilinear.mleEval (whirWeight0WithMask evalPt msbWeights betaMask combRand z0 z1)
+        (arrayToFinExt5 m0 fullPoint) =
+      eqPoly evalPt (arrayToFinExt5 m0 fullPoint) +
+      betaMask * GoldilocksExt5.toModel sparseW +
+      combRand * (∏ j : Fin m0, ((1 - arrayToFinExt5 m0 fullPoint j) +
+        arrayToFinExt5 m0 fullPoint j * z0 ^ (2 ^ j.val))) +
+      combRand ^ 2 * (∏ j : Fin m0, ((1 - arrayToFinExt5 m0 fullPoint j) +
+        arrayToFinExt5 m0 fullPoint j * z1 ^ (2 ^ j.val))) := by
+  set s := arrayToFinExt5 m0 fullPoint
+  unfold Multilinear.mleEval whirWeight0WithMask
+  have hterm : ∀ b : Fin m0 → Bool,
+      (eqPoly (fun i => bitF (b i)) evalPt +
+        betaMask * msbSparseWeightTable msbWeights b +
+        combRand * tensorBasis b (tensorPoint z0) +
+        combRand ^ 2 * tensorBasis b (tensorPoint z1)) * eqPoly (fun i => bitF (b i)) s =
+      eqPoly (fun i => bitF (b i)) evalPt * eqPoly (fun i => bitF (b i)) s +
+      betaMask * (msbSparseWeightTable msbWeights b * eqPoly (fun i => bitF (b i)) s) +
+      combRand * (tensorBasis b (tensorPoint z0) * eqPoly (fun i => bitF (b i)) s) +
+      combRand ^ 2 * (tensorBasis b (tensorPoint z1) * eqPoly (fun i => bitF (b i)) s) :=
+    fun b => by ring
+  simp_rw [hterm, Finset.sum_add_distrib, ← Finset.mul_sum]
+  change Multilinear.mleEval (fun b => eqPoly (fun i => bitF (b i)) evalPt) s +
+      betaMask * Multilinear.mleEval (msbSparseWeightTable msbWeights) s +
+      combRand * Multilinear.mleEval (fun b => tensorBasis b (tensorPoint z0)) s +
+      combRand ^ 2 * Multilinear.mleEval (fun b => tensorBasis b (tensorPoint z1)) s = _
+  rw [mleEval_eqPoly, mleEval_msbSparseWeightTable hm0 hm0Le msbWeights fullPoint hfpSz sparseW hsp,
+    mleEval_tensorBasis_tensorPoint, mleEval_tensorBasis_tensorPoint]
+
+/-- Generalized linear-functional column claim-peeling bad event on `tupleJohnsonList D d A m u`:
+holds for any scalar functional `evalFn : Fp5Model[X] → Fp5Model` (instantiated with both
+`mleEval · extPt` and `maskInner msbWeights (hiCoeffs ·)`). -/
+def colLinClaimBad (D : Finset Fp5Model) (d A m : ℕ)
+    (u : Fin m → Fp5Model → Fp5Model) (evalFn : Fp5Model[X] → Fp5Model)
+    (targs : Fin m → Fp5Model) (β : Fp5Model) : Prop :=
+  ∃ v ∈ tupleJohnsonList D d A m u,
+    (∃ k : Fin m, evalFn (v k) ≠ targs k) ∧
+    ∑ k : Fin m, β ^ k.val * evalFn (v k) = ∑ k : Fin m, β ^ k.val * targs k
+
+theorem fractionLE_colLinClaimBad_259 (rc : WhirMCA.WhirRoundCert)
+    (hrc : rc.QromOK) (m : ℕ) (D : Finset Fp5Model) (hD : D.card = rc.cert.n)
+    (u : Fin m → Fp5Model → Fp5Model) (evalFn : Fp5Model[X] → Fp5Model)
+    (targs : Fin m → Fp5Model) :
+    FractionLE (colLinClaimBad D rc.cert.d rc.cert.thrLo m u evalFn targs)
+      ((((m - 1) * johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo : ℕ) : ℝ) /
+        (Fintype.card Fp5Model : ℝ)) := by
+  have hJ : D.card * (rc.cert.d - 1) < rc.cert.thrLo ^ 2 := by rw [hD]; exact hrc.2.1
+  let L := tupleJohnsonList D rc.cert.d rc.cert.thrLo m u
+  have hLcard : L.card ≤ johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo := by
+    rw [← hD]; exact tupleJohnsonList_card_le hJ u
+  let Q : (Fin m → Fp5Model[X]) → Fp5Model[X] := fun v =>
+    polyOfCoeffs (fun k : Fin m => evalFn (v k) - targs k)
+  have hu := fractionLE_poly_roots_union L Q (m - 1) (fun v _ => natDegree_polyOfCoeffs_le _)
+  refine (hu.mono_left ?_).mono_right ?_
+  · rintro β ⟨v, hvL, ⟨k, hk⟩, hsum⟩
+    refine ⟨v, hvL, polyOfCoeffs_ne_zero_of_exists ⟨k, sub_ne_zero.mpr hk⟩, ?_⟩
+    rw [polyOfCoeffs_eval]
+    have : ∑ j : Fin m, (evalFn (v j) - targs j) * β ^ j.val =
+        (∑ j : Fin m, β ^ j.val * evalFn (v j)) - ∑ j : Fin m, β ^ j.val * targs j := by
+      rw [← Finset.sum_sub_distrib]
+      refine Finset.sum_congr rfl fun j _ => by ring
+    rw [this, hsum, sub_self]
+  · gcongr
+
+/-- Combined multi-column curve-MCA + TWO linear-functional claim-peeling bad events (`mleEval`
+and `maskInner`) with exact numerator `rc.colMcaNum m + 2 * (m - 1) * L_J`. -/
+theorem fractionLE_colMcaBad_or_two_claims_259 (rc : WhirMCA.WhirRoundCert)
+    (hrc : rc.QromOK) (m : ℕ) (D : Finset Fp5Model) (hD : D.card = rc.cert.n)
+    (u : Fin m → Fp5Model → Fp5Model)
+    (fn1 fn2 : Fp5Model[X] → Fp5Model) (targs1 targs2 : Fin m → Fp5Model) :
+    FractionLE (fun β : Fp5Model =>
+        colMcaBad D rc.cert.d rc.cert.thrLo m u β ∨
+        colLinClaimBad D rc.cert.d rc.cert.thrLo m u fn1 targs1 β ∨
+        colLinClaimBad D rc.cert.d rc.cert.thrLo m u fn2 targs2 β)
+      (((rc.colMcaNum m + 2 * (m - 1) * johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo : ℕ) : ℝ) /
+        (Fintype.card Fp5Model : ℝ)) := by
+  have hJ : D.card * (rc.cert.d - 1) < rc.cert.thrLo ^ 2 := by rw [hD]; exact hrc.2.1
+  obtain ⟨bad, hbad_card, hbad⟩ := whir_curve_mca_fp5 D rc.cert.d rc.cert.thrLo m hJ u
+  rw [hD] at hbad_card
+  have hMca : FractionLE (colMcaBad D rc.cert.d rc.cert.thrLo m u)
+      ((rc.colMcaNum m : ℝ) / (Fintype.card Fp5Model : ℝ)) := by
+    refine ⟨bad, ?_, ?_⟩
+    · have hpos : (0 : ℝ) < Fintype.card Fp5Model := Nat.cast_pos.mpr Fintype.card_pos
+      rw [div_mul_cancel₀ _ hpos.ne']; exact_mod_cast hbad_card
+    · rintro β ⟨p, hp, B, hBD, hBA, hagree, hno⟩
+      by_contra hnot; exact hno (hbad β hnot p hp B hBD hBA hagree)
+  have hCl1 := fractionLE_colLinClaimBad_259 rc hrc m D hD u fn1 targs1
+  have hCl2 := fractionLE_colLinClaimBad_259 rc hrc m D hD u fn2 targs2
+  refine (hMca.or (hCl1.or hCl2)).mono_right ?_
+  rw [← add_div, ← add_div]
+  have hnat : (rc.colMcaNum m : ℝ) +
+      (((m - 1) * johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo : ℕ) : ℝ) +
+      (((m - 1) * johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo : ℕ) : ℝ) =
+      ((rc.colMcaNum m + 2 * (m - 1) * johnsonListBound rc.cert.n rc.cert.d rc.cert.thrLo : ℕ) : ℝ) := by
+    push_cast; ring
+  rw [← add_assoc, hnat]
+
+/-- Stage-1 `betaMask` claim-separation bad event on `singleJohnsonList` (`deg_β ≤ 1`,
+numerator `1 * L_J`): separates `baseClaim = mleEval (polyTable m0 P) evalPt` AND
+`extraClaim = maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))`. -/
+def betaMaskClaimBad {m0 : ℕ} (L : Finset Fp5Model[X]) (evalPt : Fin m0 → Fp5Model)
+    (msbWeights : Array GoldilocksExt5) (baseClaim extraClaim : Fp5Model)
+    (betaMask : Fp5Model) : Prop :=
+  ∃ P ∈ L,
+    (baseClaim ≠ Multilinear.mleEval (polyTable m0 P) evalPt ∨
+     extraClaim ≠ Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))) ∧
+    (baseClaim - Multilinear.mleEval (polyTable m0 P) evalPt) +
+      betaMask * (extraClaim - Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))) = 0
+
+theorem fractionLE_betaMaskClaimBad {m0 : ℕ} (L : Finset Fp5Model[X]) {Lmax : ℕ} (hL : L.card ≤ Lmax)
+    (evalPt : Fin m0 → Fp5Model) (msbWeights : Array GoldilocksExt5)
+    (baseClaim extraClaim : Fp5Model) :
+    FractionLE (betaMaskClaimBad L evalPt msbWeights baseClaim extraClaim)
+      (((1 * Lmax : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ)) := by
+  let Q : Fp5Model[X] → Fp5Model[X] := fun P =>
+    polyOfCoeffs ![baseClaim - Multilinear.mleEval (polyTable m0 P) evalPt,
+      extraClaim - Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))]
+  have hu := fractionLE_poly_roots_union L Q 1 (fun P _ => natDegree_polyOfCoeffs_le _)
+  refine (hu.mono_left ?_).mono_right ?_
+  · rintro β ⟨P, hPL, hne, hsum⟩
+    refine ⟨P, hPL, ?_, ?_⟩
+    · apply polyOfCoeffs_ne_zero_of_exists
+      rcases hne with h0 | h1
+      · exact ⟨0, sub_ne_zero.mpr h0⟩
+      · exact ⟨1, sub_ne_zero.mpr h1⟩
+    · rw [polyOfCoeffs_eval, Fin.sum_univ_two]
+      simpa [pow_zero, pow_one, mul_comm] using hsum
+  · gcongr
+
+/-- Round-2 `combRand` discrepancy-peeling bad event for `verifyWhirZkWithWeightWith`:
+peels `batchedClaim` against `mleEval (polyTable m0 P) evalPt + betaMask * maskInner msbWeights (hiCoeffs P)`
+and the 2 OOD evaluations `(z0, v0), (z1, v1)`. -/
+def combRandBadWithMask {m0 : ℕ} (L : Finset Fp5Model[X]) (evalPt : Fin m0 → Fp5Model)
+    (msbWeights : Array GoldilocksExt5) (betaMask batchedClaim z0 v0 z1 v1 : Fp5Model)
+    (combRand : Fp5Model) : Prop :=
+  let targetOf (P : Fp5Model[X]) : Fp5Model :=
+    Multilinear.mleEval (polyTable m0 P) evalPt +
+    betaMask * Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))
+  ∃ P ∈ L,
+    (batchedClaim ≠ targetOf P ∨ v0 ≠ P.eval z0 ∨ v1 ≠ P.eval z1) ∧
+    (batchedClaim - targetOf P) +
+      combRand * (v0 - P.eval z0) +
+      combRand ^ 2 * (v1 - P.eval z1) = 0
+
+theorem fractionLE_combRandBadWithMask {m0 : ℕ} (L : Finset Fp5Model[X]) {Lmax : ℕ}
+    (hL : L.card ≤ Lmax) (evalPt : Fin m0 → Fp5Model) (msbWeights : Array GoldilocksExt5)
+    (betaMask batchedClaim z0 v0 z1 v1 : Fp5Model) :
+    FractionLE (combRandBadWithMask L evalPt msbWeights betaMask batchedClaim z0 v0 z1 v1)
+      (((2 * Lmax : ℕ) : ℝ) / (Fintype.card Fp5Model : ℝ)) := by
+  let targetOf (P : Fp5Model[X]) : Fp5Model :=
+    Multilinear.mleEval (polyTable m0 P) evalPt +
+    betaMask * Exec.Hop4AirSound.maskInner msbWeights (fun off => P.coeff (2 ^ (m0 - 1) + off))
+  let Q : Fp5Model[X] → Fp5Model[X] := fun P =>
+    polyOfCoeffs ![batchedClaim - targetOf P, v0 - P.eval z0, v1 - P.eval z1]
+  have hu := fractionLE_poly_roots_union L Q 2 (fun P _ => natDegree_polyOfCoeffs_le _)
+  refine (hu.mono_left ?_).mono_right ?_
+  · rintro r ⟨P, hPL, hne, hsum⟩
+    refine ⟨P, hPL, ?_, ?_⟩
+    · apply polyOfCoeffs_ne_zero_of_exists
+      rcases hne with h0 | h1 | h2
+      · exact ⟨0, sub_ne_zero.mpr h0⟩
+      · exact ⟨1, sub_ne_zero.mpr h1⟩
+      · exact ⟨2, sub_ne_zero.mpr h2⟩
+    · rw [polyOfCoeffs_eval, Fin.sum_univ_three]
+      simpa [pow_zero, pow_one, mul_comm] using hsum
+  · gcongr
+
+theorem err_xof1024_le_1_32_259 :
+    (1024 : ℝ) / (2 : ℝ) ^ 384 ≤ (1 / 32 : ℝ) / (2 : ℝ) ^ 259 :=
+  div_two_pow_le_div (k := 125) (by omega)
+    (le_trans (by norm_num : (32 : ℝ) * 1024 ≤ (2 : ℝ) ^ 15)
+      (pow_le_pow_right₀ (by norm_num) (by omega))) (by norm_num)
+
+theorem err_seven_eighths_plus_xof1024_259 :
+    (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + 1024 / (2 : ℝ) ^ 384 ≤ (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+  have h1 := err_xof1024_le_1_32_259
+  have hT : (0 : ℝ) ≤ (2 : ℝ) ^ 259 := pow_nonneg (by norm_num) 259
+  have h2 : (7 / 8 : ℝ) / (2 : ℝ) ^ 259 + (1 / 32 : ℝ) / (2 : ℝ) ^ 259 ≤
+      (15 / 16 : ℝ) / (2 : ℝ) ^ 259 := by
+    rw [← add_div]; exact div_le_div_of_nonneg_right (by norm_num) hT
+  exact (add_le_add le_rfl h1).trans h2
 
 end Cryptix.CertiWHIR.Qrom

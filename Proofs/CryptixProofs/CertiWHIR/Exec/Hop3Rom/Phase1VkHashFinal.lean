@@ -118,7 +118,7 @@ private theorem exec_p1VhLkpArgs {aStart sp argOff : Nat} {pcs : Hop3B2SubPcs}
         st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 104 * args.size ∧
         B2StreamInv tape st1.mem 16 (baseBytes ++ Wire.encMany Wire.encU32 args) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 9) st0.mem st1.mem) := by
+        MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 9) st0.mem st1.mem) := by
   intro fuel st0 hpc0 ⟨hSP0, hT70, hT80, hT90, hArgsOk, hhOrd, hInv0⟩ hrun0
   have ⟨ag2, hcAGBeq, lag2⟩ := codeAt_peel_vf hcLkaGuard (by simp only [List.length_append, List.length_cons, List.length_nil, emitLoadAbs_len]) (nx := 7) (ny := 1) rfl
   have ⟨ag1, hcAGLd9, lag1⟩ := codeAt_peel_vf ag2 lag2 (nx := 4) (ny := 3) (emitLoadAbs_len _)
@@ -149,12 +149,12 @@ private theorem exec_p1VhLkpArgs {aStart sp argOff : Nat} {pcs : Hop3B2SubPcs}
       stA.mem (Hop3ProdRam.t 9) = GoldilocksExt5.embed (Goldilocks.ofNat k) ∧
       (stA.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 104 * k ∧
       B2StreamInv tape stA.mem 16 (baseBytes ++ aPref k) ∧
-      MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 9) st0.mem stA.mem
+      MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 9) st0.mem stA.mem
   let ADone : VmState → Prop := fun stA =>
     stA.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
     (stA.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 104 * args.size ∧
     B2StreamInv tape stA.mem 16 (baseBytes ++ aPref args.size) ∧
-    MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 9) st0.mem stA.mem
+    MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 9) st0.mem stA.mem
   have hAStep : ∀ (fA : Nat) (stA : VmState),
       stA.pc = aStart → AInv stA →
       runMicroVmFuel prog pubIo memSize tape fA stA = some true →
@@ -202,7 +202,7 @@ private theorem exec_p1VhLkpArgs {aStart sp argOff : Nat} {pcs : Hop3B2SubPcs}
             gl_toNat_ofNat_of_lt (lt_ord_vf (by clear * - hkLt hArgBound; dsimp only [Hop3ProdRam.lkpArgs, Hop3ProdRam.maxLkpArgs] at *; omega))]
         clear * -; omega
       have hArgMem : stA.mem (Hop3ProdRam.lkpArgs + argOff + k) = GoldilocksExt5.embed (Goldilocks.ofNat (args[k]'hkLt)) := by
-        rw [hFrA _ ⟨by unfold Hop3ProdRam.lkpArgs StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩]
+        rw [hFrA _ ⟨by right; unfold Hop3ProdRam.lkpArgs StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩]
         exact hArgK.2
       have hmr8 : str8.r3 = Goldilocks.ofNat (aStart + 25) ∧
           str8.mem = memWrite stA.mem Ram.ARG0 (GoldilocksExt5.embed (Goldilocks.ofNat (args[k]'hkLt))) := by
@@ -220,9 +220,9 @@ private theorem exec_p1VhLkpArgs {aStart sp argOff : Nat} {pcs : Hop3B2SubPcs}
           hspLo (by clear * - hspHi; omega) hSubs.cPushU32 hSubs.cPushB hSubs.cFlush hSubs.cZero hSubs.cFeed8 hSubs.cFeed5
           fr8 str8 hpcr8 ⟨hmr8.1, by rw [hmr8.2, memWrite_ne (by decide), hSPA], by rw [hmr8.2, memWrite_same],
             by rw [hmr8.2, memWrite_ne (by decide)]; exact b2h_ord_mono_vf (c := 104 * k) hBA hhOrd (by clear * - hkLt; omega), hInvR8⟩ hrunr8
-      have hAppR9 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) stA.mem str9.mem := fun a ha => by
-        rw [hFrr9 a (appAddr_not_b2PushWordFootprint hspHi ha), hmr8.2,
-            memWrite_ne (by clear * - ha; dsimp only [Ram.ARG0, StdRam.APP_BASE] at *; omega)]
+      have hAppR9 : MemAgreeOn VkSaved stA.mem str9.mem := fun a ha => by
+        rw [hFrr9 a (VkSaved.not_word ha), hmr8.2,
+            memWrite_ne (VkSaved.ne_arg ha)]
       obtain ⟨fs0, sts0, hfs0, hss0, hpcs0, hqs0, hruns0⟩ := exec_emitLoadAbs (lt_ord_vf (by decide)) hcAILd9 fr9 str9 hpcr9 trivial hrunr9
       obtain ⟨fs1, sts1, hfs1, hss1, hpcs1, hqs1, hruns1⟩ := exec_addi 1 (codeAt_head hcAIAdd) fs0 sts0 hpcs0 trivial hruns0
       obtain ⟨fs2, sts2, hfs2, hss2, hpcs2, hqs2, hruns2⟩ := exec_emitStoreR0Abs (lt_ord_vf (by decide)) hcAISt9 fs1 sts1 hpcs1 trivial hruns1
@@ -281,7 +281,7 @@ theorem exec_emitP1VhLookups {lkStart sp ci : Nat} {pcs : Hop3B2SubPcs}
         st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 208 + c.graph.lookups.size * (312 + 104 * Hop3ProdRam.maxLkpArgs) ∧
         B2StreamInv tape st1.mem 16 (bs ++ Wire.encU64 c.graph.lookups.size ++ c.graph.lookups.toList.flatMap v7LookupBytes) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ ¬ (Hop3ProdRam.tBase + 3 ≤ a ∧ a < Hop3ProdRam.tBase + 10)) st0.mem st1.mem) := by
+        MemAgreeOn (fun a => VkSaved a ∧ ¬ (Hop3ProdRam.tBase + 3 ≤ a ∧ a < Hop3ProdRam.tBase + 10)) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSP, hT0, hhOrd, hInv, hC⟩ hrun0
   have hlen := emitP1VhLookups_length lkStart pcs
   unfold emitP1VhLookups at hcode hlen; dsimp only at hcode hlen
@@ -300,7 +300,7 @@ theorem exec_emitP1VhLookups {lkStart sp ci : Nat} {pcs : Hop3B2SubPcs}
   clear hcode hlen p11 l11 p10 l10 p9 l9 p8 l8 p7 l7 p6 l6 p5 l5 p4 l4 p3 l3 p2 l2 p1 l1
   have hlb : hC.lkpOff + c.graph.lookups.size ≤ Hop3ProdRam.maxLookups := hC.lkpOff_bound
   have hLLOrd : c.graph.lookups.size < Goldilocks.order := lt_ord_vf (by clear * - hlb; dsimp only [Hop3ProdRam.maxLookups] at hlb; omega)
-  let LkFr : Nat → Prop := fun a => StdRam.APP_BASE ≤ a ∧ ¬ (Hop3ProdRam.tBase + 3 ≤ a ∧ a < Hop3ProdRam.tBase + 10)
+  let LkFr : Nat → Prop := fun a => VkSaved a ∧ ¬ (Hop3ProdRam.tBase + 3 ≤ a ∧ a < Hop3ProdRam.tBase + 10)
   have hcmApp : ∀ off, StdRam.APP_BASE ≤ Hop3ProdRam.circMeta + 16 * ci + off := fun _ => by unfold Hop3ProdRam.circMeta StdRam.APP_BASE; omega
   -- Init: `t[3] = lkp_len`, push `t[3]`, `t[4] = lkp_off`, `t[5] = 0`:
   have ⟨ha1, hcLLSt, _⟩ := codeAt_peel_vf hcLkLen (by simp only [List.length_append, emitLoadCm_len_vf, emitStoreR0Abs_len]) (nx := 6) (ny := 5) (emitStoreR0Abs_len _)
@@ -433,7 +433,7 @@ theorem exec_emitP1VhLookups {lkStart sp ci : Nat} {pcs : Hop3B2SubPcs}
       obtain ⟨argOff, hArgBound, hMultLt, hc0M, hc1M, hc2M, hArgsOk⟩ := hC.lookups_ok j hjLt
       set lcell := st0.mem (Hop3ProdRam.lkpMeta + hC.lkpOff + j)
       have hlcellEq : st.mem (Hop3ProdRam.lkpMeta + hC.lkpOff + j) = lcell :=
-        hFrL _ ⟨by unfold Hop3ProdRam.lkpMeta StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpMeta Hop3ProdRam.tBase; omega⟩
+        hFrL _ ⟨by right; unfold Hop3ProdRam.lkpMeta StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpMeta Hop3ProdRam.tBase; omega⟩
       -- Load `lkp_meta[lkpOff + j]` -> `t[6]`, push `u32(mult)`, `t[7] = arg_len`, push `t[7]`, `t[8] = arg_off`, `t[9] = 0`:
       obtain ⟨fl0, stl0, hfl0, hsl0, hpcl0, hql0, hrunl0⟩ := exec_emitLoadAbs (lt_ord_vf (by decide)) hcLLLd4 fg3 stg3 (by rw [hstg3]) trivial hrung3
       obtain ⟨fl1, stl1, hfl1, hsl1, hpcl1, hql1, hrunl1⟩ := exec_movFromR0 2 (by decide) (codeAt_head hcLLMv2) fl0 stl0 hpcl0 trivial hrunl0
@@ -487,9 +487,9 @@ theorem exec_emitP1VhLookups {lkStart sp ci : Nat} {pcs : Hop3B2SubPcs}
             hInvM2⟩ hrunm2
       have hBm3' : (stm3.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 208 + j * (312 + 104 * Hop3ProdRam.maxLkpArgs) + 104 := by
         rw [hmm2.2, memWrite_ne (by decide), memWrite_ne (by decide)] at hBm3; clear * - hBL hBm3; omega
-      have hAppM3 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 6) st.mem stm3.mem := fun a ⟨haApp, ha6⟩ => by
-        rw [hFrm3 a (appAddr_not_b2PushWordFootprint hspHi haApp), hmm2.2,
-            memWrite_ne (by clear * - haApp; dsimp only [Ram.ARG0, StdRam.APP_BASE] at *; omega), memWrite_ne ha6]
+      have hAppM3 : MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 6) st.mem stm3.mem := fun a ⟨haApp, ha6⟩ => by
+        rw [hFrm3 a (VkSaved.not_word haApp), hmm2.2,
+            memWrite_ne (VkSaved.ne_arg haApp), memWrite_ne ha6]
       have hT6m3 : stm3.mem (Hop3ProdRam.t 6) = lcell := by
         rw [hFrm3 _ (appAddr_not_b2PushWordFootprint hspHi (by decide)), hmm2.2, memWrite_ne (by decide), memWrite_same]
       -- `t[7] = arg_len`, push `t[7]`:
@@ -548,8 +548,8 @@ theorem exec_emitP1VhLookups {lkStart sp ci : Nat} {pcs : Hop3B2SubPcs}
                    memWrite_ne (by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.t Hop3ProdRam.tBase; omega),
                    hFrn3 _ (appAddr_not_b2PushWordFootprint hspHi (by unfold Hop3ProdRam.lkpArgs StdRam.APP_BASE; omega)),
                    hmn2, memWrite_ne (by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.t Hop3ProdRam.tBase; omega),
-                   hAppM3 _ ⟨by unfold Hop3ProdRam.lkpArgs StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩,
-                   hFrL _ ⟨by unfold Hop3ProdRam.lkpArgs StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.tBase; omega⟩]
+                   hAppM3 _ ⟨by right; unfold Hop3ProdRam.lkpArgs StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩,
+                   hFrL _ ⟨by right; unfold Hop3ProdRam.lkpArgs StdRam.APP_BASE; omega, by unfold Hop3ProdRam.lkpArgs Hop3ProdRam.tBase; omega⟩]
                exact (hArgsOk k hk).2⟩,
            by rw [hmo4, memWrite_ne (by decide), memWrite_ne (by decide)]
               have hSumLe : (stn3.mem Ram.B2_NEXT_H).c0.toNat + 104 * lkp.args.size ≤
@@ -575,10 +575,10 @@ theorem exec_emitP1VhLookups {lkStart sp ci : Nat} {pcs : Hop3B2SubPcs}
       obtain ⟨ft1, stt1, hft1, hst1, hpct1, hqt1, hrunt1⟩ := exec_addi 1 (codeAt_head hcLIAdd) ft0 stt0 hpct0 trivial hrunt0
       obtain ⟨ft2, stt2, hft2, hst2, hpct2, hqt2, hrunt2⟩ := exec_emitStoreR0Abs (lt_ord_vf (by decide)) hcLISt5 ft1 stt1 hpct1 trivial hrunt1
       obtain ⟨ft3, stt3, hft3, hst3, hpct3, hqt3, hrunt3⟩ := exec_jmp (pc := lkStart + 143) (target := lkStart + 37) (by clear * - hpcOrd; omega) (codeAt_head hcLIJmp) ft2 stt2 hpct2 trivial hrunt2
-      have hKeep5 : ∀ a, StdRam.APP_BASE ≤ a → a ≠ Hop3ProdRam.t 6 → a ≠ Hop3ProdRam.t 7 → a ≠ Hop3ProdRam.t 8 → a ≠ Hop3ProdRam.t 9 →
+      have hKeep5 : ∀ a, VkSaved a → a ≠ Hop3ProdRam.t 6 → a ≠ Hop3ProdRam.t 7 → a ≠ Hop3ProdRam.t 8 → a ≠ Hop3ProdRam.t 9 →
           stA.mem a = st.mem a := fun a haApp ha6 ha7 ha8 ha9 => by
         rw [hFrA a ⟨haApp, ha9⟩, hmo4, memWrite_ne ha9, memWrite_ne ha8,
-            hFrn3 a (appAddr_not_b2PushWordFootprint hspHi haApp), hmn2, memWrite_ne ha7, hAppM3 a ⟨haApp, ha6⟩]
+            hFrn3 a (VkSaved.not_word haApp), hmn2, memWrite_ne ha7, hAppM3 a ⟨haApp, ha6⟩]
       have hmt3 : stt3.mem = memWrite stA.mem (Hop3ProdRam.t 5) (GoldilocksExt5.embed (Goldilocks.ofNat (j + 1))) := by
         have ht5A : stA.mem (Hop3ProdRam.t 5) = GoldilocksExt5.embed (Goldilocks.ofNat j) := by
           rw [hKeep5 _ (by decide) (by decide) (by decide) (by decide) (by decide), hT5L]
@@ -621,7 +621,7 @@ theorem exec_emitP1VhLookups {lkStart sp ci : Nat} {pcs : Hop3B2SubPcs}
        have hne3 : a ≠ Hop3ProdRam.t 3 := fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega)
        have hne4 : a ≠ Hop3ProdRam.t 4 := fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega)
        have hne5 : a ≠ Hop3ProdRam.t 5 := fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega)
-       rw [hma6, memWrite_ne hne5, hma4, memWrite_ne hne4, hFr2 a (appAddr_not_b2PushWordFootprint hspHi ha.1), hma1, memWrite_ne hne3]⟩
+       rw [hma6, memWrite_ne hne5, hma4, memWrite_ne hne4, hFr2 a (VkSaved.not_word ha.1), hma1, memWrite_ne hne3]⟩
   obtain ⟨fL, stL, hfL, hsL, hpcL, ⟨hSPL, hBL, hInvL, hFrL⟩, hrunL⟩ :=
     execLeadsS_while (prog := prog) (pubIo := pubIo) (memSize := memSize) (tape := tape)
       (pcLoop := lkStart + 37) (pcExit := lkStart + 144) LInv (fun _ s => LDone s) hLStep fa6 sta6 hpca6 hLInv0 hruna6
@@ -667,7 +667,7 @@ def vhCircHandleBudget : Nat := 420000000
 Given `Hop3Phase1MemInv st0.mem sys vkMeta`, ANY accepting execution of `emitPhase1VkHash`
 streams the exact `v7VkDigestPreimage sys vkMeta` under `DOM_V7_VK = 16`, finalizes it,
 and writes **`DigestLimbsAt st1.mem Hop3ProdRam.v7VkDig (v7VkDigest64 sys vkMeta)`** while
-preserving `Hop3Phase1MemInv st1.mem sys vkMeta` and all app RAM outside `{t[0..9], v7VkDig[0..15]}`! -/
+preserving `Hop3Phase1MemInv st1.mem sys vkMeta`, cell 42 and all app RAM outside `{t[0..9], v7VkDig[0..15]}`! -/
 theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta}
     (hpcOrd : pc + 839 < Goldilocks.order)
@@ -785,7 +785,7 @@ theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
         runMicroVmFuel prog pubIo memSize tape f' st' = some true) := by
     intro f st hpcO ⟨ci, hciLe, hSPO, hT0O, hBO, hInvO, hFrO⟩ hrunO
     have hP1O : Hop3Phase1MemInv st.mem sys vkMeta :=
-      hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hFrO a ⟨by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1
+      hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hFrO a ⟨by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1
     obtain ⟨fg0, stg0, hfg0, hsg0, hpcg0, hqg0, hrung0⟩ := exec_emitLoadAbs (lt_ord_vf (by decide)) hcOGLdNC f st hpcO trivial hrunO
     obtain ⟨fg1, stg1, hfg1, hsg1, hpcg1, hqg1, hrung1⟩ := exec_movFromR0 2 (by decide) (codeAt_head hcOGMv2) fg0 stg0 hpcg0 trivial hrung0
     obtain ⟨fg2, stg2, hfg2, hsg2, hpcg2, hqg2, hrung2⟩ := exec_emitLoadAbs (lt_ord_vf (by decide)) hcOGLd0 fg1 stg1 hpcg1 trivial hrung1
@@ -822,9 +822,9 @@ theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
       obtain ⟨f1, st1, hf1, hs1, hpc1, ⟨hT1_1, hT2_1, hFr1⟩, hrun1⟩ :=
         exec_emitP1VhS2wCc (by clear * - hpcOrd; omega) hciMax hSubs hcS2w fg3 stg3 (by rw [hstg3]) ⟨by rw [hm3, hT0O], by rw [hm3]; exact hC⟩ hrung3
       have hKeep1 : ∀ a, VhAppFrame a → st1.mem a = st0.mem a := fun a ha => by
-        rw [hFr1 a ⟨by clear * - ha; dsimp only [VhAppFrame, Ram.ARG0, StdRam.APP_BASE] at *; omega,
-            by clear * - ha; dsimp only [VhAppFrame, Ram.ARG1, StdRam.APP_BASE] at *; omega,
-            by clear * - ha; dsimp only [VhAppFrame, Ram.RET0, StdRam.APP_BASE] at *; omega,
+        rw [hFr1 a ⟨VkSaved.ne_arg ha.1,
+            by clear * - ha; dsimp only [VhAppFrame, VkSaved, Ram.CONST_ONE, Ram.ARG1, StdRam.APP_BASE] at *; omega,
+            by clear * - ha; dsimp only [VhAppFrame, VkSaved, Ram.CONST_ONE, Ram.RET0, StdRam.APP_BASE] at *; omega,
             fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega),
             fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega),
             fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega),
@@ -858,7 +858,7 @@ theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
       have hB1 : (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 1000 + ci * vhCircHandleBudget := by
         rw [hFr1 Ram.B2_NEXT_H ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩, hm3]; exact hBO
       have hP1_1 : Hop3Phase1MemInv st1.mem sys vkMeta :=
-        hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep1 a ⟨by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1
+        hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep1 a ⟨by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1
       -- 2b. `emitP1VhCircHeader` (`+157..+309`):
       obtain ⟨f2, st2, hf2, hs2, hpc2, ⟨hSP2, hT3_2, ⟨hC2, hT4_2⟩, hB2, hInv2, hFr2⟩, hrun2⟩ :=
         exec_emitP1VhCircHeader (by clear * - hpcOrd; omega) hspLo hspHi hciMax
@@ -880,11 +880,11 @@ theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
       -- 2c. `emitP1VhNodes` (`+309..+404`):
       have hC2_at2 : Hop3CircuitRamInv st2.mem sys.fri ci (sys.circuits[ci]'hciLt) (sys.preprocessedIndices.getD ci none)
           (vkMeta.lookupPrefixLens.getD ci (sys.circuits[ci]'hciLt).graph.nodes.size) (vkMeta.userMaxes.getD ci 0) :=
-        (hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep2 a ⟨by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1).circuits_ok ci hciLt
+        (hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep2 a ⟨by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1).circuits_ok ci hciLt
       have hOffEq : hC2_at2.nodeOff = hC2.nodeOff := by
         have h1 := hC2_at2.cm_nodeOff
         have h2 := hC2.cm_nodeOff
-        rw [hFr2 _ ⟨by unfold Hop3ProdRam.circMeta StdRam.APP_BASE; omega,
+        rw [hFr2 _ ⟨by right; unfold Hop3ProdRam.circMeta StdRam.APP_BASE; omega,
             by unfold Hop3ProdRam.circMeta Hop3ProdRam.t Hop3ProdRam.tBase; omega,
             by unfold Hop3ProdRam.circMeta Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩] at h1
         have h3 := congrArg GoldilocksExt5.c0 (h1.symm.trans h2)
@@ -938,7 +938,7 @@ theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
                 (e := 208 + 104 * (sys.circuits[ci]'hciLt).graph.zeros.size)
                 (by clear * - hB3'; omega) hhOrdO
                 (by clear * - hzb hStepB2 hStepB2Le; dsimp only [vhCircHandleBudget, Hop3ProdRam.maxNodes, Hop3ProdRam.maxZeros] at *; omega),
-           hInv3, (hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep3 a ⟨by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1).circuits_ok ci hciLt⟩ hrun3
+           hInv3, (hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep3 a ⟨by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1).circuits_ok ci hciLt⟩ hrun3
       have hKeep4 : ∀ a, VhAppFrame a → st4.mem a = st0.mem a := fun a ha => by
         rw [hFr4 a ⟨ha.1, fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega),
             fun h => ha.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega),
@@ -970,7 +970,7 @@ theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
                 (by clear * - hB4'; omega) hhOrdO
                 (by clear * - hLkB2Le hStepB2 hStepB2Le
                     dsimp only [vhCircHandleBudget, Hop3ProdRam.maxNodes, Hop3ProdRam.maxZeros, Hop3ProdRam.maxLookups, Hop3ProdRam.maxLkpArgs] at *; omega),
-           hInv4, (hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep4 a ⟨by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1).circuits_ok ci hciLt⟩ hrun4
+           hInv4, (hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ => hKeep4 a ⟨by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩) hP1).circuits_ok ci hciLt⟩ hrun4
       have hKeep5 : ∀ a, VhAppFrame a → st5.mem a = st0.mem a := fun a ha => by
         rw [hFr5 a ⟨ha.1, fun ⟨h1, h2⟩ => ha.2 ⟨by clear * - h1; omega, h2⟩⟩, hKeep4 a ha]
       have hB5' : (st5.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 1000 + (ci + 1) * vhCircHandleBudget := by
@@ -1054,15 +1054,15 @@ theorem exec_emitPhase1VkHash {pc sp : Nat} {pcs : Hop3B2SubPcs}
   have hAppFin : MemAgreeOn (fun a => VhAppFrame a ∧ ¬ (Hop3ProdRam.v7VkDig ≤ a ∧ a < Hop3ProdRam.v7VkDig + 16)) st0.mem str4.mem := by
     intro a ⟨haVh, haDig⟩
     have hneT0 : a ≠ Hop3ProdRam.t 0 := fun h => haVh.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega)
-    rw [hFr4 a ⟨by clear * - haVh; dsimp only [VhAppFrame, Ram.SCRATCH0, StdRam.APP_BASE] at *; omega, haDig⟩,
+    rw [hFr4 a ⟨by clear * - haVh; dsimp only [VhAppFrame, VkSaved, Ram.CONST_ONE, Ram.SCRATCH0, StdRam.APP_BASE] at *; omega, haDig⟩,
         hmr3, memWrite_ne hneT0,
-        hFrFin a ⟨by clear * - haVh; dsimp only [VhAppFrame, Ram.SP, StdRam.APP_BASE] at *; omega,
-          appAddr_not_b2StreamFootprint haVh.1,
-          fun ⟨h1, h2⟩ => appAddr_not_callStack haVh.1 ⟨by clear * - hspLo h1; omega, h2⟩⟩]
+        hFrFin a ⟨VkSaved.ne_sp haVh.1,
+          VkSaved.not_stream haVh.1,
+          fun ⟨h1, h2⟩ => VkSaved.not_stack haVh.1 ⟨by clear * - hspLo h1; omega, h2⟩⟩]
     simp only [hqr0, hFrO a haVh]
   have hP1Out : Hop3Phase1MemInv str4.mem sys vkMeta :=
     hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ =>
-      hAppFin a ⟨⟨by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩,
+      hAppFin a ⟨⟨by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega, h2⟩,
         fun ⟨_, hlt⟩ => by unfold Hop3ProdRam.prepCommit Hop3ProdRam.v7VkDig at *; omega⟩) hP1
   refine ⟨fr4, str4,
     by clear * - hfH hfO hfr0 hfr1 hfr2 hfr3 hfr4; omega,
@@ -1080,7 +1080,7 @@ proving unconditionally that ANY accepting execution starting from `Hop3Phase1Me
 and `DigestLimbsAt st0.mem pubInnerVk innerVk` satisfies:
 1. **`v7VkAuthDigest64 sys vkMeta = innerVk`**,
 2. **`DigestLimbsAt st1.mem v7VkDig (v7VkDigest64 sys vkMeta)`**,
-3. **`Hop3Phase1MemInv st1.mem sys vkMeta`** (preserved for Phase 2!). -/
+3. **`Hop3Phase1MemInv st1.mem sys vkMeta`** and preservation of `Ram.CONST_ONE` for Phase 2. -/
 theorem exec_emitPhase1VkHashAndAuth {pc sp : Nat} {pcs : Hop3B2SubPcs}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta} {innerVk : Digest64}
     (hpcOrd : pc + 1217 < Goldilocks.order)
@@ -1108,11 +1108,11 @@ theorem exec_emitPhase1VkHashAndAuth {pc sp : Nat} {pcs : Hop3B2SubPcs}
       ⟨hSP, by clear * - hhOrd; omega, hP1⟩ hrun0
   have hInner1 : DigestLimbsAt st1.mem Hop3ProdRam.pubInnerVk innerVk := fun w hw => by
     have h0 := hFr1 (Hop3ProdRam.pubInnerVk + 2 * w)
-      ⟨⟨by unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega,
+      ⟨⟨by right; unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega,
         by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.tBase; omega⟩,
        by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.v7VkDig; omega⟩
     have h1 := hFr1 (Hop3ProdRam.pubInnerVk + 2 * w + 1)
-      ⟨⟨by unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega,
+      ⟨⟨by right; unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega,
         by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.tBase; omega⟩,
        by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.v7VkDig; omega⟩
     rw [h0, h1]; exact hInnerVk w hw
@@ -1122,19 +1122,27 @@ theorem exec_emitPhase1VkHashAndAuth {pc sp : Nat} {pcs : Hop3B2SubPcs}
       (by clear * - hpcOrd; omega) hspLo hspHi hSubs hAuth f1 st1 hpc1
       ⟨hSP1, by clear * - hhOrd hB1; omega, hP1_1, hVkDig1, hInner1⟩ hrun1
   have hVkDig2 : DigestLimbsAt st2.mem Hop3ProdRam.v7VkDig (v7VkDigest64 sys vkMeta) := fun w hw => by
-    rw [hFr2 _ ⟨by unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega,
+    rw [hFr2 _ ⟨by right; unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega,
                 by unfold Hop3ProdRam.v7VkDig Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩,
-        hFr2 _ ⟨by unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega,
+        hFr2 _ ⟨by right; unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega,
                 by unfold Hop3ProdRam.v7VkDig Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩]
     exact hVkDig1 w hw
   have hP1_2 : Hop3Phase1MemInv st2.mem sys vkMeta :=
     hop3Phase1MemInv_congr (fun a ⟨h1, h2⟩ =>
-      hFr2 a ⟨by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega,
+      hFr2 a ⟨by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE at *; omega,
               fun h => h2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega)⟩) hP1_1
   refine ⟨f2, st2, by clear * - hf1 hf2; omega, by clear * - hs1 hs2; omega, by clear * - hpc2; omega,
     ⟨hAuthEq, hVkDig2, hP1_2, hSP2, by clear * - hB1 hB2; omega, fun a ⟨haVh, haDig⟩ => by
       rw [hFr2 a ⟨haVh.1, fun h => haVh.2 (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega)⟩,
           hFr1 a ⟨haVh, haDig⟩]⟩, hrun2⟩
+
+/-- Read the preserved constant cell directly from either VK hash result.
+The caller can supply any initial contents for this cell. -/
+theorem vkHashFrame_constOne {m₀ m₁ : Nat → GoldilocksExt5}
+    (frame : MemAgreeOn (fun a => VhAppFrame a ∧
+      ¬ (Hop3ProdRam.v7VkDig ≤ a ∧ a < Hop3ProdRam.v7VkDig + 16)) m₀ m₁) :
+    m₁ Ram.CONST_ONE = m₀ Ram.CONST_ONE :=
+  frame _ ⟨⟨Or.inl rfl, by decide⟩, by decide⟩
 
 end VkHashFinalProofs
 

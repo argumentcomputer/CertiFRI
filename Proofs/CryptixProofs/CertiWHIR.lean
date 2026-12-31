@@ -19,6 +19,6 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bHashVal
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase2Claims
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Word
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3LookupPayload
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3MessagePayload
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1System
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.QuintMulLogup

@@ -1,4 +1,4 @@
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3LookupPayload
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3MessagePayload
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1System
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 
@@ -103,7 +103,18 @@ def main (args : List String) : IO Unit := do
     let altered := prog.set! pc { prog[pc]! with a2 := prog[pc]!.a2 ^^^ 1 }
     if checkLookupLimbs altered then
       throw (IO.userError s!"lookup wrapper accepted a change at {pc}")
+  for (pc, code) in [(7609, MessageAcc.main), (18158, MessageFp.main),
+      (20945, emitSubExt5Inv addresses.failPc)] do
+    for (op, i) in code.zipIdx do
+      if prog[pc+i]? != some op then
+        throw (IO.userError s!"mismatch at {pc+i} expected {repr op} actual {repr prog[pc+i]?}")
+      let changed := prog.set! (pc+i) { op with a2 := op.a2 ^^^ 1 }
+      if checkMessageAccumulator changed then
+        throw (IO.userError s!"message accumulator accepted a change at {pc+i}")
+    IO.println s!"OK block at {pc}, {code.length} exact instructions, {code.length} mutation controls"
+  unless checkMessageAccumulator prog do throw (IO.userError "whole message block check failed")
   controls prog bs
   IO.println s!"OK Hop 3 production ROM, {prog.size} instructions, {bs.size} bytes, \
     {mainCode.length} phase instructions, 165 initializer instructions, 2464 system decoder instructions, VK authentication, \
-    first batch observations, challenge sampler, pinned openings, extension observation blocks, lookup challenges and all controls"
+    first batch observations, challenge sampler, pinned openings, extension observation blocks, lookup challenges, \
+    message accumulator and all controls"

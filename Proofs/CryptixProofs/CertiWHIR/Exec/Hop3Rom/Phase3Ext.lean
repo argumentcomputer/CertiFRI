@@ -28,9 +28,9 @@ variable {prog : Array VmInstr} {pubIo : PubIoMap} {memSize : Nat} {tape : VmTap
   {Inv : (Nat → GoldilocksExt5) → V7Challenger → Prop}
 
 /-- Sampling overwrites the five saved-limb slots. All older return
-addresses and all application cells survive. -/
+addresses, the constant at address 42 and all application cells survive. -/
 def Sample.extFrame (sp a : Nat) : Prop :=
-  (Ram.CALL_STACK_BASE ≤ a ∧ a < sp) ∨ StdRam.APP_BASE ≤ a
+  (Ram.CALL_STACK_BASE ≤ a ∧ (a < sp ∨ a = 42)) ∨ StdRam.APP_BASE ≤ a
 
 namespace ExtCall
 

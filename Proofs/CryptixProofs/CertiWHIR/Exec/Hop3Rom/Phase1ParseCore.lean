@@ -498,6 +498,7 @@ private theorem exec_p1_qd_loop {pc maxDeg sp : Nat} {pcs : Hop3Phase1ParseSubPc
         st1.mem (Hop3ProdRam.t 11) = GoldilocksExt5.embed (Goldilocks.ofNat (qdSpec maxDeg)) ∧
         st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         st1.mem Ram.B2_NEXT_H = st0.mem Ram.B2_NEXT_H ∧
+        st1.mem Ram.CONST_ONE = st0.mem Ram.CONST_ONE ∧
         MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 11) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSP0, hT11_0, hT12_0⟩ hrun0
   have hLen : (emitLoadAbs (Hop3ProdRam.t 11) ++ emitStoreR0Abs Ram.ARG0 ++
@@ -525,11 +526,13 @@ private theorem exec_p1_qd_loop {pc maxDeg sp : Nat} {pcs : Hop3Phase1ParseSubPc
       st.mem (Hop3ProdRam.t 12) = GoldilocksExt5.embed (Goldilocks.ofNat (maxDeg - 1)) ∧
       st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
       st.mem Ram.B2_NEXT_H = st0.mem Ram.B2_NEXT_H ∧
+      st.mem Ram.CONST_ONE = st0.mem Ram.CONST_ONE ∧
       MemAgreeOn QFrame st0.mem st.mem
   let QDone : VmState → Prop := fun st =>
     st.mem (Hop3ProdRam.t 11) = GoldilocksExt5.embed (Goldilocks.ofNat (qdSpec maxDeg)) ∧
     st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
     st.mem Ram.B2_NEXT_H = st0.mem Ram.B2_NEXT_H ∧
+    st.mem Ram.CONST_ONE = st0.mem Ram.CONST_ONE ∧
     MemAgreeOn QFrame st0.mem st.mem
   have hStep : ∀ (f : Nat) (st : VmState), st.pc = pc → QInv st →
       runMicroVmFuel prog pubIo memSize tape f st = some true →
@@ -537,7 +540,7 @@ private theorem exec_p1_qd_loop {pc maxDeg sp : Nat} {pcs : Hop3Phase1ParseSubPc
         runMicroVmFuel prog pubIo memSize tape f' st' = some true) ∨
       (∃ f' st', f' < f ∧ st.step < st'.step ∧ st'.pc = pc ∧ QInv st' ∧
         (∀ sEnd, QDone sEnd → QDone sEnd) ∧ runMicroVmFuel prog pubIo memSize tape f' st' = some true) := by
-    intro f st hpcL ⟨k, hkLe, hMin, hT11, hT12, hSP, hB2, hFr⟩ hrunL
+    intro f st hpcL ⟨k, hkLe, hMin, hT11, hT12, hSP, hB2, hC1, hFr⟩ hrunL
     have h2kLe : 2 ^ k ≤ 1024 := Nat.pow_le_pow_right (by decide) hkLe
     obtain ⟨f0, sta0, hf0, hs0, hpc0, hq0, hruna0⟩ := exec_emitLoadAbs (lt_ord_p1 (by decide)) hcLd11a f st hpcL trivial hrunL
     obtain ⟨f1, sta1, hf1, hs1, hpc1, hq1, hruna1⟩ := exec_emitStoreR0Abs (lt_ord_p1 (by decide)) hcStA0 f0 sta0 hpc0 trivial hruna0
@@ -593,6 +596,7 @@ private theorem exec_p1_qd_loop {pc maxDeg sp : Nat} {pcs : Hop3Phase1ParseSubPc
         ⟨by rw [hm7, hKeep5 _ (by decide) (by decide) (by decide), hT11, hQdEq],
          by rw [hm7, hKeep5 _ (by decide) (by decide) (by decide), hSP],
          by rw [hm7, hKeep5 _ (by decide) (by decide) (by decide), hB2],
+         by rw [hm7, hKeep5 _ (by decide) (by decide) (by decide), hC1],
          fun a ⟨hApp, h11⟩ => by rw [hm7, hKeep5 a (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega)
            (by unfold Ram.ARG1 StdRam.APP_BASE at *; omega) (by unfold Ram.RET0 StdRam.APP_BASE at *; omega), hFr a ⟨hApp, h11⟩]⟩, hruna7⟩
     · rw [hq6, hm5, memWrite_same] at hNe0
@@ -621,10 +625,11 @@ private theorem exec_p1_qd_loop {pc maxDeg sp : Nat} {pcs : Hop3Phase1ParseSubPc
          by rw [hm11, memWrite_ne (by decide), hKeep5 _ (by decide) (by decide) (by decide), hT12],
          by rw [hm11, memWrite_ne (by decide), hKeep5 _ (by decide) (by decide) (by decide), hSP],
          by rw [hm11, memWrite_ne (by decide), hKeep5 _ (by decide) (by decide) (by decide), hB2],
+         by rw [hm11, memWrite_ne (by decide), hKeep5 _ (by decide) (by decide) (by decide), hC1],
          fun a ⟨hApp, h11⟩ => by rw [hm11, memWrite_ne h11, hKeep5 a (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega)
            (by unfold Ram.ARG1 StdRam.APP_BASE at *; omega) (by unfold Ram.RET0 StdRam.APP_BASE at *; omega), hFr a ⟨hApp, h11⟩]⟩,
         fun _ h => h, hruna11⟩
-  have hInv0 : QInv st0 := ⟨0, by decide, Or.inl rfl, hT11_0, hT12_0, hSP0, rfl, fun _ _ => rfl⟩
+  have hInv0 : QInv st0 := ⟨0, by decide, Or.inl rfl, hT11_0, hT12_0, hSP0, rfl, rfl, fun _ _ => rfl⟩
   exact execLeadsS_while (prog := prog) (pubIo := pubIo) (memSize := memSize) (tape := tape)
     (pcLoop := pc) (pcExit := pc + 34) QInv (fun _ s => QDone s) hStep fuel st0 hpc hInv0 hrun0
 
@@ -701,6 +706,7 @@ private theorem exec_emitP1CircHeader_part1 {pc ci ranked sp : Nat} {pcs : Hop3P
           stP.mem (Hop3ProdRam.t 6) = GoldilocksExt5.embed (Goldilocks.ofNat rankedNext) ∧
           stP.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
           stP.mem Ram.B2_NEXT_H = st0.mem Ram.B2_NEXT_H ∧
+          stP.mem Ram.CONST_ONE = st0.mem Ram.CONST_ONE ∧
           MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 6 ∧ a ≠ Hop3ProdRam.t 7 ∧ a ≠ Hop3ProdRam.t 8 ∧
             a ≠ Hop3ProdRam.t 9 ∧ a ≠ Hop3ProdRam.t 10 ∧ a ≠ Hop3ProdRam.t 11 ∧
             ¬ (Hop3ProdRam.circMeta + 16 * ci ≤ a ∧ a < Hop3ProdRam.circMeta + 16 * ci + 16)) st0.mem stP.mem) := by
@@ -803,6 +809,11 @@ private theorem exec_emitP1CircHeader_part1 {pc ci ranked sp : Nat} {pcs : Hop3P
         hmp3', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.B2_NEXT_H; omega), hFrp2 _ ⟨by decide, by decide⟩,
         hmp1, memWrite_ne (by decide), hmm4', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.B2_NEXT_H; omega),
         hFrm3 _ ⟨by decide, by decide⟩, hmm2, memWrite_ne (by decide)]
+  have hC1h2 : sth2.mem Ram.CONST_ONE = st0.mem Ram.CONST_ONE := by
+    rw [hmh2', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega), hmh1, memWrite_ne (by decide),
+        hmp3', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega), hFrp2 _ ⟨by decide, by decide⟩,
+        hmp1, memWrite_ne (by decide), hmm4', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega),
+        hFrm3 _ ⟨by decide, by decide⟩, hmm2, memWrite_ne (by decide)]
   have hCmMW : sth2.mem (Hop3ProdRam.circMeta + 16 * ci + CmOff.MAIN_W) = GoldilocksExt5.embed (Goldilocks.ofNat mainW) := by
     rw [hmh2', memWrite_ne (hCmOffNe _ _ (by decide)), hmh1, memWrite_ne (hCmNeT _ (by decide) 9),
         hmp3', memWrite_ne (hCmOffNe _ _ (by decide)), hFrp2 _ ⟨by unfold Hop3ProdRam.circMeta Ram.ARG0; omega, by unfold Hop3ProdRam.circMeta Ram.ARG1; omega⟩,
@@ -869,6 +880,7 @@ private theorem exec_emitP1CircHeader_part1 {pc ci ranked sp : Nat} {pcs : Hop3P
               hKeepH2 _ (by decide) (by decide) (by decide) (by decide) (by unfold Hop3ProdRam.t Hop3ProdRam.tBase Hop3ProdRam.circMeta; omega), hT60],
        by rw [hKeepN8 _ (by decide) (by unfold Hop3ProdRam.circMeta Ram.SP; omega) (by unfold Hop3ProdRam.circMeta Ram.SP; omega), hSPh2],
        by rw [hKeepN8 _ (by decide) (by unfold Hop3ProdRam.circMeta Ram.B2_NEXT_H; omega) (by unfold Hop3ProdRam.circMeta Ram.B2_NEXT_H; omega), hB2h2],
+       by rw [hKeepN8 _ (by decide) (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega) (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega), hC1h2],
        fun a ⟨hApp, _, h7, h8, h9, h10, _, hcm⟩ => by
          rw [hKeepN8 a h10 (fun h => hcm ⟨by omega, by unfold CmOff.PREP_IDX at *; omega⟩)
                (fun h => hcm ⟨by omega, by unfold CmOff.PREP_LOG_H at *; omega⟩),
@@ -1011,6 +1023,12 @@ private theorem exec_emitP1CircHeader_part1 {pc ci ranked sp : Nat} {pcs : Hop3P
               hFra8 _ ⟨by decide, by decide⟩, hma7, memWrite_ne (by decide),
               hFra5 _ ⟨by decide, by unfold Ram.B2_NEXT_H Ram.CALL_STACK_BASE; omega, by decide, by decide⟩,
               hma4.2, memWrite_ne (by decide), hB2h2],
+       by rw [hmb10, memWrite_ne (by decide), hmb7', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega),
+              hmb6', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega),
+              hFrb5 _ ⟨by decide, by decide⟩, hmb4, memWrite_ne (by decide), hFra9 _ ⟨by decide, by decide⟩,
+              hFra8 _ ⟨by decide, by decide⟩, hma7, memWrite_ne (by decide),
+              hFra5 _ ⟨by decide, by unfold Ram.CONST_ONE Ram.CALL_STACK_BASE; omega, by decide, by decide⟩,
+              hma4.2, memWrite_ne (by decide), hC1h2],
        fun a ⟨hApp, h6, h7, h8, h9, h10, h11, hcm⟩ => by
          rw [hmb10, memWrite_ne h6,
              hmb7', memWrite_ne (fun h => hcm ⟨by omega, by unfold CmOff.PREP_IDX at *; omega⟩),
@@ -1081,6 +1099,7 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
           st1.mem (Hop3ProdRam.t 11) = GoldilocksExt5.embed lpv ∧
           st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
           st1.mem Ram.B2_NEXT_H = stP.mem Ram.B2_NEXT_H ∧
+          st1.mem Ram.CONST_ONE = stP.mem Ram.CONST_ONE ∧
           MemAgreeOn (fun a =>
             StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 10 ∧ a ≠ Hop3ProdRam.t 11 ∧ a ≠ Hop3ProdRam.t 12 ∧
             a ≠ Hop3ProdRam.circMeta + 16 * ci + CmOff.MAX_DEG ∧
@@ -1141,6 +1160,7 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
       stQ.mem (Hop3ProdRam.t 11) = GoldilocksExt5.embed (Goldilocks.ofNat (qdSpec maxDeg)) ∧
       stQ.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
       stQ.mem Ram.B2_NEXT_H = stP.mem Ram.B2_NEXT_H ∧
+      stQ.mem Ram.CONST_ONE = stP.mem Ram.CONST_ONE ∧
       MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 11 ∧ a ≠ Hop3ProdRam.t 12) std3.mem stQ.mem ∧
       runMicroVmFuel prog pubIo memSize tape fQ stQ = some true := by
     have hQd1 : ∀ d ≤ 2, qdSpec d = 1 := fun d hd => by
@@ -1150,6 +1170,8 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
       rw [hmd3', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.SP; omega), hFrd2 _ ⟨by decide, by decide⟩, hmd1, memWrite_ne (by decide), hP_SP]
     have hB2d3 : std3.mem Ram.B2_NEXT_H = stP.mem Ram.B2_NEXT_H := by
       rw [hmd3', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.B2_NEXT_H; omega), hFrd2 _ ⟨by decide, by decide⟩, hmd1, memWrite_ne (by decide)]
+    have hC1d3 : std3.mem Ram.CONST_ONE = stP.mem Ram.CONST_ONE := by
+      rw [hmd3', memWrite_ne (by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega), hFrd2 _ ⟨by decide, by decide⟩, hmd1, memWrite_ne (by decide)]
     obtain ⟨fq0, stq0, hfq0, hsq0, hrunq0, hbr0⟩ := exec_emitBeqImm_split (pc := pc + 299) (val := 0) (target := pc + 351) (by clear * - hpcOrd; omega) hcMdBeq0 hpcd6 hrund6
     rcases hbr0 with ⟨h0, hstq0⟩ | ⟨hne0, hstq0⟩
     · rw [hmd6.1] at h0; have hm0 : maxDeg = 0 := gl_ofNat_inj_of_lt (lt_ord_p1 (by omega)) (lt_ord_p1 (by decide)) h0
@@ -1157,6 +1179,7 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
       exact ⟨fq0, stq0, hfq0, hsq0, by rw [hstq0], by rw [hstq0, hmd6.2, memWrite_same, hq1],
         by rw [hstq0, hmd6.2, memWrite_ne (by decide), hSPd3],
         by rw [hstq0, hmd6.2, memWrite_ne (by decide), hB2d3],
+        by rw [hstq0, hmd6.2, memWrite_ne (by decide), hC1d3],
         fun a ha => by rw [hstq0, hmd6.2, memWrite_ne ha.2.1], hrunq0⟩
     · obtain ⟨fq1, stq1, hfq1, hsq1, hrunq1, hbr1⟩ := exec_emitBeqImm_split (pc := pc + 303) (val := 1) (target := pc + 351) (by clear * - hpcOrd; omega) hcMdBeq1 (by rw [hstq0]) hrunq0
       rcases hbr1 with ⟨h1, hstq1⟩ | ⟨hne1, hstq1⟩
@@ -1165,6 +1188,7 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
         exact ⟨fq1, stq1, by omega, by omega, by rw [hstq1], by rw [hstq1, hstq0, hmd6.2, memWrite_same, hq1],
           by rw [hstq1, hstq0, hmd6.2, memWrite_ne (by decide), hSPd3],
           by rw [hstq1, hstq0, hmd6.2, memWrite_ne (by decide), hB2d3],
+          by rw [hstq1, hstq0, hmd6.2, memWrite_ne (by decide), hC1d3],
           fun a ha => by rw [hstq1, hstq0, hmd6.2, memWrite_ne ha.2.1], hrunq1⟩
       · obtain ⟨fq2, stq2, hfq2, hsq2, hrunq2, hbr2⟩ := exec_emitBeqImm_split (pc := pc + 307) (val := 2) (target := pc + 351) (by clear * - hpcOrd; omega) hcMdBeq2 (by rw [hstq1]) hrunq1
         rcases hbr2 with ⟨h2, hstq2⟩ | ⟨hne2, hstq2⟩
@@ -1173,6 +1197,7 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
           exact ⟨fq2, stq2, by omega, by omega, by rw [hstq2], by rw [hstq2, hstq1, hstq0, hmd6.2, memWrite_same, hq1],
             by rw [hstq2, hstq1, hstq0, hmd6.2, memWrite_ne (by decide), hSPd3],
             by rw [hstq2, hstq1, hstq0, hmd6.2, memWrite_ne (by decide), hB2d3],
+            by rw [hstq2, hstq1, hstq0, hmd6.2, memWrite_ne (by decide), hC1d3],
             fun a ha => by rw [hstq2, hstq1, hstq0, hmd6.2, memWrite_ne ha.2.1], hrunq2⟩
         · rw [hmd6.1] at hne0; rw [hstq0, hmd6.1] at hne1; rw [hstq1, hstq0, hmd6.1] at hne2
           have hGt2 : 2 < maxDeg := by
@@ -1190,7 +1215,7 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
               conv => lhs; rw [this]
               push_cast; ring
             rw [hqq4, hqq3, hstq2, hstq1, hstq0, hmd6.1, hsub]
-          obtain ⟨fq5, stq5, hfq5, hsq5, hpcq5, ⟨hT11_5, hSP5, hB25, hFr5⟩, hrunq5⟩ :=
+          obtain ⟨fq5, stq5, hfq5, hsq5, hpcq5, ⟨hT11_5, hSP5, hB25, hC15, hFr5⟩, hrunq5⟩ :=
             exec_p1_qd_loop (pc := pc + 317) (maxDeg := maxDeg) (sp := sp) (pcs := pcs)
               (by clear * - hpcOrd; omega) hGt2 hmdLt hspLo hspHi hSubs hcQdLp fq4 stq4 hpcq4
               ⟨by rw [hmq4, memWrite_ne (by decide), hmd6.2, memWrite_ne (by decide), hSPd3],
@@ -1199,8 +1224,9 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
           exact ⟨fq5, stq5, by clear * - hfq0 hfq1 hfq2 hfq3 hfq4 hfq5; omega,
             by clear * - hsq0 hsq1 hsq2 hsq3 hsq4 hsq5; omega, hpcq5, hT11_5, hSP5,
             by rw [hB25, hmq4, memWrite_ne (by decide), hmd6.2, memWrite_ne (by decide), hB2d3],
+            by rw [hC15, hmq4, memWrite_ne (by decide), hmd6.2, memWrite_ne (by decide), hC1d3],
             fun a ⟨hApp, h11, h12⟩ => by rw [hFr5 a ⟨hApp, h11⟩, hmq4, memWrite_ne h12, hmd6.2, memWrite_ne h11], hrunq5⟩
-  obtain ⟨fQ, stQ, hfQ, hsQ, hpcQ, hQ_T11, hQ_SP, hQ_B2, hQ_Fr, hrunQ⟩ := hAtQdDone
+  obtain ⟨fQ, stQ, hfQ, hsQ, hpcQ, hQ_T11, hQ_SP, hQ_B2, hQ_C1, hQ_Fr, hrunQ⟩ := hAtQdDone
   have hQdLe1024 : qdSpec maxDeg ≤ 1024 := by
     unfold qdSpec
     have h1 := (Nat.nextPowerOfTwo_eq_iff (n := max maxDeg 2 - 1) (m := (max maxDeg 2 - 1).nextPowerOfTwo)).mp rfl
@@ -1472,6 +1498,7 @@ private theorem exec_emitP1CircHeader_part2 {pc ci nodeCur sp : Nat} {pcs : Hop3
      by rw [hmn13', memWrite_ne (hCmNeT _ (by decide) 11).symm, hT11_12],
      by rw [hKeepLow13 _ (by decide) (by decide) (by decide), hQ_SP],
      by rw [hKeepLow13 _ (by decide) (by decide) (by decide), hQ_B2],
+     by rw [hKeepLow13 _ (by decide) (by decide) (by decide), hQ_C1],
      fun a ⟨hApp, h10, h11, h12, hmd, hqd, hgs, hno, hnl, hlp⟩ =>
        hKeepPto13 a hApp h10 h11 h12 hmd hqd hgs hno hnl hlp⟩, hrunn13⟩
 
@@ -1528,6 +1555,7 @@ theorem exec_emitP1CircHeader {pc ci nodeCur ranked sp : Nat} {pcs : Hop3Phase1P
           st1.mem (Hop3ProdRam.t 11) = GoldilocksExt5.embed h.lkpPrefRaw ∧
           st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
           st1.mem Ram.B2_NEXT_H = st0.mem Ram.B2_NEXT_H ∧
+          st1.mem Ram.CONST_ONE = st0.mem Ram.CONST_ONE ∧
           MemAgreeOn (fun a =>
             StdRam.APP_BASE ≤ a ∧
             a ≠ Hop3ProdRam.t 6 ∧ a ≠ Hop3ProdRam.t 7 ∧ a ≠ Hop3ProdRam.t 8 ∧
@@ -1552,7 +1580,7 @@ theorem exec_emitP1CircHeader {pc ci nodeCur ranked sp : Nat} {pcs : Hop3Phase1P
       Hop3ProdRam.circMeta + 16 * ci + off ≠ Hop3ProdRam.t k := fun off _ k hk => by
     unfold Hop3ProdRam.circMeta Hop3ProdRam.t Hop3ProdRam.tBase; omega
   obtain ⟨fP, stP, hfP, hsP, hpcP, ⟨mainW, prepW, prepH, prepIdxOpt, prepLogH, rankedNext,
-      hmwPos, hmwLe, hpwLe, hPrepDisj, hP_MW, hP_PW, hP_PH, hP_T6, hP_SP, hP_B2, hP_Fr⟩, hrunP⟩ :=
+      hmwPos, hmwLe, hpwLe, hPrepDisj, hP_MW, hP_PW, hP_PH, hP_T6, hP_SP, hP_B2, hP_C1, hP_Fr⟩, hrunP⟩ :=
     exec_emitP1CircHeader_part1 hpcOrd hciLt hspLo hspHi hSubs hcMw hcPw hcPh hcNoP hcHasP
       fuel st0 hpc ⟨hSP0, hT00, hT60, hFri0⟩ hrun0
   have hP_Fri : Hop3FriRamInv stP.mem fri := by
@@ -1579,7 +1607,7 @@ theorem exec_emitP1CircHeader {pc ci nodeCur ranked sp : Nat} {pcs : Hop3Phase1P
           by unfold Hop3ProdRam.pow2U64 Hop3ProdRam.circMeta; omega⟩]
     exact hPow20 k hk
   obtain ⟨f1, st1, hf1, hs1, hpc1, ⟨maxDeg, gsize, nlv, lpv, hmdLt, hqdLeBl, hqd5Le, hgsPos, hgsLe, hNlSumLe, hLpLt,
-      h1_MD, h1_QD, h1_GS, h1_NO, h1_NL, h1_LP, h1_T10, h1_T11, h1_SP, h1_B2, h1_Fr⟩, hrun1⟩ :=
+      h1_MD, h1_QD, h1_GS, h1_NO, h1_NL, h1_LP, h1_T10, h1_T11, h1_SP, h1_B2, h1_C1, h1_Fr⟩, hrun1⟩ :=
     exec_emitP1CircHeader_part2 hpcOrd hciLt hspLo hspHi hSubs hcMd hcQdLp hcQdDn hcGs hcNode
       fP stP hpcP
       ⟨hP_SP,
@@ -1603,7 +1631,7 @@ theorem exec_emitP1CircHeader {pc ci nodeCur ranked sp : Nat} {pcs : Hop3Phase1P
      by rw [h1_Fr _ ⟨by decide, by decide, by decide, by decide,
           (hCmNeT _ (by decide) 6).symm, (hCmNeT _ (by decide) 6).symm, (hCmNeT _ (by decide) 6).symm,
           (hCmNeT _ (by decide) 6).symm, (hCmNeT _ (by decide) 6).symm, (hCmNeT _ (by decide) 6).symm⟩, hP_T6],
-     h1_T10, h1_T11, h1_SP, h1_B2.trans hP_B2,
+     h1_T10, h1_T11, h1_SP, h1_B2.trans hP_B2, h1_C1.trans hP_C1,
      fun a ⟨hApp, h6, h7, h8, h9, h10, h11, h12, hcm⟩ => by
        rw [h1_Fr a ⟨hApp, h10, h11, h12,
              fun h => hcm ⟨by omega, by unfold CmOff.MAX_DEG at *; omega⟩,

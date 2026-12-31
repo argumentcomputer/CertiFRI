@@ -104,11 +104,13 @@ namespace Zeros
 
 variable {slot off len cap : Nat}
 
-def protectedRam (a : Nat) := a = Ram.B2_NEXT_H ∨ a = Ram.SP ∨ StdRam.APP_BASE ≤ a
+/-- In addition to application RAM, preserve the handle, stack pointer and constant one. -/
+def protectedRam (a : Nat) :=
+  (a = Ram.B2_NEXT_H ∨ a = Ram.CONST_ONE) ∨ a = Ram.SP ∨ StdRam.APP_BASE ≤ a
 
 private theorem scratch {a : Nat} (ha : protectedRam a) :
     a ≠ StdRam.S0 ∧ a ≠ Ram.ARG0 ∧ a ≠ Ram.ARG1 ∧ a ≠ Ram.RET0 := by
-  unfold protectedRam StdRam.APP_BASE Ram.B2_NEXT_H Ram.SP at ha
+  unfold protectedRam StdRam.APP_BASE Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP at ha
   unfold StdRam.S0 Ram.ARG0 Ram.ARG1 Ram.RET0
   omega
 

@@ -150,7 +150,7 @@ private theorem exec_test (rom : Checked prog)
     exec_emitBneImmSkip_split (val := 0) (target := 2925) (by decide) (by decide) c4 px rx
   have same : MemAgreeOn (fun a => protectedRam a ∨ a = StdRam.S0 ∨ a = StdRam.S1) s.mem x.mem := by
     intro a ha
-    unfold protectedRam StdRam.APP_BASE Ram.B2_NEXT_H Ram.SP StdRam.S0 StdRam.S1 at ha
+    unfold protectedRam StdRam.APP_BASE Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP StdRam.S0 StdRam.S1 at ha
     have mx : x.mem = z.mem := by rw [ex]
     rw [mx,mz,memWrite_ne (by unfold Ram.RET0; omega),mw,mv,
       memWrite_ne (by unfold Ram.ARG1; omega),mu,memWrite_ne (by unfold Ram.ARG0; omega)]
@@ -263,7 +263,7 @@ private theorem init_nonempty (rom : Checked prog)
     by rw [mz,memWrite_same],?_⟩,rz⟩
   intro a ha
   have ne : a ≠ StdRam.S1 := by
-    unfold protectedRam Ram.B2_NEXT_H Ram.SP StdRam.APP_BASE at ha
+    unfold protectedRam Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP StdRam.APP_BASE at ha
     unfold StdRam.S1
     omega
   rw [mz,memWrite_ne ne,mv,memWrite_ne (Zeros.scratch ha).1]

@@ -132,7 +132,7 @@ private theorem exec_first_commit (rom : Checked prog) (lo : start ≤ j)
       exact ⟨d,by omega,by rw [memWrite_ne (by unfold saved; omega),read]⟩
   · intro a ha
     obtain ⟨ram,n17,n18,_,outside⟩ := ha
-    unfold protectedRam Ram.B2_NEXT_H Ram.SP StdRam.APP_BASE at ram
+    unfold protectedRam Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP StdRam.APP_BASE at ram
     rw [mz,memWrite_ne n18,app _ (.inl ram),mv,memWrite_ne n17,mu,
         memWrite_ne (by unfold saved; omega),memWrite_ne (by unfold StdRam.S2; omega)]
 
@@ -293,7 +293,7 @@ private theorem exec_second_init (rom : Checked prog) (width : stop ≤ start+8)
     Initialize.exec_copy (by decide) (by decide) init b x px trivial rx
   have same (a : Nat) (ha : protectedRam a) (ne : a ≠ t 15) : x.mem a = s.mem a := by
     rw [kept _ ⟨.inl ha,ne⟩,app _ (.inl ha),mw,memWrite_ne (by
-      unfold protectedRam StdRam.APP_BASE Ram.SP Ram.B2_NEXT_H at ha
+      unfold protectedRam StdRam.APP_BASE Ram.SP Ram.B2_NEXT_H Ram.CONST_ONE at ha
       unfold StdRam.S2
       omega)]
   have frame : MemAgreeOn secondFrame s.mem y.mem :=
@@ -381,7 +381,7 @@ private theorem exec_second_step (rom : Checked prog) (lo : start ≤ j) (more :
       (by unfold Goldilocks.order; omega) test l w pw (by dsimp only; rw [mw,memWrite_same]) rw'
   have earlier (a : Nat) (ha : protectedRam a) : z.mem a = s.mem a := by
     rw [app _ (.inl ha),mw]
-    unfold protectedRam Ram.B2_NEXT_H Ram.SP StdRam.APP_BASE at ha
+    unfold protectedRam Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP StdRam.APP_BASE at ha
     rw [memWrite_ne (by unfold StdRam.S4; omega),memWrite_ne (by unfold StdRam.S3; omega),
         memWrite_ne (by unfold StdRam.S2; omega)]
   obtain ⟨b,x,hb,hx,px,⟨newMax,kept⟩,rx⟩ :=

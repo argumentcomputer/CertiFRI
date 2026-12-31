@@ -171,7 +171,7 @@ private theorem exec_digest {m : Mem} {base ret : Nat}
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ s.mem = memWrite m Ram.ARG0 (cell base))
       (fun _ u => stack u.mem sp ∧ handle u.mem ≤ handle m + 1664 ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ d.toBytes.data.toList) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) m u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) m u.mem) := by
   intro fuel s hp ⟨retAddr,argMem⟩ run
   have sub := rom.sub
   obtain ⟨f,t,hf,ht,pt,⟨ra,st,slot,arg,ft⟩,rt⟩ :=
@@ -227,7 +227,7 @@ private theorem exec_digest {m : Mem} {base ret : Nat}
       exact unchanged buf (fun a l _ => by rw [mv, memWrite_ne (by unfold Ram.SP; omega)])
   · intro a ha
     rw [mv, memWrite_ne (by unfold StdRam.APP_BASE at ha; unfold Ram.SP; omega),
-      fu _ (not_b2PushFootprint_of_ge ha), ft _ (ObserveVk.app_saved hi ha)]
+      fu _ (VkSaved.not_push ha), ft _ (ObserveVk.app_saved hi ha)]
 
 end Header
 
@@ -259,7 +259,7 @@ private theorem optional (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧ 8*(handle s.mem+1664)+8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem+1664 ∧
         Hop3Phase3Absorbing tape u.mem sys.fri (seen ++ prepBytes sys) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   obtain ⟨cond,push⟩ := codeAt_split (codeAt_append_left rom.start) (n := 7) rfl
   intro fuel s hp ⟨ss,p1,state,budget⟩ run
   have prep := p1.prepCommit_ok
@@ -428,7 +428,7 @@ private theorem zero_slice {base count offset index scratch off : Nat} {xs : Arr
         Hop3Phase3Absorbing tape s.mem fri seen ∧ 8*(handle s.mem + 208*xs.size)+8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208*xs.size ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ xs.toList.flatMap Wire.encFelt) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ index ∧ a ≠ scratch) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ index ∧ a ≠ scratch) s.mem u.mem) := by
   obtain ⟨zero,slice⟩ := codeAt_split code (n := 6) rfl
   have floor : 100 ≤ index := by unfold StdRam.APP_BASE at layout; omega
   intro fuel s hp ⟨ss,cnt,addr,vals,state,budget⟩ run
@@ -457,7 +457,7 @@ private theorem exec_count {base n : Nat} (lo : 10 ≤ sp) (hi : sp+7 < 42)
         Hop3Phase3Absorbing tape s.mem fri seen ∧ 8*(handle s.mem+208)+8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ u.mem (t 2) = cell n ∧ handle u.mem ≤ handle s.mem+208 ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ Wire.encFelt (Goldilocks.ofNat n)) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ t 2) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ t 2) s.mem u.mem) := by
   obtain ⟨read,obs⟩ := codeAt_split code (n := 11) rfl
   intro fuel s hp ⟨ss,idx,value,state,budget⟩ run
   obtain ⟨f,u,hf,hu,pu,mu,ru⟩ :=
@@ -540,7 +540,7 @@ private theorem stage_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked pro
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem+1664 ∧
         Hop3Phase3Absorbing tape u.mem sys.fri
           (seen ++ pre.headers[j].stage1Commit.toBytes.data.toList) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   obtain ⟨scaleCode,jump⟩ := codeAt_split rom.stage1 (n := 9) rfl
   intro fuel s hp ⟨ss,idx,p2,state,budget⟩ run
   obtain ⟨f,u,hf,hu,pu,mu,ru⟩ :=

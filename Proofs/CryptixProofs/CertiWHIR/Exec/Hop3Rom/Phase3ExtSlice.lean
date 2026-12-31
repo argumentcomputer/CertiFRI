@@ -551,7 +551,7 @@ theorem exec_prefix (rom : Checked prog) (lo : 10 ≤ sp) (hi : sp+9 < 42)
         rw [init,show reserve 0 = 1872 from rfl]; exact room_of_le (by omega) room,.inl ⟨rfl,state⟩⟩ rt
   rw [if_congr empty rfl rfl] at pu
   rw [init,show reserve 0 = 1872 from rfl] at spent
-  have saved : u.mem sp = cell ret := (keep _ (.inl ⟨lo,Nat.lt_succ_self _⟩)).trans slot
+  have saved : u.mem sp = cell ret := (keep _ (.inl ⟨lo,.inl (Nat.lt_succ_self _)⟩)).trans slot
   refine ⟨j,u,hj.trans hg,ht.trans hu,pu,⟨zu,su,saved,cur,left,cells,
     fun h => idx (by omega),by omega,done,?_⟩,ru⟩
   exact memAgreeOn_trans app (memAgreeOn_mono (fun a ha => by

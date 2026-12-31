@@ -1199,8 +1199,11 @@ theorem nonempty {m : Mem} {pins : Batch} (p1 : Hop3Phase1MemInv m sys vkMeta)
 extension-slice observation. This includes the entire public digest
 area and the decoded message and claim tables. -/
 def firstFrame (a : Nat) :=
-  StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.pinnedOff ∧ a ≠ Hop3ProdRam.z0 ∧
+  (StdRam.APP_BASE ≤ a ∨ a = 42) ∧ a < Hop3ProdRam.pinnedOff ∧ a ≠ Hop3ProdRam.z0 ∧
     ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase+8)
+
+theorem firstFrame.ext {a sp : Nat} (ha : firstFrame a) : Sample.extFrame sp a :=
+  ha.1.elim Or.inr fun h => .inl ⟨by rw [h]; decide, .inr h⟩
 
 private theorem pins_app {a : Nat} (ha : firstFrame a) : frame a := by
   unfold firstFrame StdRam.APP_BASE Hop3ProdRam.pinnedOff at ha
@@ -1291,7 +1294,7 @@ theorem ProductionRom.first_pinned_success (ok : ProductionRom.checkPinned prog 
   · rw [keep _ (low (by decide))]
     exact cost
   · intro a ha
-    rw [keep _ (pins_app ha),app _ ⟨.inr ha.1,ha.2.2.1⟩]
+    rw [keep _ (pins_app ha),app _ ⟨ha.ext,ha.2.2.1⟩]
 
 /-- The batch verifier either records failure of the bounded first draw
 or reaches the extension observer with the exact typed pinned payload. -/

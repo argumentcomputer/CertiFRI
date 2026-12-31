@@ -43,7 +43,7 @@ private abbrev runTo (prog : Array VmInstr) (pubIo : PubIoMap) (tape : VmTape) :
 
 /-- The ten application scratch cells are shared by the nested loops. -/
 def frame (a : Nat) : Prop :=
-  StdRam.APP_BASE ≤ a ∧ ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10)
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10)
 
 private theorem shape_app {m n : Mem} (app : MemAgreeOn Shape.frame m n) :
     MemAgreeOn frame m n := by
@@ -55,7 +55,7 @@ private theorem row_app {m n : Mem}
     MemAgreeOn frame m n := by
   intro a ha
   apply app
-  change (StdRam.APP_BASE ≤ a ∧ ¬ (Hop3ProdRam.t 4 ≤ a ∧ a < Hop3ProdRam.t 10)) ∧
+  change ((a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ ¬ (Hop3ProdRam.t 4 ≤ a ∧ a < Hop3ProdRam.t 10)) ∧
     a ≠ Hop3ProdRam.t 0
   unfold frame at ha
   unfold Hop3ProdRam.t
@@ -96,7 +96,7 @@ theorem Tables.keep {m n : Mem} (input : Tables m sys vkMeta pre) (app : MemAgre
   refine ⟨hop3Phase1MemInv_congr_p2 ?_ input.phase1,keep_phase2 app input.phase2,
     input.claims.congr ?_,input.messages.congr ?_⟩
   · intro a ha
-    exact app _ ⟨Nat.le_trans (by decide) ha.1,ha.2.2.2.2.2⟩
+    exact app _ ⟨.inr (Nat.le_trans (by decide) ha.1),ha.2.2.2.2.2⟩
   · intro a ha
     apply app
     unfold frame StdRam.APP_BASE Hop3ProdRam.tBase
@@ -393,7 +393,12 @@ theorem ProductionRom.through_first_flush (ok : ProductionRom.checkFirst prog = 
   obtain ⟨g,u,hg,hu,pu,⟨saved,used,flushed,app⟩,ru⟩ :=
     ProductionRom.sample_flush (sys := sys) (pre := pre) (d := v7VkDigest64 sys vkMeta)
       sample lo hi f t pt ⟨st,state,room⟩ rt
-  have same : MemAgreeOn First.frame t.mem u.mem := fun a ha => app a (.inr (.inr ha.1))
+  have same : MemAgreeOn First.frame t.mem u.mem := by
+    intro a ha
+    apply app
+    unfold First.frame at ha
+    unfold Sample.frame Ram.CALL_STACK_BASE
+    omega
   exact ⟨g,u,hg.trans hf,ht.trans hu,pu,
     ⟨pre,tables.keep same,active,auth,claimOk,
       First.keep_digest same (by decide) (by decide) iv,First.keep_digest same (by decide) (by decide) cv,

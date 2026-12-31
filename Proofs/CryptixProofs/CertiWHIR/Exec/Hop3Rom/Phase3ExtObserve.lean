@@ -95,14 +95,14 @@ private theorem finish (rom : Checked prog) (lo : 10 ≤ sp) (hi : sp+9 < 42)
       (by rw [List.length_drop]; omega) len f s hp
       ⟨zero,stack,ptr,num,data,index (by omega),room,state⟩ run
   rw [← List.flatMap_append,List.take_append_drop] at stream
-  have slot : t.mem sp = cell ret := (frame sp (.inl ⟨lo,Nat.lt_succ_self _⟩)).trans saved
+  have slot : t.mem sp = cell ret := (frame sp (.inl ⟨lo,.inl (Nat.lt_succ_self _)⟩)).trans saved
   obtain ⟨k,u,hk,hu,pu,⟨su,spent,final,keep⟩,ru⟩ :=
     exec_done rom lo (by omega) retOrd g t pt ⟨st,slot,stream⟩ rt
   refine ⟨k,u,hk.trans hg,ht.trans hu,pu,⟨su,spent.le.trans cost,final,?_⟩,ru⟩
   apply memAgreeOn_trans _ keep
   apply memAgreeOn_mono _ frame
   intro a ha
-  exact ha.imp_left fun h => ⟨h.1,Nat.lt_succ_of_lt h.2⟩
+  exact ha.imp_left fun h => ⟨h.1,h.2.imp_left Nat.lt_succ_of_lt⟩
 
 /-- Consume all the elements supplied by the caller, for every nonempty
 slice up to the actual pinned-table capacity. The returned state retains
@@ -200,7 +200,7 @@ theorem ProductionRom.observe_pinned (ok : ProductionRom.checkPinnedMessage prog
   · exact (keep _ (.inr (by decide))).trans read.challenge
   · rw [pending_pinned pins next read.afterDraw.empty]
     exact stream
-  · exact fun a ha => (keep _ (.inr ha.1)).trans (read.keep a ha)
+  · exact fun a ha => (keep _ (Pins.firstFrame.ext ha)).trans (read.keep a ha)
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.observe_pinned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

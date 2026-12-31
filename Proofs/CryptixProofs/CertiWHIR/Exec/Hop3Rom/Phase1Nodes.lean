@@ -201,7 +201,7 @@ theorem decoded_checked {m : Nat → GoldilocksExt5} {v : GoldilocksExt5}
     exact ⟨rfl,by decide,rfl,rfl,rfl,rfl,idx.trans_le limit⟩
 
 private def regular (a : Nat) : Prop :=
-  a = Ram.B2_NEXT_H ∨ a = Ram.SP ∨ a = StdRam.S8 ∨ a = StdRam.S9 ∨ StdRam.APP_BASE ≤ a
+  (a = Ram.B2_NEXT_H ∨ a = Ram.CONST_ONE) ∨ a = Ram.SP ∨ a = StdRam.S8 ∨ a = StdRam.S9 ∨ StdRam.APP_BASE ≤ a
 
 /-- Persistent RAM outside the argument staging area. -/
 def frame (a : Nat) : Prop :=
@@ -209,7 +209,7 @@ def frame (a : Nat) : Prop :=
 
 private theorem regular_neq {a : Nat} (ha : regular a) :
     a ≠ StdRam.S0 ∧ a ≠ StdRam.S1 ∧ a ≠ Ram.ARG0 ∧ a ≠ Ram.ARG1 ∧ a ≠ Ram.RET0 := by
-  unfold regular Ram.B2_NEXT_H Ram.SP StdRam.S8 StdRam.S9 StdRam.APP_BASE at ha
+  unfold regular Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP StdRam.S8 StdRam.S9 StdRam.APP_BASE at ha
   unfold StdRam.S0 StdRam.S1 Ram.ARG0 Ram.ARG1 Ram.RET0
   omega
 

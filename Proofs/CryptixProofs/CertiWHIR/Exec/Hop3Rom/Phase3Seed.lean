@@ -306,7 +306,7 @@ theorem exec_emitPhase3Seed {pc initPc : Nat} {fri : FriParams}
     rw [writes, Seed.written, Seed.outside Seed.safe_stores a ha.1 ha.2]
 
 private theorem frame_from {m m' : Nat → GoldilocksExt5}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (base : Nat) (hb : Hop3ProdRam.constX ≤ base)
     (off : Nat) : m' (base + off) = m (base + off) := by
   apply keep
@@ -315,14 +315,14 @@ private theorem frame_from {m m' : Nat → GoldilocksExt5}
   omega
 
 private theorem frame_array {m m' : Nat → GoldilocksExt5}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (base : Nat) (hb : Hop3ProdRam.constX ≤ base)
     (i j : Nat) : m' (base + i + j) = m (base + i + j) :=
   frame_from keep _ (hb.trans (Nat.le_add_right _ i)) j
 
 private theorem frame_circuit {m m' : Nat → GoldilocksExt5} {fri : FriParams} {ci : Nat}
     {c : Circuit Goldilocks} {prep : Option Nat} {pref user : Nat}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (inv : Hop3CircuitRamInv m fri ci c prep pref user) :
     Hop3CircuitRamInv m' fri ci c prep pref user := by
   have cm := frame_array keep Hop3ProdRam.circMeta (by decide)
@@ -346,7 +346,7 @@ private theorem frame_circuit {m m' : Nat → GoldilocksExt5} {fri : FriParams} 
 /-- Phase 1 metadata survives changes to the seed and scratch RAM. -/
 theorem phase3_frame_phase1 {m m' : Nat → GoldilocksExt5}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (inv : Hop3Phase1MemInv m sys vkMeta) :
     Hop3Phase1MemInv m' sys vkMeta := by
   have high : ∀ a, Hop3ProdRam.constX ≤ a → m' a = m a := fun a ha => frame_from keep a ha 0
@@ -379,7 +379,7 @@ theorem phase3_frame_phase1 {m m' : Nat → GoldilocksExt5}
 /-- The decoded preamble survives changes to the seed and scratch RAM. -/
 theorem phase3_frame_phase2 {m m' : Nat → GoldilocksExt5}
     {sys : System Goldilocks Digest64} {pre : BatchPreamble Goldilocks Digest64}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (inv : Hop3Phase2MemInv m sys pre) :
     Hop3Phase2MemInv m' sys pre := by
   have high : ∀ a, Hop3ProdRam.constX ≤ a → m' a = m a := fun a ha => frame_from keep a ha 0
@@ -415,7 +415,7 @@ theorem exec_emitPhase2ThroughSeed {pc sp initPc : Nat} {pcs : Hop3Phase2SubPcs}
           Hop3Phase3SeedArgs out.mem sys.fri ∧
           out.r3 = Goldilocks.ofNat (pc + 1720) ∧ out.r3.toNat = pc + 1720 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
             a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
@@ -427,7 +427,7 @@ theorem exec_emitPhase2ThroughSeed {pc sp initPc : Nat} {pcs : Hop3Phase2SubPcs}
   rw [emitPhase2Claims_length] at seed
   obtain ⟨g, out, hg, ho, po, ⟨_, ret, addr, _, args, frame⟩, ro⟩ :=
     exec_emitPhase3Seed (fri := sys.fri) retOrd targetOrd seed f mid pm p1.fri_ok rm
-  have app : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) mid.mem out.mem :=
+  have app : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) mid.mem out.mem :=
     fun a ha => frame a ha.2
   refine ⟨g, out, hg.trans hf, hm.trans ho, po,
     ⟨pre, phase3_frame_phase2 app p2, phase3_frame_phase1 app p1, active, claim,

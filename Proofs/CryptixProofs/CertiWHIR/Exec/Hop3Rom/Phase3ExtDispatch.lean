@@ -179,7 +179,7 @@ theorem exec_clean (rom : Checked prog) (lo : 10 ≤ sp) (hi : sp+8 < 42)
       ⟨ra',su,held,by omega,collect.stream⟩ ru
   obtain ⟨l,x,hl,hx,px,mx,rx⟩ :=
     exec_emitPopRaAndRet_at (sp := sp) (retPc := ret) lo (by change sp+1 < 42; omega)
-      retOrd pop k w pw ⟨sw,by rw [same _ (.inl ⟨lo,Nat.lt_succ_self _⟩),slot]; rfl⟩ rw'
+      retOrd pop k w pw ⟨sw,by rw [same _ (.inl ⟨lo,.inl (Nat.lt_succ_self _)⟩),slot]; rfl⟩ rw'
   have live : Restart.Collecting tape w.mem c (ExtSlow.bytes v) := by
     rw [List.append_nil] at stream
     exact Restart.change collect (fun a low high => same _ (.inr (.inl ⟨low,by omega⟩))) stream

@@ -21,7 +21,7 @@ open ProductionRom (b2 checkAt checkAt_iff)
 open Observe (observePc observeVal)
 open private Initialize.exec_set Initialize.exec_inc
   from CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Init
-open private kept dirty_test prefix_length unchanged apply_value change_stream
+open private kept kept_app dirty_test prefix_length unchanged apply_value change_stream
   from CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Observe
 open private ObserveVk.count_pending ObserveVk.pending_length ObserveVk.digest_preserved
   room_left room_right total_bound from CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Vk
@@ -69,7 +69,7 @@ def main : List VmInstr :=
 
 /-- The application frame excludes exactly the five loop temporaries. -/
 def frame (a : Nat) : Prop :=
-  StdRam.APP_BASE ≤ a ∧ ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 5)
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 5)
 
 end Shape
 
@@ -149,7 +149,7 @@ private def aligned (m : Mem) (i : Nat) : List Source → List Nat → Prop
   | _, _ => False
 
 private theorem aligned_frame {m m' : Mem} {ns : List Nat} {xs : List Source}
-    (app : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) m m') (a : aligned m ci xs ns) :
+    (app : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) m m') (a : aligned m ci xs ns) :
     aligned m' ci xs ns := by
   induction xs generalizing ns with
   | nil => cases ns <;> exact a
@@ -162,7 +162,7 @@ private theorem aligned_frame {m m' : Mem} {ns : List Nat} {xs : List Source}
         cases x with
         | absolute addr => exact safe.1
         | metadata j => simp only [Source.addr, StdRam.APP_BASE, Hop3ProdRam.circMeta]; omega
-      exact ⟨safe, small, (app _ high).trans read, ih more⟩
+      exact ⟨safe, small, (app _ (.inr high)).trans read, ih more⟩
 
 private theorem exec_metadata {field value : Nat} {seen : List UInt8}
     (lo : 10 ≤ sp) (hi : sp + 5 < 42) (sub : Hop3B2SubsCode prog b2)
@@ -176,7 +176,7 @@ private theorem exec_metadata {field value : Nat} {seen : List UInt8}
         Hop3Phase3Absorbing tape s.mem fri seen ∧ 8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208 ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ Wire.encU64 value) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   rw [Source.code] at code
   obtain ⟨load, call⟩ := codeAt_split code (n := 11) rfl
   intro fuel s hp ⟨ss,index,val,state,budget⟩ run
@@ -194,7 +194,7 @@ private theorem exec_metadata {field value : Nat} {seen : List UInt8}
     apply_value lo hi sub ord small len state k w pw
       ⟨by rw [ew, reg, eu],by rw [ew, mv, eu, mt],ss,budget⟩ rw'
   exact ⟨l,x,by omega,by omega,px,
-    ⟨sx,cost,next,fun a ha => keep a (.inr (.inr ha))⟩,rx⟩
+    ⟨sx,cost,next,fun a ha => keep a (kept_app ha)⟩,rx⟩
 
 private theorem exec_source {x : Source} {value : Nat} {seen : List UInt8}
     (lo : 10 ≤ sp) (hi : sp + 5 < 42) (sub : Hop3B2SubsCode prog b2)
@@ -208,7 +208,7 @@ private theorem exec_source {x : Source} {value : Nat} {seen : List UInt8}
         8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208 ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ encode value) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   have enc : encode value = Wire.encU64 value := by
     change Wire.encU64 (Goldilocks.ofNat value).toNat = _
     rw [gl_toNat_ofNat_of_lt small]
@@ -233,7 +233,7 @@ private theorem exec_sources {xs : List Source} {ns : List Nat} {seen : List UIn
         8 * (handle s.mem + 208*ns.length) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208*ns.length ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ ns.flatMap encode) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   induction xs generalizing pc ns seen with
   | nil =>
     intro fuel s hp ⟨ss,_,matchRows,state,_⟩ run

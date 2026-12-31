@@ -111,7 +111,7 @@ private theorem loop (ok : ProductionRom.checkDecoder prog = true)
     (remaining : Nat) (todo : p.ci + remaining = count) :
     ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 1227 3624
       (fun s => Ready s.mem start key claim fri count p ∧ Prefix s.mem fri p items)
-      (fun _ u => Decoded u.mem start key claim fri) := by
+      (fun s u => Decoded u.mem start key claim fri ∧ u.mem Ram.CONST_ONE = s.mem Ram.CONST_ONE) := by
   induction remaining generalizing p items with
   | zero =>
     intro f s pc ⟨ready,pre⟩ run
@@ -128,11 +128,12 @@ private theorem loop (ok : ProductionRom.checkDecoder prog = true)
     rw [mb] at keep
     obtain ⟨d,inv⟩ := assembled pre eq live keep commit
     exact ⟨j,u,hj.trans hg,hb.trans hu,pu,
-      ⟨system items fri d,keyMeta items,rfl,inv,
+      ⟨⟨system items fri d,keyMeta items,rfl,inv,
         (keep _ (by unfold Prep.frame Zeros.protectedRam; decide)).trans live.mem_sp,
         (keep _ (by unfold Prep.frame Zeros.protectedRam; decide)).trans live.mem_b2Next,
         public_kept keep (by decide) (by decide) live.pubInnerVk_ok,
-        public_kept keep (by decide) (by decide) live.pubClaimDig_ok⟩,ru⟩
+        public_kept keep (by decide) (by decide) live.pubClaimDig_ok⟩,
+        keep _ (by unfold Prep.frame Zeros.protectedRam; decide)⟩,ru⟩
   | succ rem ih =>
     intro f s pc ⟨ready,pre⟩ run
     have more : p.ci < count := by omega
@@ -144,18 +145,18 @@ private theorem loop (ok : ProductionRom.checkDecoder prog = true)
     obtain ⟨j,u,hj,hu,pu,out,ru⟩ :=
       ih (items := items.push (item h xs zs ls user)) next g b pb
         ⟨step.ready,Prefix.advance step pre⟩ rb
-    exact ⟨j,u,hj.trans hg,hb.trans hu,pu,out,ru⟩
+    exact ⟨j,u,hj.trans hg,hb.trans hu,pu,⟨out.1,out.2.trans step.one⟩,ru⟩
 
 end CircuitStep
 
-/-- All production circuits, including those after nonempty pools.
-The caller supplies neither decoded system data nor cursor bounds. -/
-theorem ProductionRom.decode_system (ok : ProductionRom.checkDecoder prog = true) :
+/-- Decode the full system and retain the startup constant on that same execution. -/
+theorem ProductionRom.decode_system_with_one (ok : ProductionRom.checkDecoder prog = true) :
     ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 1160 3624
       (fun s => Hop3StartupRamInv s.mem start key claim fri)
-      (fun _ u => CircuitStep.Decoded u.mem start key claim fri) := by
+      (fun _ u => CircuitStep.Decoded u.mem start key claim fri ∧
+        u.mem Ram.CONST_ONE = GoldilocksExt5.embed (Goldilocks.ofNat 1)) := by
   intro f s pc init run
-  obtain ⟨g,b,hg,hb,pb,⟨count,live,cursors,_⟩,rb⟩ :=
+  obtain ⟨g,b,hg,hb,pb,⟨count,live,cursors,keep⟩,rb⟩ :=
     ProductionRom.circuit_start (romB2Start := start) (innerVk := key)
       (claimDig := claim) (fri := fri) (CircuitStep.check_entry ok) f s pc init run
   have ready : Ready b.mem start key claim fri count initial :=
@@ -165,7 +166,24 @@ theorem ProductionRom.decode_system (ok : ProductionRom.checkDecoder prog = true
   obtain ⟨j,u,hj,hu,pu,out,ru⟩ := CircuitStep.loop (start := start)
     (key := key) (claim := claim) (fri := fri) (count := count) (p := initial)
     (items := #[]) ok count (Nat.zero_add _) g b pb ⟨ready,Prefix.empty⟩ rb
-  exact ⟨j,u,hj.trans hg,hb.trans hu,pu,out,ru⟩
+  exact ⟨j,u,hj.trans hg,hb.trans hu,pu,⟨out.1,
+    out.2.trans ((keep _ (by decide)).trans init.mem_c1)⟩,ru⟩
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.decode_system_with_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ProductionRom.decode_system_with_one
+
+/-- All production circuits, including those after nonempty pools.
+The caller supplies neither decoded system data nor cursor bounds. -/
+theorem ProductionRom.decode_system (ok : ProductionRom.checkDecoder prog = true) :
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 1160 3624
+      (fun s => Hop3StartupRamInv s.mem start key claim fri)
+      (fun _ u => CircuitStep.Decoded u.mem start key claim fri) := by
+  intro f s pc init run
+  obtain ⟨g,u,hg,hu,pu,⟨decoded,_⟩,ru⟩ :=
+    ProductionRom.decode_system_with_one (start := start) (key := key) (claim := claim)
+      (fri := fri) ok f s pc init run
+  exact ⟨g,u,hg,hu,pu,decoded,ru⟩
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.decode_system' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

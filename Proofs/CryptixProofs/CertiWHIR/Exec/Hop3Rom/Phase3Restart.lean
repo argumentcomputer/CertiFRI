@@ -48,7 +48,7 @@ theorem header_length (c : V7Challenger) : (header c).length = 72 := by
   rfl
 
 def frame (sp a : Nat) :=
-  (10 ≤ a ∧ a < sp) ∨ a = Ram.CH_TMP0 ∨ a = Ram.CH_TMP1 ∨ StdRam.APP_BASE ≤ a
+  (10 ≤ a ∧ (a < sp ∨ a = 42)) ∨ a = Ram.CH_TMP0 ∨ a = Ram.CH_TMP1 ∨ StdRam.APP_BASE ≤ a
 
 /-- A dirty, streaming round-two challenger. The VM's legacy pending
 length is zero because the payload already lives in the B2 stream. -/
@@ -191,7 +191,7 @@ end Restart
 namespace Restart
 
 private def saved (sp a : Nat) :=
-  (10 ≤ a ∧ a < sp) ∨ (76 ≤ a ∧ a ≤ 95) ∨ StdRam.APP_BASE ≤ a
+  (10 ≤ a ∧ (a < sp ∨ a = 42)) ∨ (76 ≤ a ∧ a ≤ 95) ∨ StdRam.APP_BASE ≤ a
 
 private theorem clean_keep {m u : Mem} (draw : Sample.AfterDraw tape m c)
     (same : ∀ a, 76 ≤ a → a ≤ 95 → u a = m a) :

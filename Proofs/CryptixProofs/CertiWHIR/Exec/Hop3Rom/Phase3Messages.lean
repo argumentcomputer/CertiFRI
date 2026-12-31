@@ -22,7 +22,7 @@ open ProductionRom (b2 checkAt checkAt_iff)
 open Observe (observePc observeVal)
 open private Initialize.exec_set Initialize.exec_inc
   from CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Init
-open private dirty_test unchanged apply_value change_stream
+open private kept_app dirty_test unchanged apply_value change_stream
   from CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Observe
 
 variable {prog : Array VmInstr} {pubIo : PubIoMap} {memSize : Nat} {tape : VmTape}
@@ -71,7 +71,7 @@ private def loop := test Hop3ProdRam.nMsgs (t 0) 7263 ++ (headCode ++
 def main := emitB2PushValAddr Hop3ProdRam.nMsgs observePc ++ (zero (t 0) ++ loop)
 
 def frame (a : Nat) : Prop :=
-  StdRam.APP_BASE ≤ a ∧ ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 5)
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 5)
 
 theorem main_length : main.length = 125 := by rfl
 
@@ -183,7 +183,7 @@ private theorem exec_observe {base index i : Nat} {val : Goldilocks}
         8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208 ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ Wire.encFelt val) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   obtain ⟨read,call⟩ := codeAt_split code (n := 11) rfl
   intro fuel s hp ⟨ss,indexed,value,state,budget⟩ run
   obtain ⟨f,u,hf,hu,pu,mu,ru⟩ :=
@@ -202,10 +202,10 @@ private theorem exec_observe {base index i : Nat} {val : Goldilocks}
         change _ = memWrite s.mem Ram.ARG0 (GoldilocksExt5.embed (Goldilocks.ofNat val.toNat))
         rw [gl_ofNat_toNat],ss,budget⟩ rx
   exact ⟨l,z,by omega,by omega,pz,
-    ⟨sz,cost,next,fun a ha => keep a (.inr (.inr ha))⟩,rz⟩
+    ⟨sz,cost,next,fun a ha => keep a (kept_app ha)⟩,rz⟩
 
 private abbrev sliceFrame (index scratch a : Nat) :=
-  StdRam.APP_BASE ≤ a ∧ a ≠ index ∧ a ≠ scratch
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ index ∧ a ≠ scratch
 
 private abbrev sliceLayout (base count offset index scratch : Nat) :=
   StdRam.APP_BASE ≤ count ∧ StdRam.APP_BASE ≤ offset ∧ count < index ∧
@@ -341,12 +341,12 @@ theorem exec_slice
       (fun s u => u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 208*xs.size ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ xs.toList.flatMap Wire.encFelt) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ index ∧ a ≠ scratch) s.mem u.mem) :=
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ index ∧ a ≠ scratch) s.mem u.mem) :=
   exec_slice_rest (i := 0) lo hi sub obs code ord layout span xs.size (Nat.zero_add _) len
 
 
 private abbrev headFrame (a : Nat) :=
-  StdRam.APP_BASE ≤ a ∧ a ≠ t 1 ∧ a ≠ t 2 ∧ a ≠ t 3
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ t 1 ∧ a ≠ t 2 ∧ a ≠ t 3
 
 private def encode (n : Nat) := Wire.encFelt (Goldilocks.ofNat n)
 

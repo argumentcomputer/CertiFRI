@@ -94,6 +94,7 @@ structure Result (m u : Mem) (start : Nat) (key claim : Digest64) (fri : FriPara
   checks : Widths.CheckedColumns u p.node xs.size (lookupGroups ls.size h.gsize*5)
   degree : ∃ best, 1 ≤ best ∧ best < 1024 ∧ max user best = h.maxDeg
   keep : MemAgreeOn (prior p) m u
+  one : u Ram.CONST_ONE = m Ram.CONST_ONE
 
 end CircuitStep
 
@@ -475,32 +476,36 @@ private theorem keep_lookups {pref : Nat} (app : MemAgreeOn later d u)
     obtain ⟨bound,val⟩ := values i hi
     exact ⟨bound,(app _ (late_node (by unfold Hop3ProdRam.nodeMeta Hop3ProdRam.lkpArgs; omega))).trans val⟩
 
+private theorem low_after (path : Trail m a b c d start key claim fri count p h xs n zs user ls last)
+    (app : MemAgreeOn later d u)
+    (q : Nat) (prot : Zeros.protectedRam q) (hi : q < Hop3ProdRam.nCirc+1) : u q = a q := by
+  refine (app _ (.inl ⟨prot,hi⟩)).trans
+    ((path.lf _ ?_).trans ((path.zf _ ?_).trans (path.nf _ ?_)))
+  · apply lookup_low prot
+    all_goals
+      unfold Hop3ProdRam.nCirc at hi
+      dsimp only [Hop3ProdRam.lkpMeta,t,Hop3ProdRam.t,Hop3ProdRam.tBase,cm,Hop3ProdRam.circMeta]
+      omega
+  · apply zero_low prot
+    all_goals
+      unfold Hop3ProdRam.nCirc at hi
+      dsimp only [Hop3ProdRam.zeros,t,Hop3ProdRam.t,Hop3ProdRam.tBase,cm,Hop3ProdRam.circMeta]
+      omega
+  · apply node_low prot
+    all_goals
+      unfold Hop3ProdRam.nCirc at hi
+      dsimp only [Hop3ProdRam.nodeMeta,t,Hop3ProdRam.t,Hop3ProdRam.tBase]
+      omega
+
 private theorem live_after (path : Trail m a b c d start key claim fri count p h xs n zs user ls last)
     (app : MemAgreeOn later d u) : Entry.Live u start key claim fri count := by
-  have same (q : Nat) (prot : Zeros.protectedRam q) (hi : q < Hop3ProdRam.nCirc+1) : u q = a q := by
-    refine (app _ (.inl ⟨prot,hi⟩)).trans
-      ((path.lf _ ?_).trans ((path.zf _ ?_).trans (path.nf _ ?_)))
-    · apply lookup_low prot
-      all_goals
-        unfold Hop3ProdRam.nCirc at hi
-        dsimp only [Hop3ProdRam.lkpMeta,t,Hop3ProdRam.t,Hop3ProdRam.tBase,cm,Hop3ProdRam.circMeta]
-        omega
-    · apply zero_low prot
-      all_goals
-        unfold Hop3ProdRam.nCirc at hi
-        dsimp only [Hop3ProdRam.zeros,t,Hop3ProdRam.t,Hop3ProdRam.tBase,cm,Hop3ProdRam.circMeta]
-        omega
-    · apply node_low prot
-      all_goals
-        unfold Hop3ProdRam.nCirc at hi
-        dsimp only [Hop3ProdRam.nodeMeta,t,Hop3ProdRam.t,Hop3ProdRam.tBase]
-        omega
+  have same := low_after path app
   have kept : MemAgreeOn Entry.beforeCount a u := by
     intro q hq
     exact same q (.inr (.inr hq.1)) (Nat.lt_succ_of_lt hq.2)
   have live := path.header.live
   exact ⟨(same _ (.inr (.inl rfl)) (by decide)).trans live.mem_sp,
-    (same _ (.inl rfl) (by decide)).trans live.mem_b2Next,
+    (same _ (.inl (.inl rfl)) (by decide)).trans live.mem_b2Next,
     Entry.keep_digest kept (by decide) (by decide) live.pubInnerVk_ok,
     Entry.keep_digest kept (by decide) (by decide) live.pubClaimDig_ok,
     Entry.keep_fri kept live.fri_ok,Entry.keep_pow kept live.pow2_ok,live.ncirc_pos,live.ncirc_le,
@@ -567,7 +572,7 @@ private theorem prior_frames (path : Trail m a b c d start key claim fri count p
     unfold t Hop3ProdRam.t Hop3ProdRam.tBase
     omega
   have reg : Zeros.protectedRam q := .inr (.inr app)
-  refine ⟨⟨app,?_,untouched⟩,
+  refine ⟨⟨.inl app,?_,untouched⟩,
     ⟨⟨.inr (.inr (.inr (.inr app))),?_⟩,ne _ (by decide),ne _ (by decide),noNode,noConst⟩,
     ⟨⟨⟨reg,cmNe _ (by decide),cmNe _ (by decide),ne _ (by decide),ne _ (by decide)⟩,ne _ (by decide)⟩,
       ⟨reg,ne _ (by decide),?_,noZero⟩,cmNe _ (by decide)⟩,
@@ -586,12 +591,15 @@ private theorem assemble (path : Trail m a b c d start key claim fri count p h x
     path.nodes.length,path.nodes.span,prefix_bound (p := p) path.header path.nodes,
     path.const_le,path.arg_le,keep_nodes (p := p) done.keep path.node_cells,
     keep_zeros (p := p) (xs := xs) done.keep path.zero_cells,
-    keep_lookups (p := p) done.keep path.lookups,done.fit,done.checks,done.degree,?_⟩
+    keep_lookups (p := p) done.keep path.lookups,done.fit,done.checks,done.degree,?_,?_⟩
   · intro field lim ok
     exact (done.keep _ (late_cm _ _)).trans (path.metadata lim ok)
   · intro q old
     obtain ⟨hf,nf,zf,lf,after⟩ := prior_frames path old
     rw [done.keep _ after,path.lf _ lf,path.zf _ zf,path.nf _ nf,path.hf _ hf]
+  · refine (low_after path done.keep Ram.CONST_ONE (by unfold Zeros.protectedRam; decide)
+      (by decide)).trans (path.hf _ ?_)
+    exact ⟨.inr rfl,by decide,by unfold Hop3ProdRam.circMeta Ram.CONST_ONE; omega⟩
 
 end CircuitStep
 

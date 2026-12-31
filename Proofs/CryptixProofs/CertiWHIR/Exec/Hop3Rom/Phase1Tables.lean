@@ -199,7 +199,7 @@ private theorem preserve_live {a u : Mem}
     intro x hx
     exact same _ (.inr (.inr hx.1)) (hx.2.trans (by decide))
   exact ⟨(same _ (.inr (.inl rfl)) (by decide)).trans p.mem_sp,
-    (same _ (.inl rfl) (by decide)).trans p.mem_b2Next,
+    (same _ (.inl (.inl rfl)) (by decide)).trans p.mem_b2Next,
     Entry.keep_digest kept (by decide) (by decide) p.pubInnerVk_ok,
     Entry.keep_digest kept (by decide) (by decide) p.pubClaimDig_ok,
     Entry.keep_fri kept p.fri_ok,Entry.keep_pow kept p.pow2_ok,p.ncirc_pos,p.ncirc_le,

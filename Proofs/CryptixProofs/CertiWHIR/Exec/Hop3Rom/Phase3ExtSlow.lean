@@ -45,7 +45,7 @@ def bytes (v : GoldilocksExt5) : List UInt8 :=
   [v.c0,v.c1,v.c2,v.c3,v.c4].flatMap Wire.encFelt
 
 def frame (sp a : Nat) : Prop :=
-  (Ram.CALL_STACK_BASE ≤ a ∧ a < sp) ∨ (76 ≤ a ∧ a ≤ 99) ∨
+  (Ram.CALL_STACK_BASE ≤ a ∧ (a < sp ∨ a = 42)) ∨ (76 ≤ a ∧ a ≤ 99) ∨
     (110 ≤ a ∧ a < 115) ∨ StdRam.APP_BASE ≤ a
 
 theorem main_length : main.length = 63 := by rfl
@@ -217,7 +217,7 @@ theorem exec_slow (sub : Hop3B2SubsCode prog b2) (lo : 10 ≤ sp)
     exec_limbs (sp := sp+1) (domId := domId) (v := v) (bs := bs)
       sub (by omega) hi 5 (by decide) len (by decide) body g t pt
       ⟨initial,by rw [count]; exact budget⟩ rt
-  have saved : frame (sp+1) sp := .inl ⟨lo,Nat.lt_succ_self _⟩
+  have saved : frame (sp+1) sp := .inl ⟨lo,.inl (Nat.lt_succ_self _)⟩
   obtain ⟨k,x,hk,hx,px,mx,rx⟩ :=
     exec_emitPopRaAndRet_at (sp := sp) (retPc := ret) lo (by change sp+1 < 42; omega)
       retOrd pop j u pu ⟨spU,by rw [kept' _ saved,slot]⟩ ru

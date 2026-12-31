@@ -236,7 +236,7 @@ theorem view_keep {m m' : Mem} (view : View m ci nodeCur count off len group)
 def persistent (q : Nat) := protectedRam q ∨ StdRam.S0 ≤ q ∧ q ≤ StdRam.S4
 
 theorem away {q : Nat} (hq : persistent q) : q ≠ Ram.ARG0 ∧ q ≠ Ram.ARG1 ∧ q ≠ Ram.RET0 := by
-  unfold persistent protectedRam Ram.SP Ram.B2_NEXT_H StdRam.APP_BASE StdRam.S0 StdRam.S4 at hq
+  unfold persistent protectedRam Ram.SP Ram.B2_NEXT_H Ram.CONST_ONE StdRam.APP_BASE StdRam.S0 StdRam.S4 at hq
   unfold Ram.ARG0 Ram.ARG1 Ram.RET0
   omega
 
@@ -446,7 +446,7 @@ private theorem exec_argument_step (rom : Checked prog) (bound : arg+(n+1) ≤ H
       memWrite_ne (by decide),memWrite_same],by rw [mw,memWrite_ne (by decide),fresh],?_⟩,rw'⟩
   intro a ha
   have reg := ha.1
-  unfold protectedRam Ram.B2_NEXT_H Ram.SP StdRam.APP_BASE at reg
+  unfold protectedRam Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP StdRam.APP_BASE at reg
   rw [mw,memWrite_ne (by unfold StdRam.S2; omega),app _ ⟨.inl ha.1,ha.2⟩,mu,
     memWrite_ne (by unfold StdRam.S4; omega),memWrite_ne (by unfold StdRam.S3; omega)]
 
@@ -562,7 +562,7 @@ private theorem exec_first_row {mult : Nat} (rom : Checked prog) (small : ci < H
      by rw [mq,memWrite_ne (by decide),memWrite_same],by rw [mq,memWrite_same],?_⟩,rq⟩
   intro a ha
   have reg := ha.1
-  unfold protectedRam Ram.B2_NEXT_H Ram.SP StdRam.APP_BASE at reg
+  unfold protectedRam Ram.B2_NEXT_H Ram.CONST_ONE Ram.SP StdRam.APP_BASE at reg
   rw [mq,memWrite_ne ha.2,memWrite_ne (by unfold StdRam.S3; omega),memWrite_ne (by unfold StdRam.S2; omega)]
 
 theorem exec_arguments (rom : Checked prog) (idx : j < len) :

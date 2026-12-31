@@ -150,7 +150,7 @@ theorem through_seed {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {
           Hop3Phase3SeedArgs out.mem sys.fri ∧
           out.r3 = Goldilocks.ofNat (start + 1720) ∧ out.r3.toNat = start + 1720 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
             a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
@@ -172,7 +172,7 @@ private theorem total_used {x y z : Nat} (first : y ≤ x + 133354) (last : z �
   _ = _ := Nat.add_assoc x 133354 4212
 
 theorem keep_claims {m n : Nat → GoldilocksExt5} {hs : Array (ShardHeader Goldilocks Digest64)}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m n)
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m n)
     (stored : Hop3Phase2ClaimsAt m hs) : Hop3Phase2ClaimsAt n hs := by
   apply stored.congr
   intro a ha
@@ -184,7 +184,7 @@ theorem keep_claims {m n : Nat → GoldilocksExt5} {hs : Array (ShardHeader Gold
 
 /-- Both the initializer and observation calls preserve each decoded message cell. -/
 theorem keep_messages {m n : Nat → GoldilocksExt5} {msgs : Array (BatchMessage Goldilocks)}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m n)
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m n)
     (stored : Hop3Phase2MessagesAt m msgs) : Hop3Phase2MessagesAt n msgs := by
   apply stored.congr
   intro a ha
@@ -219,7 +219,7 @@ theorem through_init_with_tables {prog : Array VmInstr} {pubIo : PubIoMap} {tape
           Hop3Phase3Initialized tape out.mem sys.fri ∧
           (out.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 137566 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
             a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
@@ -247,7 +247,7 @@ theorem through_init_with_tables {prog : Array VmInstr} {pubIo : PubIoMap} {tape
     exec_subChInitFromBytes (ret := start + 1720) (pc := initPc) (fri := sys.fri)
       streaming spLo spHi (by decide) (by decide) body g jump pj
       ⟨ret, stackJ, args, init_room atJump room⟩ rj
-  have preserved : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a)
+  have preserved : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a)
       mid.mem out.mem := fun a ha => (saved a ha.1).trans (frame a ha.2)
   refine ⟨last, out, hl.trans (hg.trans hf), (hm.trans hj).trans ho, po,
     ⟨pre, keep_claims preserved rows, keep_messages preserved tables,
@@ -277,7 +277,7 @@ theorem through_init_with_messages {prog : Array VmInstr} {pubIo : PubIoMap} {ta
           Hop3Phase3Initialized tape out.mem sys.fri ∧
           (out.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 137566 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
             a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
@@ -305,7 +305,7 @@ theorem through_init {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {
           Hop3Phase3Initialized tape out.mem sys.fri ∧
           (out.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 137566 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
             a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by

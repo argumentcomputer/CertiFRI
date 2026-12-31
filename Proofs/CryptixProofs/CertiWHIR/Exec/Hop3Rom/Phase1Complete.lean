@@ -132,7 +132,7 @@ private theorem with_commit (subs : Hop3Phase2SubsCode prog addresses)
   obtain ⟨live,out⟩ := ha
   by_cases eq : a = Ram.SP
   · subst a; rw [stack,before,memWrite_ne (by decide)]
-  unfold Zeros.protectedRam Ram.B2_NEXT_H StdRam.APP_BASE at live
+  unfold Zeros.protectedRam Ram.B2_NEXT_H Ram.CONST_ONE StdRam.APP_BASE at live
   rw [app a ⟨eq,by unfold Ram.CALL_STACK_BASE; unfold Ram.SP at eq live; omega,
       by unfold Ram.STD_S6; omega,by unfold Ram.STD_S7; omega,out⟩,
     before,memWrite_ne (by unfold Ram.ARG0; omega)]

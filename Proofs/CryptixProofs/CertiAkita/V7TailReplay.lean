@@ -41,7 +41,7 @@ def History.matches (G : Side sys extra r) (F : Active sys extra) (w : W)
     (f : Frame) (com : Rows) (ok : f.Shape) (q : f.params.numQueries ≤ 187) :=
   let p := D.log G F w
   address f = (r,toP3Digest p.2) ∧
-  D.decode G p.1 = TailSet.miss (f.actual ok) com (Profile.schedule sys).theta q
+  D.decode G p.1 = TailSet.miss (f.actual ok) com (Profile.schedule sys).physicalTheta q
 
 def History.covers (G : Side sys extra r) (F : Active sys extra) (w : W) :=
   let T := world sys extra r G F

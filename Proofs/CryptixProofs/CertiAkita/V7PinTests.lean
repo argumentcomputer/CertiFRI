@@ -1,3 +1,4 @@
+import CryptixProofs.CertiAkita.V7PhysicalThreshold
 import CryptixProofs.CertiAkita.V7PinLedger
 
 /-!
@@ -31,17 +32,17 @@ variable (sys : System5) (extra : ℕ) (b : BatchBounds) (vk : Digest64)
   {W : Type} (attempt : W → Option Sponge.Attempt)
 
 def pin (tree : Tree) (pre : Pre) :=
-  PinFailBatch starkModel (Profile.capped sys) (policy tree pre) (Profile.schedule sys).theta pre
+  PinFailBatch starkModel (Profile.capped sys) (policy tree pre) (Profile.schedule sys).physicalTheta pre
 
 def second (tree : Tree) (c : Context) (y : Fp5Model) :=
   Valid sys b c.1 ∧ ¬ pin sys policy tree c.1 c.2.2 ∧
-    PinBetaFail starkModel (Profile.capped sys) (policy tree c.1) (Profile.schedule sys).theta c.1
+    PinBetaFail starkModel (Profile.capped sys) (policy tree c.1) (Profile.schedule sys).physicalTheta c.1
       c.2.2 (batchPinVals starkModel c.2.1) y
 
 def third (tree : Tree) (v : Context × Fp5Model) (y : Fp5Model) :=
   let c := v.1
   Valid sys b c.1 ∧ ¬ pin sys policy tree c.1 c.2.2 ∧
-    PinGammaFail starkModel (Profile.capped sys) (policy tree c.1) (Profile.schedule sys).theta c.1
+    PinGammaFail starkModel (Profile.capped sys) (policy tree c.1) (Profile.schedule sys).physicalTheta c.1
       c.2.2 (batchPinVals starkModel c.2.1) v.2 y
 
 theorem first_rate (ready : Profile.prepared sys b = true) (T : Tree) (pre : Pre)
@@ -49,13 +50,13 @@ theorem first_rate (ready : Profile.prepared sys b = true) (T : Tree) (pre : Pre
   let s := Profile.schedule sys
   have ad := ((Profile.prepared_iff ..).mp ready).1
   have lb : (Profile.capped sys).fri.logBlowup = s.lb := ad.1
-  have gap : (1/2:ℝ)^(Profile.capped sys).fri.logBlowup < s.theta^2 := by rw [lb];exact s.gap
-  have length : (s.theta - (1/2:ℝ)^(Profile.capped sys).fri.logBlowup) /
-      (s.theta^2 - (1/2:ℝ)^(Profile.capped sys).fri.logBlowup) < ((10:ℕ):ℝ) + 1 := by
+  have gap : (1/2:ℝ)^(Profile.capped sys).fri.logBlowup < s.physicalTheta^2 := by rw [lb];exact s.physical_gap
+  have length : (s.physicalTheta - (1/2:ℝ)^(Profile.capped sys).fri.logBlowup) /
+      (s.physicalTheta^2 - (1/2:ℝ)^(Profile.capped sys).fri.logBlowup) < ((10:ℕ):ℝ) + 1 := by
     rw [lb]
-    exact s.list
+    exact s.physical_list
   exact fractionLE_pinFailBatch (M := starkModel) (policy T pre) valid.rows
-    s.theta_range.1 s.theta_range.2 gap length (valid.heights ready)
+    s.physical_range.1 s.physical_range.2 gap length (valid.heights ready)
 
 theorem second_rate (T : Tree) (c : Context) :
     FractionLE (second sys b policy T c) (PinPrice.betaRate b) := by

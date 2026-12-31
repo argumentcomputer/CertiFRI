@@ -35,14 +35,14 @@ def mainMiss (a : Sponge.Attempt) (T : World sys extra) :=
   let S := Profile.capped sys
   let H := physical sys extra outside T
   let com := rows sys extra outside policy a T
-  let θ := (Profile.schedule sys).theta
+  let θ := (Profile.schedule sys).physicalTheta
   DrawPins.AlphaBad S vk a H com θ ∨ DrawPins.ZetaBad S vk a H com θ
 
 def pcsOnly (w : W) (T : World sys extra) :=
   ∃ a, attempt w = some a ∧ accepted sys extra b vk outside a T ∧
     safe sys extra vk outside policy a T ∧ ¬mainMiss sys extra vk outside policy a T ∧
     DrawPins.PcsBad (Profile.capped sys) vk a (physical sys extra outside T)
-      (rows sys extra outside policy a T) (Profile.schedule sys).theta
+      (rows sys extra outside policy a T) (Profile.schedule sys).physicalTheta
 
 variable (one : b.shards = 1) (prepared : Profile.prepared sys b = true)
   (fixed : FixedKey.check (Profile.capped sys) b = true)

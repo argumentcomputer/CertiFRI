@@ -1,3 +1,4 @@
+import CryptixProofs.CertiAkita.V7PhysicalThreshold
 import CryptixProofs.CertiAkita.V7MainRateContext
 import CryptixProofs.CertiAkita.V7Budget
 import CryptixProofs.CertiAkita.V7Pinned
@@ -67,14 +68,14 @@ theorem rates (prepared : Profile.prepared sys b = true) :
 
 private theorem bounds (prepared : Profile.prepared sys b = true) :
     let s := Profile.capped sys
-    let θ := (Profile.schedule sys).theta
+    let θ := (Profile.schedule sys).physicalTheta
     let ρ := (1/2:ℝ)^s.fri.logBlowup
     ρ < θ^2 ∧ (θ - ρ) / (θ^2 - ρ) < ((10:ℕ):ℝ) + 1 ∧
       s.maxLogDegree + s.fri.logBlowup ≤ TwoAdicOps.twoAdicity (F := Goldilocks) := by
   have ad := ((Profile.prepared_iff ..).mp prepared).1
   dsimp only
   rw [show (Profile.capped sys).fri.logBlowup = (Profile.schedule sys).lb from ad.1]
-  refine ⟨Schedule.gap _,Schedule.list _,?_⟩
+  refine ⟨Schedule.physical_gap _,Schedule.physical_list _,?_⟩
   change (Profile.schedule sys).maximum + (Profile.schedule sys).lb ≤ 32
   rw [Schedule.maximum_eq]
   exact Schedule.height_le _
@@ -82,11 +83,11 @@ private theorem bounds (prepared : Profile.prepared sys b = true) :
 theorem alpha_rate (prepared : Profile.prepared sys b = true)
     (key : FixedKey.check (Profile.capped sys) b = true)
     (valid : HeaderOk (Profile.capped sys) b.toBounds c.hdr) :
-    FractionLE (alphaMiss (Profile.capped sys) com (Profile.schedule sys).theta c)
+    FractionLE (alphaMiss (Profile.capped sys) com (Profile.schedule sys).physicalTheta c)
       (alphaRate sys) := by
-  by_cases bad : failure (Profile.capped sys) com (Profile.schedule sys).theta c c.stage2
+  by_cases bad : failure (Profile.capped sys) com (Profile.schedule sys).physicalTheta c c.stage2
   · obtain ⟨gap,list,height⟩ := bounds prepared
-    obtain ⟨pos,upper⟩ := (Profile.schedule sys).theta_range
+    obtain ⟨pos,upper⟩ := (Profile.schedule sys).physical_range
     have cap := logMaxHeight_le_of_headerOk (M := starkModel) (FixedKey.facts _ _ key).height valid
     rw [alpha_eq]
     exact (fractionLE_alphaFailJW pos upper gap list (cap.trans height) valid.active.le bad).mono_left
@@ -96,11 +97,11 @@ theorem alpha_rate (prepared : Profile.prepared sys b = true)
 theorem zeta_rate (prepared : Profile.prepared sys b = true)
     (key : FixedKey.check (Profile.capped sys) b = true)
     (valid : HeaderOk (Profile.capped sys) b.toBounds c.hdr) :
-    FractionLE (zetaMiss (Profile.capped sys) com (Profile.schedule sys).theta c q α)
+    FractionLE (zetaMiss (Profile.capped sys) com (Profile.schedule sys).physicalTheta c q α)
       (zetaRate sys) := by
-  by_cases bad : folded (Profile.capped sys) com (Profile.schedule sys).theta c q α
+  by_cases bad : folded (Profile.capped sys) com (Profile.schedule sys).physicalTheta c q α
   · obtain ⟨gap,list,height⟩ := bounds prepared
-    obtain ⟨pos,upper⟩ := (Profile.schedule sys).theta_range
+    obtain ⟨pos,upper⟩ := (Profile.schedule sys).physical_range
     have cap := logMaxHeight_le_of_headerOk (M := starkModel) (FixedKey.facts _ _ key).height valid
     have two := cap.trans height
     rw [zeta_eq]

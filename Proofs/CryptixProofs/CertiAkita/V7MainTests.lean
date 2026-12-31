@@ -34,11 +34,11 @@ variable (sys : System5) (extra : ℕ) (b : BatchBounds) (vk : Digest64)
 
 def fourth (tree : Tree) (c : BeforeAlpha) (x : Fp5Model) :=
   HeaderOk (Profile.capped sys) b.toBounds c.2.hdr ∧
-    MainRate.alphaMiss (Profile.capped sys) (policy tree c.1) (Profile.schedule sys).theta c.2 x
+    MainRate.alphaMiss (Profile.capped sys) (policy tree c.1) (Profile.schedule sys).physicalTheta c.2 x
 
 def fifth (tree : Tree) (c : BeforeZeta) (x : Fp5Model) :=
   HeaderOk (Profile.capped sys) b.toBounds c.1.2.hdr ∧
-    MainRate.zetaMiss (Profile.capped sys) (policy tree c.1.1) (Profile.schedule sys).theta
+    MainRate.zetaMiss (Profile.capped sys) (policy tree c.1.1) (Profile.schedule sys).physicalTheta
       c.1.2 c.2.1 c.2.2 x
 
 def alphaMiss := PrefixChain.incident₄ sys extra b vk outside attempt

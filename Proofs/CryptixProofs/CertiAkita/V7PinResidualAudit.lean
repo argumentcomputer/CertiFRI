@@ -25,7 +25,7 @@ info: def Cryptix.CertiAkita.V7.PrefixPrice.safe : (sys : System5) →
       WireHash.Table → PrefixPrice.Interpret → Sponge.Attempt → PinDraw.World sys extra → Prop :=
 fun sys extra vk outside policy a T =>
   DrawPins.ActualSafe (Profile.capped sys) vk a (PrefixPrice.physical sys extra outside T)
-    (PrefixPrice.rows sys extra outside policy a T) (Profile.schedule sys).theta
+    (PrefixPrice.rows sys extra outside policy a T) (Profile.schedule sys).physicalTheta
 -/
 #guard_msgs (whitespace := lax) in
 #print PrefixPrice.safe
@@ -54,7 +54,7 @@ fun sys extra vk outside policy a T =>
   have S := Profile.capped sys;
   have H := PrefixPrice.physical sys extra outside T;
   have com := PrefixPrice.rows sys extra outside policy a T;
-  have θ := (Profile.schedule sys).theta;
+  have θ := (Profile.schedule sys).physicalTheta;
   DrawPins.AlphaBad S vk a H com θ ∨ DrawPins.ZetaBad S vk a H com θ ∨ DrawPins.PcsBad S vk a H com θ
 -/
 #guard_msgs (whitespace := lax) in

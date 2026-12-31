@@ -255,7 +255,7 @@ info: @Cryptix.CertiAkita.V7.MainRate.alpha_rate : ∀ {sys : Cryptix.CertiAkita
       Cryptix.CertiFRI.Exec.Stark.HeaderOk (Cryptix.CertiAkita.V7.Profile.capped sys) b.toBounds c.hdr →
         Cryptix.CertiFRI.Oracle.FractionLE
           (Cryptix.CertiAkita.V7.MainRate.alphaMiss (Cryptix.CertiAkita.V7.Profile.capped sys) com
-            (Cryptix.CertiAkita.V7.Profile.schedule sys).theta c)
+            (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta c)
           (Cryptix.CertiAkita.V7.MainRate.alphaRate sys)
 -/
 #guard_msgs (whitespace := lax) in
@@ -270,7 +270,7 @@ info: @Cryptix.CertiAkita.V7.MainRate.zeta_rate : ∀ {sys : Cryptix.CertiAkita.
       Cryptix.CertiFRI.Exec.Stark.HeaderOk (Cryptix.CertiAkita.V7.Profile.capped sys) b.toBounds c.hdr →
         Cryptix.CertiFRI.Oracle.FractionLE
           (Cryptix.CertiAkita.V7.MainRate.zetaMiss (Cryptix.CertiAkita.V7.Profile.capped sys) com
-            (Cryptix.CertiAkita.V7.Profile.schedule sys).theta c q α)
+            (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta c q α)
           (Cryptix.CertiAkita.V7.MainRate.zetaRate sys)
 -/
 #guard_msgs (whitespace := lax) in
@@ -303,7 +303,7 @@ info: @Cryptix.CertiAkita.V7.MainRate.sampled_alpha : ∀ {sys : Cryptix.CertiAk
           a.batch.preamble.headers[i]? = some hdr →
             a.batch.proofs[i]? = some π →
               have s := Cryptix.CertiAkita.V7.Profile.capped sys;
-              have θ := (Cryptix.CertiAkita.V7.Profile.schedule sys).theta;
+              have θ := (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta;
               Cryptix.CertiFRI.Oracle.FractionLE
                 (fun α =>
                   Cryptix.CertiAkita.V7.DrawPins.Failure s com θ a i hdr π
@@ -329,7 +329,7 @@ info: @Cryptix.CertiAkita.V7.MainRate.sampled_zeta : ∀ {sys : Cryptix.CertiAki
             a.batch.proofs[i]? = some π →
               ∀ (α : Cryptix.CertiFRI.P3.Fp5Model),
                 have s := Cryptix.CertiAkita.V7.Profile.capped sys;
-                have θ := (Cryptix.CertiAkita.V7.Profile.schedule sys).theta;
+                have θ := (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta;
                 Cryptix.CertiFRI.Oracle.FractionLE
                   (fun ζ =>
                     Cryptix.CertiAkita.V7.DrawPins.Alpha s vk a H com θ i hdr π α ∧

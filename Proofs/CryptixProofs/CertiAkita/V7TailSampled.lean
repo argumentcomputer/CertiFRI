@@ -40,7 +40,7 @@ def event (count : sys.fri.numQueries = 187) (w : W) (T : World sys extra) :=
     let f := PcsStep.frame (Profile.capped sys) vk a (physical sys extra outside T) 0 π
     let com := rows sys extra outside policy a T
     ∃ ok : f.Shape, f.Restored ok ∧
-      let test := TailSet.miss (f.actual ok) com (Profile.schedule sys).theta count.le
+      let test := TailSet.miss (f.actual ok) com (Profile.schedule sys).physicalTheta count.le
       test (blocks f) ∧ FractionLE test allowance
 
 theorem terminal (prepared : Profile.prepared sys b = true)
@@ -52,9 +52,13 @@ theorem terminal (prepared : Profile.prepared sys b = true)
   let com := rows sys extra outside policy a T
   have ad : (Profile.schedule sys).Admits f.params := ((Profile.prepared_iff ..).mp prepared).1
   have live : (last f).2.2.ok = true := live_at _ _ _ _ 0 π ok.2.2
-  have bad : (f.actual shape).QueryMiss com (Profile.schedule sys).theta := e.2.2.2.2
+  have bad : (f.actual shape).QueryMiss com (Profile.schedule sys).physicalTheta := e.2.2.2.2
   exact ⟨a,π,ha,hp,shape,restored,(query_iff restored ad.2.2.2.1 count live com _).mp bad,
-    TailSet.miss_cap ad shape count.le⟩
+    (TailSet.miss_rate (Profile.schedule sys).physical_range.1.le (TailSet.height shape)
+      count.le).mono_right (by
+        change (Profile.schedule sys).physicalTheta^sys.fri.numQueries / 2^28 ≤ allowance
+        rw [count]
+        exact (Profile.schedule sys).terminal_rate.trans Schedule.terminal_le)⟩
 
 theorem probability [Fintype W] (prepared : Profile.prepared sys b = true)
     (count : sys.fri.numQueries = 187)

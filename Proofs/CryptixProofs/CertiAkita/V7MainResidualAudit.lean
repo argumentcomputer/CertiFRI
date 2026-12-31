@@ -58,7 +58,7 @@ info: def Cryptix.CertiAkita.V7.PrefixPrice.fourth : Cryptix.CertiAkita.V7.Syste
 fun sys b policy tree c x =>
   Cryptix.CertiFRI.Exec.Stark.HeaderOk (Cryptix.CertiAkita.V7.Profile.capped sys) b.toBounds c.2.hdr ∧
     Cryptix.CertiAkita.V7.MainRate.alphaMiss (Cryptix.CertiAkita.V7.Profile.capped sys) (policy tree c.1)
-      (Cryptix.CertiAkita.V7.Profile.schedule sys).theta c.2 x
+      (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta c.2 x
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.V7.PrefixPrice.fourth
@@ -72,7 +72,7 @@ info: def Cryptix.CertiAkita.V7.PrefixPrice.fifth : Cryptix.CertiAkita.V7.System
 fun sys b policy tree c x =>
   Cryptix.CertiFRI.Exec.Stark.HeaderOk (Cryptix.CertiAkita.V7.Profile.capped sys) b.toBounds c.1.2.hdr ∧
     Cryptix.CertiAkita.V7.MainRate.zetaMiss (Cryptix.CertiAkita.V7.Profile.capped sys) (policy tree c.1.1)
-      (Cryptix.CertiAkita.V7.Profile.schedule sys).theta c.1.2 c.2.1 c.2.2 x
+      (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta c.1.2 c.2.1 c.2.2 x
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.V7.PrefixPrice.fifth
@@ -126,7 +126,7 @@ fun sys extra vk outside policy a T =>
   have S := Cryptix.CertiAkita.V7.Profile.capped sys;
   have H := Cryptix.CertiAkita.V7.PrefixPrice.physical sys extra outside T;
   have com := Cryptix.CertiAkita.V7.PrefixPrice.rows sys extra outside policy a T;
-  have θ := (Cryptix.CertiAkita.V7.Profile.schedule sys).theta;
+  have θ := (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta;
   Cryptix.CertiAkita.V7.DrawPins.AlphaBad S vk a H com θ ∨ Cryptix.CertiAkita.V7.DrawPins.ZetaBad S vk a H com θ
 -/
 #guard_msgs (whitespace := lax) in
@@ -151,7 +151,7 @@ fun sys extra b vk outside policy {W} attempt w T =>
             Cryptix.CertiAkita.V7.DrawPins.PcsBad (Cryptix.CertiAkita.V7.Profile.capped sys) vk a
               (Cryptix.CertiAkita.V7.PrefixPrice.physical sys extra outside T)
               (Cryptix.CertiAkita.V7.PrefixPrice.rows sys extra outside policy a T)
-              (Cryptix.CertiAkita.V7.Profile.schedule sys).theta
+              (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.V7.PrefixPrice.pcsOnly

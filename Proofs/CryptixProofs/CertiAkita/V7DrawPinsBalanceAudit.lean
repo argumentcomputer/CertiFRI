@@ -672,11 +672,11 @@ info: @Cryptix.CertiAkita.V7.DrawPins.sampled_rounds : ∀ {sys : Cryptix.CertiA
     Cryptix.CertiAkita.V7.FixedKey.check (Cryptix.CertiAkita.V7.Profile.capped sys) b = true →
       Cryptix.CertiAkita.V7.WireHash.execute (Cryptix.CertiAkita.V7.Profile.capped sys) vk a H = true →
         Cryptix.CertiAkita.V7.DrawPins.ActualSafe (Cryptix.CertiAkita.V7.Profile.capped sys) vk a H com
-            (Cryptix.CertiAkita.V7.Profile.schedule sys).theta →
+            (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta →
           ¬Cryptix.CertiFRI.Qrom.BatchHasWitness Cryptix.CertiFRI.P3.GoldilocksExt5.starkModel
                 (Cryptix.CertiAkita.V7.Profile.capped sys) a →
             have s := Cryptix.CertiAkita.V7.Profile.capped sys;
-            have t := (Cryptix.CertiAkita.V7.Profile.schedule sys).theta;
+            have t := (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta;
             Cryptix.CertiAkita.V7.DrawPins.AlphaBad s vk a H com t ∨
               Cryptix.CertiAkita.V7.DrawPins.ZetaBad s vk a H com t ∨
                 Cryptix.CertiAkita.V7.DrawPins.PcsBad s vk a H com t

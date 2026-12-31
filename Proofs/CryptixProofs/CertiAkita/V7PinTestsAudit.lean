@@ -60,7 +60,7 @@ info: def Cryptix.CertiAkita.V7.PrefixPrice.pin : System5 →
   PrefixPrice.Interpret → PrefixPrice.Tree → PinDraw.Pre → Cryptix.CertiFRI.P3.Fp5Model → Prop :=
 fun sys policy tree pre =>
   Cryptix.CertiFRI.Exec.Stark.PinFailBatch Cryptix.CertiFRI.P3.GoldilocksExt5.starkModel (Profile.capped sys)
-    (policy tree pre) (Profile.schedule sys).theta pre
+    (policy tree pre) (Profile.schedule sys).physicalTheta pre
 -/
 #guard_msgs (whitespace := lax) in
 #print PrefixPrice.pin
@@ -73,7 +73,7 @@ fun sys b policy tree c y =>
   PinDraw.Valid sys b c.1 ∧
     ¬PrefixPrice.pin sys policy tree c.1 c.2.2 ∧
       Cryptix.CertiFRI.Exec.Stark.PinBetaFail Cryptix.CertiFRI.P3.GoldilocksExt5.starkModel (Profile.capped sys)
-        (policy tree c.1) (Profile.schedule sys).theta c.1 c.2.2
+        (policy tree c.1) (Profile.schedule sys).physicalTheta c.1 c.2.2
         (Cryptix.CertiFRI.Exec.Stark.batchPinVals Cryptix.CertiFRI.P3.GoldilocksExt5.starkModel c.2.1) y
 -/
 #guard_msgs (whitespace := lax) in
@@ -89,7 +89,7 @@ fun sys b policy tree v y =>
   PinDraw.Valid sys b c.1 ∧
     ¬PrefixPrice.pin sys policy tree c.1 c.2.2 ∧
       Cryptix.CertiFRI.Exec.Stark.PinGammaFail Cryptix.CertiFRI.P3.GoldilocksExt5.starkModel (Profile.capped sys)
-        (policy tree c.1) (Profile.schedule sys).theta c.1 c.2.2
+        (policy tree c.1) (Profile.schedule sys).physicalTheta c.1 c.2.2
         (Cryptix.CertiFRI.Exec.Stark.batchPinVals Cryptix.CertiFRI.P3.GoldilocksExt5.starkModel c.2.1) v.2 y
 -/
 #guard_msgs (whitespace := lax) in

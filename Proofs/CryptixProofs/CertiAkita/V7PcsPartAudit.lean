@@ -83,7 +83,7 @@ fun sys extra b vk outside policy {W} read c w T =>
                   (Cryptix.CertiAkita.V7.PcsStep.frame (Cryptix.CertiAkita.V7.Profile.capped sys) vk a
                     (Cryptix.CertiAkita.V7.PrefixPrice.physical sys extra outside T) 0 π)
                   (Cryptix.CertiAkita.V7.PrefixPrice.rows sys extra outside policy a T)
-                  (Cryptix.CertiAkita.V7.Profile.schedule sys).theta c
+                  (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta c
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.V7.PcsPart.part

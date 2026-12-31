@@ -66,7 +66,7 @@ fun sys extra vk outside policy {W} read count w T =>
         ∃ (ok : f.Shape),
           f.Restored ok ∧
             have test :=
-              Cryptix.CertiAkita.V7.TailSet.miss (f.actual ok) com (Cryptix.CertiAkita.V7.Profile.schedule sys).theta
+              Cryptix.CertiAkita.V7.TailSet.miss (f.actual ok) com (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta
                 (Cryptix.CertiAkita.V7.Tail.event._proof_1 sys count);
             test (Cryptix.CertiAkita.V7.Tail.blocks f) ∧
               Cryptix.CertiFRI.Oracle.FractionLE test Cryptix.CertiAkita.V7.allowance
@@ -180,7 +180,7 @@ fun {sys} {extra n} {r} {W} D G F w f com ok q =>
   have p := D.log G F w;
   Cryptix.CertiAkita.V7.Tail.address f = (r, Cryptix.CertiBlake2b.P3Bridge.toP3Digest p.2) ∧
     D.decode G p.1 =
-      Cryptix.CertiAkita.V7.TailSet.miss (f.actual ok) com (Cryptix.CertiAkita.V7.Profile.schedule sys).theta q
+      Cryptix.CertiAkita.V7.TailSet.miss (f.actual ok) com (Cryptix.CertiAkita.V7.Profile.schedule sys).physicalTheta q
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.V7.Tail.History.matches

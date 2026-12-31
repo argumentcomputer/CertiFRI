@@ -45,7 +45,7 @@ include prepared key covered yes hh hp
 
 theorem sampled_alpha :
     let s := Profile.capped sys
-    let θ := (Profile.schedule sys).theta
+    let θ := (Profile.schedule sys).physicalTheta
     FractionLE (fun α =>
       DrawPins.Failure s com θ a i hdr π (DrawPins.first s vk a H)
         (DrawPins.second s vk a H) (DrawPins.third s vk a H) ∧
@@ -56,7 +56,7 @@ theorem sampled_alpha :
 
 theorem sampled_zeta (α : Fp5Model) :
     let s := Profile.capped sys
-    let θ := (Profile.schedule sys).theta
+    let θ := (Profile.schedule sys).physicalTheta
     FractionLE (fun ζ => DrawPins.Alpha s vk a H com θ i hdr π α ∧
       ¬DrawPins.Zeta s vk a H com θ i hdr π α ζ) (zetaRate sys) := by
   obtain ⟨_,active,root,logs,_⟩ := (DrawPins.sampled_checks yes).2.2.1 i hdr π hh hp

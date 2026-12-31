@@ -34,7 +34,7 @@ def shard (a : Sponge.Attempt) (T : World sys extra) :=
   let S := Profile.capped sys
   let H := physical sys extra outside T
   let com := rows sys extra outside policy a T
-  let θ := (Profile.schedule sys).theta
+  let θ := (Profile.schedule sys).physicalTheta
   DrawPins.AlphaBad S vk a H com θ ∨ DrawPins.ZetaBad S vk a H com θ ∨
     DrawPins.PcsBad S vk a H com θ
 

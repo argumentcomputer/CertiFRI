@@ -37,7 +37,7 @@ def part (c : Site) (w : W) (T : World sys extra) :=
     ¬PrefixPrice.mainMiss sys extra vk outside policy a T ∧
     a.batch.preamble.headers[0]? = some hdr ∧ a.batch.proofs[0]? = some π ∧
     located (PcsStep.frame (Profile.capped sys) vk a (physical sys extra outside T) 0 π)
-      (rows sys extra outside policy a T) (Profile.schedule sys).theta c
+      (rows sys extra outside policy a T) (Profile.schedule sys).physicalTheta c
 
 theorem unique (w : W) (T : World sys extra) (c d : Site)
     (hc : part sys extra b vk outside policy read c w T)
@@ -55,7 +55,7 @@ include fixed one
 theorem complete (w : W) (T : World sys extra) :
     PrefixPrice.pcsOnly sys extra b vk outside policy read w T ↔
       ∃ c, part sys extra b vk outside policy read c w T := by
-  have upper := (Profile.schedule sys).theta_range.2
+  have upper := (Profile.schedule sys).physical_range.2
   constructor
   · rintro ⟨a,ha,ok,safe,good,bad⟩
     have event := (PcsStep.event_iff fixed one ok.1 ok.2.1 upper).mpr bad

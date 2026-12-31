@@ -37,7 +37,7 @@ def rows (a : Sponge.Attempt) (T : World sys extra) :=
 
 def safe (a : Sponge.Attempt) (T : World sys extra) :=
   DrawPins.ActualSafe (Profile.capped sys) vk a (physical sys extra outside T)
-    (rows sys extra outside policy a T) (Profile.schedule sys).theta
+    (rows sys extra outside policy a T) (Profile.schedule sys).physicalTheta
 
 def escapes (w : W) (T : World sys extra) :=
   ∃ a, attempt w = some a ∧ Ready sys extra b vk outside a T ∧

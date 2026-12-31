@@ -1,3 +1,4 @@
+import CryptixProofs.CertiAkita.V7PhysicalThreshold
 import CryptixProofs.CertiAkita.V7DrawPinsBalanceWitness
 
 /-!
@@ -144,17 +145,17 @@ theorem rounds (key : FixedKey.check sys b = true)
 theorem sampled_rounds (prepared : Profile.prepared sys b = true)
     (key : FixedKey.check (Profile.capped sys) b = true)
     (yes : WireHash.execute (Profile.capped sys) vk a H = true)
-    (safe : ActualSafe (Profile.capped sys) vk a H com (Profile.schedule sys).theta)
+    (safe : ActualSafe (Profile.capped sys) vk a H com (Profile.schedule sys).physicalTheta)
     (missing : ¬BatchHasWitness starkModel (Profile.capped sys) a) :
     let s := Profile.capped sys
-    let t := (Profile.schedule sys).theta
+    let t := (Profile.schedule sys).physicalTheta
     AlphaBad s vk a H com t ∨ ZetaBad s vk a H com t ∨ PcsBad s vk a H com t := by
   have ad := ((Profile.prepared_iff ..).mp prepared).1
-  obtain ⟨pos,upper⟩ := (Profile.schedule sys).theta_range
-  have gap : (1/2 : ℝ)^(Profile.capped sys).fri.logBlowup < (Profile.schedule sys).theta := by
+  obtain ⟨pos,upper⟩ := (Profile.schedule sys).physical_range
+  have gap : (1/2 : ℝ)^(Profile.capped sys).fri.logBlowup < (Profile.schedule sys).physicalTheta := by
     change (1/2 : ℝ)^sys.fri.logBlowup < _
     rw [ad.1]
-    exact (Profile.schedule sys).gap.trans_le (by nlinarith only [pos,upper])
+    exact (Profile.schedule sys).physical_gap.trans_le (by nlinarith only [pos,upper])
   exact rounds key yes safe gap upper missing
 
 end Cryptix.CertiAkita.V7.DrawPins

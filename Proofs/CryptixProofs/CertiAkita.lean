@@ -81,6 +81,10 @@ import CryptixProofs.CertiAkita.ShellBindAudit
 import CryptixProofs.CertiAkita.ShellBudgetAudit
 import CryptixProofs.CertiAkita.ShellCostAudit
 import CryptixProofs.CertiAkita.ShellMatchAudit
+import CryptixProofs.CertiAkita.ShellMessageAudit
+import CryptixProofs.CertiAkita.ShellLinkAudit
+import CryptixProofs.CertiAkita.ShellMessageRowAudit
+import CryptixProofs.CertiAkita.ShellMatrixAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

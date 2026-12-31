@@ -1,9 +1,10 @@
 import Ix.Cert.Akita.Admission
 import CryptixProofs.CertiAkita.V7MainPriceCheck
 import CryptixProofs.CertiAkita.V7ChainReplay
+import CryptixProofs.CertiAkita.V7RecoverPort
 
 /-!
-# Five field prices and physical prefix capacity for aggregation-v7
+# Physical prefix and opening budgets for aggregation-v7
 
 Check the dynamic key against the Ix program pins before reporting
 the arithmetic gate and label capacity. The cap bounds the initialized
@@ -61,6 +62,18 @@ private def checkSpan (k : DecodedV7Key) : IO Unit := do
     throw (IO.userError "one-byte-short span passed the prefix capacity check")
   IO.println s!"first cap {first} bytes, pin message bound {pins} field elements"
   IO.println s!"prefix cap {cap} bytes, base span {base} bytes, span {span} bytes at extra {cap}"
+  let count := RecoverLayout.countCap sys
+  let full := Recovery.cap k.sys b
+  unless sys.fri.numQueries == 187 && sys.fri.queryPowBits == 28 &&
+      sys.fri.commitPowBits == 0 && sys.fri.maxLogArity ≤ 4 do
+    throw (IO.userError "unexpected physical opening schedule")
+  unless count == 705312 && full == max cap (72 + 40 * count) && full == 28212552 &&
+      WireHash.span k.sys full == full && WireHash.width k.sys full == 225700953 do
+    throw (IO.userError "unexpected physical opening budget")
+  unless WireHash.span k.sys (full-1) < full && cap ≤ WireHash.span k.sys (full-1) do
+    throw (IO.userError "opening cap boundary mismatch")
+  IO.println s!"opening bound {count} field elements, full span {full} bytes"
+  IO.println s!"tagged address {WireHash.width k.sys full + 1} bits, grinding 28 bits"
 
 def main (args : List String) : IO Unit := do
   let [file] := args | throw (IO.userError "CheckSourcePrefix aggregation-v7.vk")

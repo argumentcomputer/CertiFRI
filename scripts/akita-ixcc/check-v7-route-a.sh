@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Check the v7 byte, eligibility and typed-oracle equivalences against the selected Ix checkout.
 set -euo pipefail
-if [[ $# != 1 && ! ( $# == 3 && ( $2 == --export-prefix || $2 == --export-physical || $2 == --export-theorem || $2 == --export-base ) ) ]]; then
-  printf 'usage: %s IX_ROOT [{--export-prefix|--export-physical|--export-theorem|--export-base} NEW_DIRECTORY]\n' "$0" >&2
+if [[ $# != 1 && ! ( $# == 3 && ( $2 == --export-recorded || $2 == --export-prefix || $2 == --export-physical || $2 == --export-theorem || $2 == --export-base ) ) ]]; then
+  printf 'usage: %s IX_ROOT [{--export-recorded|--export-prefix|--export-physical|--export-theorem|--export-base} NEW_DIRECTORY]\n' "$0" >&2
   exit 2
 fi
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -31,6 +31,7 @@ cmp "$root/Proofs/lean-toolchain" "$ix/lean-toolchain"
     CryptixProofs.CertiAkita.V7DuplexBatch \
     CryptixProofs.CertiAkita.V7WireDynamic CryptixProofs.CertiAkita.V7WireHybrid \
     CryptixProofs.CertiAkita.V7MainPort CryptixProofs.CertiAkita.V7PcsPartPrice \
+    CryptixProofs.CertiAkita.V7RecoverPort CryptixProofs.CertiAkita.V7RecordLog \
     CryptixProofs.CertiAkita.V7NarrowMeter \
     CryptixProofs.CertiAkita.V7Prefix CryptixProofs.CertiAkita.V7Guard \
     CryptixProofs.CertiAkita.OuterHash CryptixProofs.CertiFRI.P3.WireRoundTrip \
@@ -58,6 +59,7 @@ modules=(
   CheckV7WireBounds CheckV7WireCertificate CheckV7WireAudit
   CheckV7PrefixCost CheckV7PrefixBounds CheckV7PrefixPort CheckV7PrefixCostAudit
   CheckV7PrefixPcs CheckV7PrefixCertificate CheckV7PrefixAudit
+  CheckV7RecordedCost CheckV7RecordedBounds CheckV7RecordedCertificate CheckV7RecordedAudit
 )
 cd "$ix"
 for mod in "${modules[@]}"; do
@@ -66,7 +68,7 @@ for mod in "${modules[@]}"; do
     -o "$work/$mod.olean" "$src/$mod.lean"
 done
 lean --run Scripts/KernelReplay.lean --worker-strict "${modules[@]}"
-printf 'Checked %s cross-package modules. Physical PCS probabilities and the matrix bound remain open.\n' "${#modules[@]}"
+printf 'Checked %s cross-package modules. Row authentication and the matrix bound remain open.\n' "${#modules[@]}"
 if [[ $# == 3 ]]; then
   bash "$src/export-v7-theorem.sh" "$ix" "$work" "$export_dir" "$2"
 fi

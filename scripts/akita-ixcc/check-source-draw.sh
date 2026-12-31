@@ -16,7 +16,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 targets=(CryptixProofs.CertiAkita.V7PhysicalWindowBatch CryptixProofs.CertiAkita.V7PhysicalReceipt)
 if [[ $# == 3 ]]; then
-  targets+=(CryptixProofs.CertiAkita.V7MainPriceCheck CryptixProofs.CertiAkita.V7ChainReplay)
+  targets+=(CryptixProofs.CertiAkita.V7MainPriceCheck CryptixProofs.CertiAkita.V7RecoverPort)
 fi
 (cd "$root/Proofs" && lake build "${targets[@]}") >&2
 (cd "$ix" && lake build +Ix.Cert.Akita.Admission) >&2

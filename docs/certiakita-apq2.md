@@ -8,6 +8,9 @@ the public seed and grid. Its security theorem is a reduction with a
 specific matrix term. It does not certify the production Akita PCS or
 replace the verification of an Ix aggregation proof.
 
+The [joint v7 experiment](certiakita-v7-route-a.md) keeps both
+proofs and accounts for their queries in a single model.
+
 The [end-to-end goal](certiakita-qrom.md#the-statement-to-prove)
 also requires a production schedule, extraction without a supplied
 public grid, the trace semantics of the actual Ix verifier, and a

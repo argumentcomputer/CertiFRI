@@ -1,5 +1,9 @@
 # CertiAkita and the 128-bit QROM proof target
 
+See the [fixed-key v7 comparison](certiakita-v7-route-a.md) for the
+latest conditional bound, the exact deployed schedule checks and the
+distinction between the physical verifier and the finite oracle model.
+
 **Production PCS certification remains open.** Lean proves a 128-bit
 query curve for [weak source extraction from AKR1](certiakita-root.md),
 a separate public certificate that discloses the source grid on

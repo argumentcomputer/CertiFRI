@@ -1,5 +1,9 @@
 # CertiAkita for Ix 0.7
 
+The [Route A comparison](certiakita-v7-route-a.md) now verifies the
+original v7 and APQ2 bodies together. It provides a conditional QROM
+bound for the joint model and a checklist for the single-proof route.
+
 ## Agreed design
 
 Target `jcb/ix-0.7`. The public route skips WHIR. The private route uses

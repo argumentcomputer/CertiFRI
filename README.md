@@ -122,6 +122,11 @@ extraction proof remain open.
 The [public path](docs/certiakita-shell-path.md) checks ordered frames,
 balanced repacking and a terminal equality in one QROM experiment.
 
+The [Ix aggregation-v7 comparison](docs/certiakita-v7-route-a.md)
+binds the original claim and both proof bodies to a fixed-key reduction.
+It records the exact query ceilings, the outstanding matrix assumption
+and the remaining physical transcript and compression work.
+
 The [weighted M22 WHIR proof](docs/certiakita-weighted-m22.md)
 covers all five rounds and the eight terminal sum-check steps. It allows
 adaptive points and targets, with a separate error for sparse weights

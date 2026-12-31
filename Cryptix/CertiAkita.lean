@@ -39,6 +39,9 @@ import Cryptix.CertiAkita.PairedPinned
 import Cryptix.CertiAkita.PairedPublicCert
 import Cryptix.CertiAkita.PairedCheckedBytes
 import Cryptix.CertiAkita.CoordinateGrid
+import Cryptix.CertiAkita.ShellPower
+import Cryptix.CertiAkita.ShellRow
+import Cryptix.CertiAkita.ShellRecover
 
 /-!
 # CertiAkita

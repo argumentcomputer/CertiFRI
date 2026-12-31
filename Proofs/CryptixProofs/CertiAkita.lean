@@ -69,6 +69,12 @@ import CryptixProofs.CertiAkita.ReprogramBlockAudit
 import CryptixProofs.CertiAkita.CubeCoherentAudit
 import CryptixProofs.CertiAkita.CubeOutcomeAudit
 import CryptixProofs.CertiAkita.ReprogramGridAudit
+import CryptixProofs.CertiAkita.ShellDeterminantAudit
+import CryptixProofs.CertiAkita.ShellLiftAudit
+import CryptixProofs.CertiAkita.ShellPowerAudit
+import CryptixProofs.CertiAkita.ShellRowAudit
+import CryptixProofs.CertiAkita.ShellRecoverAudit
+import CryptixProofs.CertiAkita.ShellFoldAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -152,6 +158,11 @@ the complete grid has a large rejection term, quantified by
 The single-history eight-coordinate bound in `FS.fs_to_grid` uses
 3,281 accepting projections and raises the success probability to
 the power 6,561. Its output event checks the measured commitment.
+
+`Shallow.row_at_64` bounds a packed folding discrepancy anywhere on
+the oracle trace for a fixed assignment of input pairs to sites. It
+uses the 256 through 2048-dimensional signed challenge profiles. The
+APQ2 fixture uses the separate 64-dimensional support.
 
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.

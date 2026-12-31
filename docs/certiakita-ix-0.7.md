@@ -188,8 +188,11 @@ proof's per-round query ceiling, and the original low-blowup M22 rows
 need different slack certificates. The
 [proof-side check](../scripts/CheckAkitaQrom.lean) verifies the revised
 M22, b0 = 4, qpow = 28 vector `[123,80,60,48,40]` with **351 queries**.
-It also verifies five comparison ladders. Full profile security and the
-joint privacy theorem remain separate gates.
+It also verifies five comparison ladders. The [revised M22 proofs](certiakita-sequential-qrom.md#m22-whir-and-the-private-route)
+derive 7,920 unshared path positions for this candidate and instantiate
+the ordinary WHIR opening forgery theorem. They also bind the weighted
+mask to the two accepted sections. Full weighted security and joint
+privacy remain separate gates.
 
 M22 at b0 = 4 reduces the first domain by 16× against b0 = 8. At qpow 32
 the unshared path count grows by about 36%. Select the fastest end-to-end

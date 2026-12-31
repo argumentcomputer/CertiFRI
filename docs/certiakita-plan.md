@@ -26,8 +26,11 @@ The [committed multiplication trace](certiakita-committed-air.md)
 links the GKR leaf to 14 gate equations, then batches all 32 columns
 into one quadratic evaluation of the original committed table.
 The reference opening reveals the 512 rows and recomputes the commitment.
-Replacing this disclosure requires an opening protocol for the derived
-quadratic point and a bound on accepting a false opening at that point.
+The [sequential verifier](certiakita-sequential-qrom.md) checks the
+first quadratic opening message and both carrier identities on this
+grid. Replacing the disclosure still requires bounded response checks,
+successor authentication, terminal verification and extraction at the
+derived point.
 
 The first executable profile now runs through Fig. 7 for one packing
 fold and its full-disclosure terminal. All of its proofs live in the

@@ -25,6 +25,10 @@ checks the GKR leaf and the multiplication gates with a single opening.
 For the public 512-row verifier the information term is at most
 2⁻¹³¹ when Q + 84 ≤ 2⁶⁴. The probability of accepting another disclosed
 grid with the pinned commitment remains an explicit additional term.
+The [sequential accounting](certiakita-sequential-qrom.md) now
+partitions that event into four disjoint, executable evidence checks.
+It also gives a conditional recovery theorem for a 44,620-byte frame
+with stronger work checks and the quadratic first message.
 Keep the production schedule and the Tier C1 computational bridge
 as separate release gates.
 
@@ -461,6 +465,11 @@ running a quantum device or enumerating the response space.
 
 ### Remaining reduction
 
+The [single-readout reduction](certiakita-sequential-qrom.md#interactive-extraction)
+replaces the sum of individual recording losses by a single distinguishing
+game and accounts for six disjoint failure types. It also averages over
+the root sign vector. The other coordinates still use scheduled probes.
+
 These are deliberately selected tapes. A prover's ordinary acceptance
 rate alone gives no useful lower bound here. The next step is to relate
 freshly sampled continuations to extractable families, with concrete
@@ -744,11 +753,10 @@ executable checker, both query ceilings and the full ladder inequalities.
 | 22 | 4 | 32 | 121, 78, 59, 47, 40 |
 | 22 | 5 | 32 | 97, 67, 53, 43, 37 |
 
-Benchmark the revised M22, b0 = 4, qpow = 28 candidate first if the actual
-aggregation-verifier trace fits. These checks leave the full execution
-context, extraction, and privacy proofs open. The named WHIR algebraic
-HVZK theorem uses fixed challenges and a particular query vector. Prove
-the joint distribution of the new proof bytes, public metadata, failure
-behavior, auxiliary quantum registers and oracle. Only then apply
-data processing to the identical randomized wrapping channel on real
-and simulated inputs.
+Benchmark the revised M22, b0 = 4, qpow = 28 candidate first if the
+actual aggregation-verifier trace fits. The [M22 proofs](certiakita-sequential-qrom.md#m22-whir-and-the-private-route)
+now instantiate the ordinary opening forgery bound and prove classical
+data processing for algebraic views. The weighted transcript has a
+separate deterministic prefix proof. Its quantum forgery reduction and
+the joint distribution of the proof bytes, metadata, failures, auxiliary
+quantum registers and oracle remain open.

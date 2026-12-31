@@ -8,6 +8,12 @@ recomputes the 14-variable Akita commitment using the disclosed table.
 A succinct opening, zero knowledge, full Ix verification and production
 PCS security remain open.
 
+The [sequential verifier](certiakita-sequential-qrom.md) adds an opt-in
+transcript with extra work on two draws, decomposes the alternate-grid
+event into four disjoint layer events and checks the first quadratic
+opening message. Its new frame has a separate Lean acceptance theorem.
+All IxCC results on this page concern the original 44,108 bytes.
+
 ## What a proof carries
 
 The public [example](../Cryptix/CertiAkita/AirExample.lean) has

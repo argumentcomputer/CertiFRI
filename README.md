@@ -97,6 +97,13 @@ The QROM bound retains an alternate disclosure with the same commitment
 as a separate error. Production Akita certification and the Ix
 application theorem remain open.
 
+Run `lake exe akita-air-work-check` to reproduce the opt-in
+[44,620-byte frame](docs/certiakita-sequential-qrom.md) with stronger
+work checks on two draws. It adds the first quadratic opening message
+to the public trace. Lean proves conditional grid recovery and accounts
+for the four commitment layers separately. The same notes cover the
+revised M22 WHIR opening bound and the remaining weighted-mask proof.
+
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)
 reconstructs the commitment and first opening, replays the first fold draw,
 and parses the full 68,826-byte Rust proof, including its terminal response.

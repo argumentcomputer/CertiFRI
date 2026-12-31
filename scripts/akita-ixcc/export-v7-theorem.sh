@@ -3,7 +3,7 @@
 set -euo pipefail
 ulimit -s 262144
 if [[ $# != 4 ]]; then
-  echo 'Use check-v7-route-a.sh IX_ROOT --export-theorem NEW_DIRECTORY' >&2
+  echo 'Use check-v7-route-a.sh IX_ROOT --export-physical NEW_DIRECTORY' >&2
   exit 2
 fi
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -11,6 +11,9 @@ ix=$(cd "$1" && pwd -P)
 objects=$(cd "$2" && pwd -P)
 out=$(cd "$3" && pwd -P)
 case $4 in
+  --export-physical)
+    module=CheckV7WireCertificate
+    theorem=Ix.Cert.Akita.Binding.Direct.Wire.accepted_receipt ;;
   --export-base)
     module=CheckV7Certificate
     theorem=Ix.Cert.Akita.Binding.Direct.Game.accepted ;;

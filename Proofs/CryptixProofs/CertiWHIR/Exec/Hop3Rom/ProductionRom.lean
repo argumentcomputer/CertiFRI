@@ -170,11 +170,78 @@ private theorem total_used {x y z : Nat} (first : y ≤ x + 832) (last : z ≤ y
   _ ≤ x + 832 + 4212 := last.trans (Nat.add_le_add_right first _)
   _ = _ := Nat.add_assoc x 832 4212
 
+/-- Both the initializer and observation calls preserve each decoded message cell. -/
+theorem keep_messages {m n : Nat → GoldilocksExt5} {msgs : Array (BatchMessage Goldilocks)}
+    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m n)
+    (stored : Hop3Phase2MessagesAt m msgs) : Hop3Phase2MessagesAt n msgs := by
+  apply stored.congr
+  intro a ha
+  apply keep
+  have high := ha.1
+  unfold Hop3ProdRam.msgArgoff at high
+  unfold phase3SeedFrame StdRam.APP_BASE Ram.ARG0 Ram.ARG3 Hop3ProdRam.seedBytes Hop3ProdRam.constX
+  omega
+
 /-- On an accepting run at the start of Phase 2 the checked production
 program authenticates the claims and initializes the challenger before
 the first observation. The single counter premise covers the 832-handle
 increase during Phase 2 and the initializer's 4186-handle input bound.
 No intermediate state, code placement or initializer result is assumed. -/
+theorem through_init_with_messages {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {sp : Nat}
+    {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta} {claimDig : Digest64}
+    (ok : check prog = true)
+    (spLo : Ram.CALL_STACK_BASE ≤ sp) (spHi : sp + 6 < Ram.CALL_STACK_BASE + 32) :
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape start (start + 1620)
+      (fun st =>
+        st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 5018) + 8 < Goldilocks.order ∧
+        Hop3Phase1MemInv st.mem sys vkMeta ∧ DigestLimbsAt st.mem Hop3ProdRam.pubClaimDig claimDig)
+      (fun st out =>
+        ∃ pre : BatchPreamble Goldilocks Digest64,
+          Hop3Phase2MessagesAt out.mem pre.messages ∧
+          Hop3Phase2MemInv out.mem sys pre ∧ Hop3Phase1MemInv out.mem sys vkMeta ∧
+          Admissible.fixedActiveOk sys pre = true ∧
+          v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
+          out.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+          Hop3Phase3Initialized tape out.mem sys.fri ∧
+          (out.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 5044 ∧
+          MemAgreeOn (fun a =>
+            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
+            phase3SeedFrame a) st.mem out.mem) := by
+  intro fuel st hpc initial run
+  obtain ⟨stack0, room, input, publicIo⟩ := initial
+  obtain ⟨_, _, _, subs, here, streaming, body⟩ := checked ok
+  unfold mainCode at here
+  obtain ⟨f, mid, hf, hm, pm, ⟨cost, pre, tables, p2, p1, active, claim, stack, keep⟩, rm⟩ :=
+    exec_emitPhase2Claims_with_messages (pc := start) (memSize := hop3Cdhz25ProdConfig.memSize)
+      (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
+      (by decide) (by decide) spLo (by omega) subs (codeAt_append_left here)
+      fuel st hpc ⟨stack0, by omega, input, publicIo⟩ run
+  have seed := codeAt_append_right here
+  rw [emitPhase2Claims_length] at seed
+  obtain ⟨g, jump, hg, hj, pj, ⟨_, ret, _, _, args, frame⟩, rj⟩ :=
+    exec_emitPhase3Seed (pc := start + 1013) (initPc := initPc) (fri := sys.fri)
+      (by decide) (by decide) seed f mid pm p1.fri_ok rm
+  have atJump : (jump.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 832 := by
+    rw [frame Ram.B2_NEXT_H (by unfold phase3SeedFrame; decide)]
+    exact cost
+  have stackJ := (frame Ram.SP (by unfold phase3SeedFrame; decide)).trans stack
+  obtain ⟨last, out, hl, ho, po, ⟨init, restored, used, saved⟩, ro⟩ :=
+    exec_subChInitFromBytes (ret := start + 1620) (pc := initPc) (fri := sys.fri)
+      streaming spLo spHi (by decide) (by decide) body g jump pj
+      ⟨ret, stackJ, args, init_room atJump room⟩ rj
+  have preserved : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a)
+      mid.mem out.mem := fun a ha => (saved a ha.1).trans (frame a ha.2)
+  refine ⟨last, out, hl.trans (hg.trans hf), (hm.trans hj).trans ho, po,
+    ⟨pre, keep_messages preserved tables, phase3_frame_phase2 preserved p2, phase3_frame_phase1 preserved p1,
+      active, claim, restored, init, total_used atJump used, ?_⟩, ro⟩
+  intro a ha
+  obtain ⟨lo, hi, ns, nm, nc, temp, stable⟩ := ha
+  exact (preserved a ⟨lo, stable⟩).trans (keep a ⟨lo, hi, ns, nm, nc, temp⟩)
+
+/-- Project away the message table when only the authenticated claims are needed. -/
 theorem through_init {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {sp : Nat}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta} {claimDig : Digest64}
     (ok : check prog = true)
@@ -197,36 +264,10 @@ theorem through_init {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {
             a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
-  intro fuel st hpc initial run
-  obtain ⟨stack0, room, input, publicIo⟩ := initial
-  obtain ⟨_, _, _, subs, here, streaming, body⟩ := checked ok
-  unfold mainCode at here
-  obtain ⟨f, mid, hf, hm, pm, ⟨cost, pre, p2, p1, active, claim, stack, keep⟩, rm⟩ :=
-    exec_emitPhase2Claims_with_bound (pc := start) (memSize := hop3Cdhz25ProdConfig.memSize)
-      (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
-      (by decide) (by decide) spLo (by omega) subs (codeAt_append_left here)
-      fuel st hpc ⟨stack0, by omega, input, publicIo⟩ run
-  have seed := codeAt_append_right here
-  rw [emitPhase2Claims_length] at seed
-  obtain ⟨g, jump, hg, hj, pj, ⟨_, ret, _, _, args, frame⟩, rj⟩ :=
-    exec_emitPhase3Seed (pc := start + 1013) (initPc := initPc) (fri := sys.fri)
-      (by decide) (by decide) seed f mid pm p1.fri_ok rm
-  have atJump : (jump.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 832 := by
-    rw [frame Ram.B2_NEXT_H (by unfold phase3SeedFrame; decide)]
-    exact cost
-  have stackJ := (frame Ram.SP (by unfold phase3SeedFrame; decide)).trans stack
-  obtain ⟨last, out, hl, ho, po, ⟨init, restored, used, saved⟩, ro⟩ :=
-    exec_subChInitFromBytes (ret := start + 1620) (pc := initPc) (fri := sys.fri)
-      streaming spLo spHi (by decide) (by decide) body g jump pj
-      ⟨ret, stackJ, args, init_room atJump room⟩ rj
-  have preserved : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a)
-      mid.mem out.mem := fun a ha => (saved a ha.1).trans (frame a ha.2)
-  refine ⟨last, out, hl.trans (hg.trans hf), (hm.trans hj).trans ho, po,
-    ⟨pre, phase3_frame_phase2 preserved p2, phase3_frame_phase1 preserved p1,
-      active, claim, restored, init, total_used atJump used, ?_⟩, ro⟩
-  intro a ha
-  obtain ⟨lo, hi, ns, nm, nc, temp, stable⟩ := ha
-  exact (preserved a ⟨lo, stable⟩).trans (keep a ⟨lo, hi, ns, nm, nc, temp⟩)
+  intro fuel s hp init run
+  obtain ⟨f, t, hf, ht, pt, ⟨pre, _, post⟩, rt⟩ :=
+    through_init_with_messages (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig) ok spLo spHi fuel s hp init run
+  exact ⟨f, t, hf, ht, pt, ⟨pre, post⟩, rt⟩
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.checkAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -247,6 +288,14 @@ theorem through_init {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_seed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms through_seed
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.keep_messages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms keep_messages
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_init_with_messages' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms through_init_with_messages
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.ProductionRom.through_init' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

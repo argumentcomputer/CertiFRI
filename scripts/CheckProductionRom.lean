@@ -1,4 +1,4 @@
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.ProductionRom
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Shape
 
 /-! Check the canonical bytes of the production Hop 3 program and the
 instruction ranges consumed by the phase proofs. -/
@@ -35,6 +35,15 @@ private def controls (prog : Array VmInstr) (bs : ByteArray) : IO Unit := do
       b2.pushBytePc, b2.pushU32WPc, b2.pushValPc, b2.pushU32Pc, b2.pushDigPc, b2.finPc, b2.ltBoolPc] do
     let altered := prog.set! pc { prog[pc]! with a0 := prog[pc]!.a0 ^^^ 1 }
     if checkCalls altered then throw (IO.userError s!"altered subroutine accepted at {pc}")
+  for (pc, code) in [(6461, Observe.main), (Observe.observePc, Observe.observeVal),
+      (Observe.beginPc, Observe.beginStream),
+      (Observe.digestPc, emitSubB2PushDigestH b2.pushU32WPc),
+      (6498, Shape.main), (6482, ObserveVk.main), (ObserveVk.digestObserverPc, ObserveVk.digestObserver),
+      (3624, emitPhase1VkHash 3624 b2), (4463, emitPhase1VkAuth 4463 b2)] do
+    for off in [0, code.length - 1] do
+      let changed := prog.set! (pc + off) { prog[pc + off]! with a1 := prog[pc + off]!.a1 ^^^ 1 }
+      if checkAt changed pc code then
+        throw (IO.userError s!"incorrect observation block at {pc + off} accepted")
   let wide := prog.set! 0 { prog[0]! with op := prog[0]!.op + 256 }
   unless encodeRomBytes wide == bs && !(check wide) do
     throw (IO.userError "invalid instruction width control")
@@ -51,5 +60,9 @@ def main (args : List String) : IO Unit := do
       if prog[start+i]? != some ins then
         throw (IO.userError s!"first difference at {start+i}, expected {repr ins}, got {repr prog[start+i]?}")
     throw (IO.userError s!"ROM check failed, phase checks {checkBlocks prog}, call checks {checkCalls prog}")
+  unless checkObserve prog do throw (IO.userError "observation block mismatch")
+  unless checkVk prog do throw (IO.userError "VK observation block mismatch")
+  unless checkVkAuth prog do throw (IO.userError "VK hash or authentication block mismatch")
+  unless checkShape prog do throw (IO.userError "circuit shape block mismatch")
   controls prog bs
-  IO.println s!"OK Hop 3 production ROM, {prog.size} instructions, {bs.size} bytes, {mainCode.length} phase instructions, 165 initializer instructions and all controls"
+  IO.println s!"OK Hop 3 production ROM, {prog.size} instructions, {bs.size} bytes, {mainCode.length} phase instructions, 165 initializer instructions, VK authentication, observation blocks, 208 circuit shape instructions and all controls"

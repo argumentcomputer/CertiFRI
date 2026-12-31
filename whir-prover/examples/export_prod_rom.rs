@@ -35,6 +35,12 @@ fn main() -> io::Result<()> {
         "sub_b2_push_digest_limbs",
         "sub_b2_finalize",
         "sub_h3_u32_lt_bool",
+        "sub_v7ch_begin",
+        "sub_v7ch_observe_val",
+        "sub_b2_push_digest_h",
+        "sub_v7ch_observe_digest_limbs",
+        "sub_v7ch_observe_ext5",
+        "sub_v7ch_flush",
     ] {
         println!("{name}={}", batch.labels[name]);
     }

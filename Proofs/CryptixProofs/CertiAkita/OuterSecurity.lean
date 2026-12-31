@@ -49,7 +49,7 @@ theorem stage_bound :
     (fun w => (input w).program_cost s n) (fun w H => (input w).miss_mark f H)
   simpa only [Qrom.digest_card, Nat.cast_pow, Nat.cast_ofNat] using h
 
-private theorem budget (Q n : ℕ) :
+theorem stage_budget (Q n : ℕ) :
     16 * ((Q+1+n : ℕ) : ℝ)^2 * (5 / 2^268) + 2 * n / 2^512 ≤
       (((Q+1+n : ℕ) : ℝ) / 2^128)^2 / 32 := by
   let N : ℝ := ((Q+1+n : ℕ) : ℝ)
@@ -68,7 +68,7 @@ include hf in
 theorem stage_bound_128 :
     Qrom.probability A Qrom.xor Q (fun w H => (input w).miss f H) ≤
       (((Q+1+n : ℕ) : ℝ) / 2^128)^2 / 32 :=
-  (stage_bound f hf input A Q).trans (budget Q n)
+  (stage_bound f hf input A Q).trans (stage_budget Q n)
 
 include hf in
 theorem stage_bound_64 (hQ : Q + 1 + n ≤ 2^64) :

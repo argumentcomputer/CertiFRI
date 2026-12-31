@@ -9,6 +9,7 @@ import CryptixProofs.CertiAkita.ShellProfile
 import CryptixProofs.CertiAkita.OuterDense
 import CryptixProofs.CertiAkita.OuterPinned
 import CryptixProofs.CertiAkita.AuditOuter
+import CryptixProofs.CertiAkita.AuditGkrV2
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -53,6 +54,11 @@ and its remaining final-evaluation error. `OuterPinned.false_sum_128`
 instantiates the exact byte predicate on a fixed degree-five product.
 `OuterGkr.layer_reduction` bounds the one-layer mixed-claim event with
 an explicit point or child residual. See `AuditOuter` for statement locks.
+The opt-in `OuterGkr.V2.verify_reduction` accounts for all layers
+in one oracle game with a single residual for an incorrect leaf.
+`fixed_table_64` discharges that residual by direct evaluation.
+`Pinned.false_header_128` binds the claimed public value and root
+denominator in the 32-group verifier. See `AuditGkrV2`.
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.
 -/

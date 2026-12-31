@@ -5223,7 +5223,7 @@ private theorem qInterRound_allInDb_for {H : WhirQromX → WhirQromY} {D : WhirQ
     openedRows := openedRows, siblings := siblings,
     hOpenExt := ⟨hparseEq.1, hqsLt, hparseEq.2, hvm⟩, hMkDb := hMkDb }⟩⟩
 
-private theorem qInterRoundsFor_allInDb_for {H : WhirQromX → WhirQromY}
+theorem qInterRoundsFor_allInDb_for {H : WhirQromX → WhirQromY}
     {D : WhirQromX → Option WhirQromY} (hNoCol : ¬ DbHasCollision whirObs D)
     {ctx : WhirQromGenCtx} (hctx : ctx.OK)
     {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5}
@@ -5270,7 +5270,7 @@ private theorem qInterRoundsFor_allInDb_for {H : WhirQromX → WhirQromY}
     rw [hRadd] at hmEnd
     exact ⟨hRunTail, hmEnd, ⟨.cons k0 kTail⟩⟩
 
-private theorem qFinalRoundFor_allInDb_for {H : WhirQromX → WhirQromY}
+theorem qFinalRoundFor_allInDb_for {H : WhirQromX → WhirQromY}
     {D : WhirQromX → Option WhirQromY} (hNoCol : ¬ DbHasCollision whirObs D)
     {ctx : WhirQromGenCtx} (hctx : ctx.OK) {rFin : ℕ} (hrFinEq : rFin = ctx.numRounds - 1)
     {curIn : TwoCursor} {chIn : V7Challenger} {stIn : Digest64} {claimIn : GoldilocksExt5}

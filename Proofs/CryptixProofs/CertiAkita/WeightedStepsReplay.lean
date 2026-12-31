@@ -75,7 +75,7 @@ private theorem clean_block {j : Fin 3} (clean : ¬ Trouble (joint scope) D)
   intro bad
   exact clean (.inr ⟨stepKey u j,u.block j,key,.inr ⟨_,_,h.current_eq,bad⟩⟩)
 
-private theorem next_scan {j : Fin 3} (clean : ¬ Trouble (joint scope) D)
+theorem next_scan {j : Fin 3} (clean : ¬ Trouble (joint scope) D)
     (h : Rebuilt scope D u base j) (live : u.Read D j) :
     ∃ n, xofScanExt5 (wordsOf (u.block j)) 0 = some (n,u.alpha j) := by
   have notBad := clean_block clean h live
@@ -88,7 +88,7 @@ private theorem next_scan {j : Fin 3} (clean : ¬ Trouble (joint scope) D)
     have eq := (sampleChallengeExt5With_eq_of_aligned_some hal scan sample).1
     exact ⟨n,by rw [eq]⟩
 
-private theorem advance_meta (j : Fin 3)
+theorem advance_meta (j : Fin 3)
     (hm : ChMeta (u.ch j.castSucc) (2 + j.val.toUInt64) (u.ch j.castSucc).state .empty)
     (live : u.Read D j) :
     ChMeta (u.ch j.succ) (2 + (j.val+1).toUInt64) (u.block j 0) .empty := by

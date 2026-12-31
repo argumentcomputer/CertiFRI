@@ -3913,7 +3913,7 @@ structure WhirTermData (H : WhirHashOracle) (p : WhirParams)
   hresEval : Cryptix.CertiWHIR.mleEval residual tail = some resEval
   hcheck : claimFin = termW.mul resEval
 
-private theorem baseW_fold_refines (baseW0 combRand : GoldilocksExt5)
+theorem baseW_fold_refines (baseW0 combRand : GoldilocksExt5)
     (baseOodSamples : Array (GoldilocksExt5 × GoldilocksExt5))
     (fullPoint : Array GoldilocksExt5) :
     let combPows := powersExt5 combRand (baseOodSamples.size + 1)
@@ -3954,7 +3954,7 @@ private theorem baseW_fold_refines (baseW0 combRand : GoldilocksExt5)
   exact hloop baseOodSamples.size le_rfl
 
 /-- Extract one intermediate round (`r + 1 ≠ p.numRounds`) from the body of `verifyWhirCoreWith`. -/
-private theorem whirCore_interRound_step_extract {H : WhirHashOracle} {p : WhirParams}
+theorem whirCore_interRound_step_extract {H : WhirHashOracle} {p : WhirParams}
     {r qCount : ℕ} {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5}
     (hnotFin : (r + 1 == p.numRounds) = false) (hqr : p.queries[r]? = some qCount)
     {cur : TwoCursor} {ch : V7Challenger} {claim : GoldilocksExt5} {curRoot : Digest64}
@@ -4253,7 +4253,7 @@ private theorem whirCore_interRound_step_extract {H : WhirHashOracle} {p : WhirP
   rw [← hfin, hglOutEq, hglMidEq, Array.append_assoc]
 
 /-- Extract the final round (`r + 1 = p.numRounds`, `r ≠ 0`) from the body of `verifyWhirCoreWith`. -/
-private theorem whirCore_finalRound_step_extract {H : WhirHashOracle} {p : WhirParams}
+theorem whirCore_finalRound_step_extract {H : WhirHashOracle} {p : WhirParams}
     {r qCount : ℕ} {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5}
     (hrNe0 : (r == 0) = false) (hFin : (r + 1 == p.numRounds) = true) (hqr : p.queries[r]? = some qCount)
     {cur : TwoCursor} {ch : V7Challenger} {claim : GoldilocksExt5} {curRoot : Digest64}
@@ -4615,7 +4615,7 @@ private theorem list_range_eq_range'_append {n : ℕ} (hn : 1 ≤ n) :
   congr 1
   exact List.range_eq_range'
 
-private theorem whirCore_forIn_peel {H : WhirHashOracle} {p : WhirParams}
+theorem whirCore_forIn_peel {H : WhirHashOracle} {p : WhirParams}
     {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5} {qAt : ℕ → ℕ}
     {body : ℕ → TwoCursor × V7Challenger × GoldilocksExt5 × Digest64 ×
       Array GoldilocksExt5 × Array GluedClaim × Array GoldilocksExt5 →

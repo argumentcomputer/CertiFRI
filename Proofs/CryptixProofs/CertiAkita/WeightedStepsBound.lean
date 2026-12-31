@@ -17,7 +17,7 @@ open Cryptix.CertiFRI.P3 Cryptix.CertiFRI.Qrom Cryptix.CertiFRI.Oracle
   Cryptix.CertiWHIR Cryptix.CertiWHIR.Qrom
 open scoped Classical
 
-private theorem excludes_setup {scope : Scope} {D : Table} {x : WhirQromX}
+theorem excludes_setup {scope : Scope} {D : Table} {x : WhirQromX}
     {p : Start × StepTarget} (key : current scope D x = some p) (y : WhirQromY) :
     ¬mark scope D x y := by
   obtain ⟨i,raw,_⟩ := Option.bind_eq_some_iff.mp key
@@ -66,7 +66,7 @@ theorem joint_rate (scope : Scope) (D : Table) (x : WhirQromX) :
       bad.resolve_left (excludes_setup h y)
 
 set_option exponentiation.threshold 512 in
-private theorem budget (N : ℕ) (h : N ≤ 2^128) :
+theorem budget (N : ℕ) (h : N ≤ 2^128) :
     (65/64 : ℝ) * 8 * (N:ℝ)^2 * (((3:ℝ)/4)/2^259) +
       65 * 180 * (N:ℝ)^3 / Fintype.card Digest64 ≤
       (49/64 : ℝ) * ((N:ℝ)/2^128)^2 := by

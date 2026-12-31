@@ -24,7 +24,7 @@ private theorem refs (s : Digest64) (o : Option Digest64) (other : Option (Diges
   | none => cases other <;> simp [keyRefAbsorbAux]
   | some d => simp [keyRefAbsorbAux]
 
-private theorem key_prior {key : WhirQromX} {r : UInt64} {s : Digest64} {b : ByteArray}
+theorem key_prior {key : WhirQromX} {r : UInt64} {s : Digest64} {b : ByteArray}
     (decoded : absorbKeyInfoOfOpt (some key) = some (r,s,b)) :
     s ∈ keyRefDigests key ∧ ∀ d, decodeDigest64 b = some d → d ∈ keyRefDigests key := by
   cases key with

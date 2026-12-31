@@ -25,6 +25,21 @@ import CryptixProofs.CertiAkita.WeightedAlgebraAudit
 import CryptixProofs.CertiAkita.WeightedRecorderLinkAudit
 import CryptixProofs.CertiAkita.WeightedStepsAudit
 import CryptixProofs.CertiAkita.WeightedUpdateAudit
+import CryptixProofs.CertiAkita.WeightedExecutionAudit
+import CryptixProofs.CertiAkita.WeightedPeelAudit
+import CryptixProofs.CertiAkita.WeightedInterAudit
+import CryptixProofs.CertiAkita.WeightedFoldMarkerAudit
+import CryptixProofs.CertiAkita.WeightedQueryAlignAudit
+import CryptixProofs.CertiAkita.WeightedQueryGlueAudit
+import CryptixProofs.CertiAkita.WeightedTerminalAudit
+import CryptixProofs.CertiAkita.WeightedLaterAudit
+import CryptixProofs.CertiAkita.WeightedTransitionAudit
+import CryptixProofs.CertiAkita.WeightedQueryAudit
+import CryptixProofs.CertiAkita.WeightedCompleteAudit
+import CryptixProofs.CertiAkita.WeightedAcceptedAirAudit
+import CryptixProofs.CertiAkita.WeightedAdaptiveSeedAudit
+import CryptixProofs.CertiAkita.WeightedAirEventAudit
+import CryptixProofs.CertiAkita.WeightedAdaptiveAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -78,6 +93,15 @@ denominator in the 32-group verifier. See `AuditGkrV2`.
 the AIR and column challenges, retaining one packed-opening error.
 `OuterAir.Disclosure.public_bound` isolates acceptance of a second
 grid at the actual fp128 commitment. See `AuditAir` for statement locks.
+
+`BlindedHop.Weighted.Adaptive.opening_bound` covers all five rounds
+of the weighted M22 WHIR experiment. The point and targets come from
+the initialization preimage. The sparse weights must follow a fixed
+rule of those two arrays or incur the separate term in `reduction`.
+`envelope_reduction` requires the exact request from the envelope,
+and counts the WHIR recorder. The two-experiment sum in
+`paired_reduction` retains the AFQ2 matrix-binding event.
+
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.
 -/

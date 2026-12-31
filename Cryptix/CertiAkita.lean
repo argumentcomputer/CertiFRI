@@ -42,6 +42,8 @@ import Cryptix.CertiAkita.CoordinateGrid
 import Cryptix.CertiAkita.ShellPower
 import Cryptix.CertiAkita.ShellRow
 import Cryptix.CertiAkita.ShellRecover
+import Cryptix.CertiAkita.ShellBind
+import Cryptix.CertiAkita.ShellBindDigits
 
 /-!
 # CertiAkita

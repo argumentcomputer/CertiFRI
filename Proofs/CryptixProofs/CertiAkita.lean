@@ -66,6 +66,9 @@ import CryptixProofs.CertiAkita.ReprogramStrategyAudit
 import CryptixProofs.CertiAkita.ReprogramWorkAudit
 import CryptixProofs.CertiAkita.ReprogramAudit
 import CryptixProofs.CertiAkita.ReprogramBlockAudit
+import CryptixProofs.CertiAkita.CubeCoherentAudit
+import CryptixProofs.CertiAkita.CubeOutcomeAudit
+import CryptixProofs.CertiAkita.ReprogramGridAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -146,6 +149,9 @@ using the byte-specialized client. The separate measured-ticket theorem
 distinct accepted replies at one coordinate. The nine-probe bound for
 the complete grid has a large rejection term, quantified by
 `OuterAir.Paired.Public.FS.exact_cutoff`.
+The single-history eight-coordinate bound in `FS.fs_to_grid` uses
+3,281 accepting projections and raises the success probability to
+the power 6,561. Its output event checks the measured commitment.
 
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.

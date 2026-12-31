@@ -45,6 +45,7 @@ import CryptixTest.CertiAkita.ParamCert
 import CryptixTest.CertiAkita.PairedPublic
 import CryptixTest.CertiAkita.PairedPublicProver
 import CryptixTest.CertiAkita.PairedPublicCert
+import CryptixTest.CertiAkita.Coordinate
 
 /-!
 # CertiAkita transcript, retry and encoding checks

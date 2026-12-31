@@ -80,8 +80,8 @@ private theorem unique_zero {a b r s x : Ext} (nonzero : (1-x)*a+x*b ≠ 0)
   rw [ba] at nonzero hr
   exact nonzero (by linear_combination hr)
 
-theorem lost_rate (n : ℕ) (t : Trace) (past : List Ext) (short : past.length < n) :
-    FractionLE (lost n t past) (31 / 2^268) := by
+theorem lost_rate_one (n : ℕ) (t : Trace) (past : List Ext) (short : past.length < n) :
+    FractionLE (lost n t past) (1 / 2^268) := by
   by_cases any : ∃ d, lost n t past d
   · obtain ⟨_,⟨j,hj,xs,len,hx⟩,r,_,hr⟩ := any
     cases xs with
@@ -89,14 +89,18 @@ theorem lost_rate (n : ℕ) (t : Trace) (past : List Ext) (short : past.length <
     | cons x xs =>
       have zr := killed hr hj xs len
       rw [eval_affine] at hx zr
-      have rate := OuterRound.draw_rate {r} 31 (by simp)
-      rw [Nat.cast_ofNat] at rate
+      have rate := OuterRound.draw_rate {r} 1 (by simp)
+      rw [Nat.cast_one] at rate
       refine rate.mono_left ?_
       rintro d ⟨_,s,hs,dead⟩
       have zs := killed dead hj xs len
       rw [eval_affine] at zs
       exact ⟨s,hs,Finset.mem_singleton.mpr (unique_zero hx zs zr)⟩
   · exact (FractionLE.false.mono_left (fun d h => any ⟨d,h⟩)).mono_right (by positivity)
+
+theorem lost_rate (n : ℕ) (t : Trace) (past : List Ext) (short : past.length < n) :
+    FractionLE (lost n t past) (31 / 2^268) :=
+  (lost_rate_one n t past short).mono_right (by gcongr; norm_num)
 
 open Polynomial
 

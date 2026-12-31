@@ -11,6 +11,14 @@ import CryptixProofs.CertiAkita.OuterPinned
 import CryptixProofs.CertiAkita.AuditOuter
 import CryptixProofs.CertiAkita.AuditGkrV2
 import CryptixProofs.CertiAkita.AuditAir
+import CryptixProofs.CertiAkita.AirWorkHonest
+import CryptixProofs.CertiAkita.BlindedBudget
+import CryptixProofs.CertiAkita.BlindedHopAudit
+import CryptixProofs.CertiAkita.BlindedHopWeightedAudit
+import CryptixProofs.CertiAkita.DisclosureBound
+import CryptixProofs.CertiAkita.QuadraticRootAudit
+import CryptixProofs.CertiAkita.ReadoutBridgeAudit
+import CryptixProofs.CertiAkita.AuditComposition
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

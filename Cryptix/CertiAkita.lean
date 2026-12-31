@@ -30,6 +30,10 @@ import Cryptix.CertiAkita.AirPublicProver
 import Cryptix.CertiAkita.AirCost
 import Cryptix.CertiAkita.AirRequest
 import Cryptix.CertiAkita.AirBinding
+import Cryptix.CertiAkita.AirWorkProver
+import Cryptix.CertiAkita.BlindedBudget
+import Cryptix.CertiAkita.QuadraticRoot
+import Cryptix.CertiAkita.AirWorkRoot
 
 /-!
 # CertiAkita

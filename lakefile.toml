@@ -46,3 +46,9 @@ root = "CheckAkitaGkr"
 name = "akita-air-check"
 srcDir = "scripts"
 root = "CheckAkitaAir"
+
+# Extra work on the two highest-degree draws only.
+[[lean_exe]]
+name = "akita-air-work-check"
+srcDir = "scripts"
+root = "CheckAkitaAirWork"

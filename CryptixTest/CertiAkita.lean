@@ -33,6 +33,11 @@ import CryptixTest.CertiAkita.AirDisclosure
 import CryptixTest.CertiAkita.AirLeaf
 import CryptixTest.CertiAkita.AirGates
 import CryptixTest.CertiAkita.HashPrefix
+import CryptixTest.CertiAkita.AirWork
+import CryptixTest.CertiAkita.CommitBinding
+import CryptixTest.CertiAkita.QuadraticRoot
+import CryptixTest.CertiAkita.AirBudget
+import CryptixTest.CertiAkita.AirWorkRoot
 
 /-!
 # CertiAkita transcript, retry and encoding checks

@@ -46,6 +46,26 @@ import CryptixProofs.CertiAkita.BlindedMerkleAudit
 import CryptixProofs.CertiAkita.BlindedLeafAudit
 import CryptixProofs.CertiAkita.BlindedKeyedAudit
 import CryptixProofs.CertiAkita.BlindedJointAudit
+import CryptixProofs.CertiAkita.ParamCertAudit
+import CryptixProofs.CertiAkita.AdaptiveWorkAudit
+import CryptixProofs.CertiAkita.SeparationAudit
+import CryptixProofs.CertiAkita.MatrixWitnessAudit
+import CryptixProofs.CertiAkita.PairedPublicReplayAudit
+import CryptixProofs.CertiAkita.PairedPublicCertAudit
+import CryptixProofs.CertiAkita.MeterAudit
+import CryptixProofs.CertiAkita.MeterCompileAudit
+import CryptixProofs.CertiAkita.MeterCompileFrontAudit
+import CryptixProofs.CertiAkita.MeterGuardAudit
+import CryptixProofs.CertiAkita.PairedFamilyAudit
+import CryptixProofs.CertiAkita.PairedCheckedAudit
+import CryptixProofs.CertiAkita.CoordinateAudit
+import CryptixProofs.CertiAkita.CoordinateTapeAudit
+import CryptixProofs.CertiAkita.CoordinateAdaptiveAudit
+import CryptixProofs.CertiAkita.CoordinatePairAudit
+import CryptixProofs.CertiAkita.ReprogramStrategyAudit
+import CryptixProofs.CertiAkita.ReprogramWorkAudit
+import CryptixProofs.CertiAkita.ReprogramAudit
+import CryptixProofs.CertiAkita.ReprogramBlockAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -112,6 +132,20 @@ and counts the WHIR recorder. The two-experiment sum in
 on the keyed M22 first tree with a simulated tree under independent
 algebraic challenges and a fixed opening set. It keeps the keyed salt
 distinguishing term. The weighted Fiat–Shamir view remains open.
+
+`OuterAir.Paired.dense_separates` covers arbitrary partials by
+injectivity on the complete signed challenge support. The adaptive
+APQ2 family binds the full public label into the AIR and folding keys.
+`OuterAir.Paired.PublicCert.checked_sound_ep1` packages the checked
+public example with an explicit bounded matrix event and a conditional
+metered estimate. This event compares against a supplied public grid.
+
+`OuterAir.Paired.PublicCert.Bytes.sound_ep1` has the same input semantics
+using the byte-specialized client. The separate measured-ticket theorem
+`OuterAir.Paired.Public.FS.fs_to_block` gives a cubic bound for two
+distinct accepted replies at one coordinate. The nine-probe bound for
+the complete grid has a large rejection term, quantified by
+`OuterAir.Paired.Public.FS.exact_cutoff`.
 
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.

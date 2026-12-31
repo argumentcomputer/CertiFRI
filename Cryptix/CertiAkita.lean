@@ -37,6 +37,8 @@ import Cryptix.CertiAkita.AirWorkRoot
 import Cryptix.CertiAkita.QuadraticResponseSmall
 import Cryptix.CertiAkita.PairedPinned
 import Cryptix.CertiAkita.PairedPublicCert
+import Cryptix.CertiAkita.PairedCheckedBytes
+import Cryptix.CertiAkita.CoordinateGrid
 
 /-!
 # CertiAkita
@@ -95,6 +97,9 @@ public inputs. The Ix application and a succinct PCS remain open.
 every draw. The opt-in APQ2 client `PublicCert.checked` checks the
 experimental public multiplication fixture and its setup pin. Its
 conditional quantum reduction lives in `CryptixProofs.CertiAkita`.
+Given accepted replies at eight coordinate neighbors of the same anchor,
+`Fp128.Coordinate.opening?` reconstructs a candidate grid and checks all
+its canonical digits. One submitted frame does not supply those neighbors.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,
 first opening, first challenge draw, fold algebra and full wire framing.

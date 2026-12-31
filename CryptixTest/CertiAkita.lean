@@ -52,6 +52,7 @@ import CryptixTest.CertiAkita.ShellMatrixBytes
 import CryptixTest.CertiAkita.ShellFrames
 import CryptixTest.CertiAkita.ShellRepack
 import CryptixTest.CertiAkita.ShellPath
+import CryptixTest.CertiAkita.V7Prefix
 
 /-!
 # CertiAkita transcript, retry and encoding checks

@@ -88,6 +88,24 @@ import CryptixProofs.CertiAkita.ShellMatrixAudit
 import CryptixProofs.CertiAkita.ShellFramesAudit
 import CryptixProofs.CertiAkita.ShellRepackAudit
 import CryptixProofs.CertiAkita.ShellPathAudit
+import CryptixProofs.CertiAkita.VectorSingleAudit
+import CryptixProofs.CertiAkita.JointSingleAudit
+import CryptixProofs.CertiAkita.ProductPadAudit
+import CryptixProofs.CertiAkita.ResponseEquivAudit
+import CryptixProofs.CertiAkita.V7BudgetAudit
+import CryptixProofs.CertiAkita.V7PrefixAudit
+import CryptixProofs.CertiAkita.V7SystemAudit
+import CryptixProofs.CertiAkita.V7TransportAudit
+import CryptixProofs.CertiAkita.V7CoeffAudit
+import CryptixProofs.CertiAkita.V7RoundsAudit
+import CryptixProofs.CertiAkita.V7SampleAudit
+import CryptixProofs.CertiAkita.V7SampleFillAudit
+import CryptixProofs.CertiAkita.V7FairAudit
+import CryptixProofs.CertiAkita.V7MerkleAudit
+import CryptixProofs.CertiAkita.V7DuplexAudit
+import CryptixProofs.CertiAkita.V7CleanAudit
+import CryptixProofs.CertiAkita.V7SpongeAudit
+import CryptixProofs.CertiAkita.V7CombinedAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

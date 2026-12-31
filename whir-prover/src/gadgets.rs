@@ -19,10 +19,15 @@
 //!     every non-ROM `d_chain`, `d_merkle`, and `d_pack` row MUST consume `-1` of its RPC call tag!
 //! - **Virtual Constant Tables (`s_Lut`, ZERO preprocessed trees):**
 //!   - Algebraic `ByteXorLut(2^16)`, `Carry4Lut(81)`, `DomH0Lut(32)`.
+//!
+//! The separate `_wide` entry points allow 32-bit CPU steps and timestamps
+//! and 24-bit RAM addresses. They require the matching wide witness,
+//! lookup multiplicities and public boundary. The original entry points
+//! retain the v2 bounds and symbolic expression order.
 
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField64};
 
-use crate::field_ext5::{Digest64, Ext5, Val, ext5_from_base};
+use crate::field_ext5::{Digest64, Ext5, GOLDILOCKS_ORDER, Val, ext5_from_base};
 use crate::sumcheck::blake2b_pred_macro_rows;
 use crate::transcript::WhirDomain;
 
@@ -49,6 +54,10 @@ pub const INV_2_32_U64: u64 = 0xFFFF_FFFE_0000_0002;
 pub const INV_2_U64: u64 = 0x7FFF_FFFF_8000_0001;
 /// Exact Goldilocks inverse `256^{-1} mod p = 0xFEFF_FFFF_0100_0001`.
 pub const INV_256_U64: u64 = 0xFEFF_FFFF_0100_0001;
+
+// For each b here, 2^b divides p-1, so -(p-1)/2^b is its field inverse.
+const INV_2_16_U64: u64 = GOLDILOCKS_ORDER - ((GOLDILOCKS_ORDER - 1) >> 16);
+const INV_2_24_U64: u64 = GOLDILOCKS_ORDER - ((GOLDILOCKS_ORDER - 1) >> 24);
 
 /// RFC 7693 `BLAKE2b-512` initialization vector `IV[0..8]`.
 pub const BLAKE2B_IV: [u64; 8] = [
@@ -293,14 +302,30 @@ pub fn micro_vm_boundary_tuples(
     rom_len: usize,
     mem_size: usize,
 ) -> Vec<SignedBusTuple> {
+    micro_vm_boundary_tuples_impl::<false>(prog_rom_digest_64, rom_len, mem_size)
+}
+
+/// Wide CPU boundary with up to 2^24 RAM cells. The last address is
+/// `mem_size - 1`. Only the public end of the chain can equal 2^24.
+pub fn micro_vm_boundary_tuples_wide(
+    prog_rom_digest_64: &Digest64,
+    rom_len: usize,
+    mem_size: usize,
+) -> Vec<SignedBusTuple> {
+    micro_vm_boundary_tuples_impl::<true>(prog_rom_digest_64, rom_len, mem_size)
+}
+
+fn micro_vm_boundary_tuples_impl<const WIDE: bool>(
+    prog_rom_digest_64: &Digest64,
+    rom_len: usize,
+    mem_size: usize,
+) -> Vec<SignedBusTuple> {
     assert!(
         rom_len >= 8 && rom_len.is_multiple_of(8) && rom_len < PC_HALT_SENTINEL as usize,
         "ROM length must be a positive multiple of 8 < 65535"
     );
-    assert!(
-        (1..=65536).contains(&mem_size),
-        "MEM_SIZE must be in 1..=65536"
-    );
+    let max_cells = if WIDE { 1 << 24 } else { 1 << 16 };
+    assert!((1..=max_cells).contains(&mem_size), "MEM_SIZE must be in 1..={max_cells}");
     let mut out = digest64_to_pub_io_tuples(ROM_IO_BASE, prog_rom_digest_64);
     let blk_last = (rom_len / 8 - 1) as u64;
     out.push((
@@ -413,6 +438,25 @@ impl CoreExpr for Ext5 {
     #[inline]
     fn c_may_be_nonzero(self) -> bool {
         self != Ext5::ZERO
+    }
+}
+
+impl CoreExpr for Val {
+    #[inline]
+    fn c_zero() -> Self {
+        Val::ZERO
+    }
+    #[inline]
+    fn c_one() -> Self {
+        Val::ONE
+    }
+    #[inline]
+    fn c_u64(v: u64) -> Self {
+        Val::from_u64(v)
+    }
+    #[inline]
+    fn c_may_be_nonzero(self) -> bool {
+        self != Val::ZERO
     }
 }
 
@@ -587,13 +631,58 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
     w_shift: &[T; AIR_SHIFT_EVALS],
     zeta: T,
 ) -> T {
+    eval_core_air_constraints_impl::<T, false>(z_hi, w_cur, w_shift, zeta)
+}
+
+/// Wide CPU constraints. The four high-byte range checks are in the
+/// matching wide LogUp leaves. The remaining powers of zeta are unchanged.
+pub fn eval_core_air_constraints_wide_gen<T: CoreExpr>(
+    z_hi: &[T],
+    w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[T; AIR_SHIFT_EVALS],
+    zeta: T,
+) -> T {
+    eval_core_air_constraints_impl::<T, true>(z_hi, w_cur, w_shift, zeta)
+}
+
+fn eval_core_air_constraints_impl<T: CoreExpr, const WIDE: bool>(
+    z_hi: &[T],
+    w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[T; AIR_SHIFT_EVALS],
+    zeta: T,
+) -> T {
     let mut acc = T::c_zero();
     let mut zp = T::c_one();
-    let mut push = |expr: T| {
+    visit_core_constraints::<T, WIDE, false>(z_hi, w_cur, w_shift, |expr| {
         acc += zp * expr;
         zp *= zeta;
-    };
+    });
+    acc
+}
 
+/// Check every active algebraic constraint individually on a base-field row.
+/// A trace diagnostic must also check the LogUp multiset and public boundary.
+pub fn check_core_air_constraints_wide(
+    z_hi: &[Val],
+    w_cur: &[[Val; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[Val; AIR_SHIFT_EVALS],
+) -> bool {
+    let mut valid = true;
+    visit_core_constraints::<Val, true, true>(z_hi, w_cur, w_shift, |expr| {
+        valid &= expr == Val::ZERO;
+    });
+    valid
+}
+
+fn visit_core_constraints<T: CoreExpr, const WIDE: bool, const DIRECT: bool>(
+    z_hi: &[T],
+    w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[T; AIR_SHIFT_EVALS],
+    mut push: impl FnMut(T),
+) {
+    // Only the direct zero test can omit a group whose selector vanishes.
+    // Every batched or symbolic evaluation keeps the full sequence of pushes.
+    let active = |sel: T| !DIRECT || sel.c_may_be_nonzero();
     // 1. Global top-level selectors in `W[3][16..19] = (s_G, s_B_init, 0 [reserved], s_B_fin)` (deg <= 2).
     //    Dead/unauthenticated `s_E` (`W[3][18]`) is removed from `CoreChipAir` v2 and pinned to `0` (P2-1).
     let s_g = w_cur[3][16];
@@ -649,25 +738,27 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
     let c2 = &w_cur[2][8..16];
     let d2 = &w_cur[3][8..16];
 
-    // P0-1: every `s_G` predecessor `(pa, pb, pc, pd)` MUST be `s_G` or `s_B_init`!
-    for r in 0..4usize {
-        push(s_g * (T::c_one() - s_g_prev[r] - s_b_init_prev[r]));
-    }
-    let c_lo2 = (lo32_ext(c_in) + lo32_ext(d1) - lo32_ext(c1)) * inv_2_32;
-    let c_hi2 = (hi32_ext(c_in) + hi32_ext(d1) + c_lo2 - hi32_ext(c1)) * inv_2_32;
-    let c_lo4 = (lo32_ext(c1) + lo32_ext(d2) - lo32_ext(c2)) * inv_2_32;
-    let c_hi4 = (hi32_ext(c1) + hi32_ext(d2) + c_lo4 - hi32_ext(c2)) * inv_2_32;
-    push(s_g * c_lo2 * (c_lo2 - T::c_one()));
-    push(s_g * c_hi2 * (c_hi2 - T::c_one()));
-    push(s_g * c_lo4 * (c_lo4 - T::c_one()));
-    push(s_g * c_hi4 * (c_hi4 - T::c_one()));
-    for i in 0..4usize {
-        let ti = w_cur[1][16 + i];
-        push(s_g * ti * (ti - T::c_one()));
-    }
-    for i in 0..4usize {
-        let ti = w_cur[2][16 + i];
-        push(s_g * ti * (ti - T::c_one()));
+    if active(s_g) {
+        // P0-1: every `s_G` predecessor `(pa, pb, pc, pd)` MUST be `s_G` or `s_B_init`!
+        for r in 0..4usize {
+            push(s_g * (T::c_one() - s_g_prev[r] - s_b_init_prev[r]));
+        }
+        let c_lo2 = (lo32_ext(c_in) + lo32_ext(d1) - lo32_ext(c1)) * inv_2_32;
+        let c_hi2 = (hi32_ext(c_in) + hi32_ext(d1) + c_lo2 - hi32_ext(c1)) * inv_2_32;
+        let c_lo4 = (lo32_ext(c1) + lo32_ext(d2) - lo32_ext(c2)) * inv_2_32;
+        let c_hi4 = (hi32_ext(c1) + hi32_ext(d2) + c_lo4 - hi32_ext(c2)) * inv_2_32;
+        push(s_g * c_lo2 * (c_lo2 - T::c_one()));
+        push(s_g * c_hi2 * (c_hi2 - T::c_one()));
+        push(s_g * c_lo4 * (c_lo4 - T::c_one()));
+        push(s_g * c_hi4 * (c_hi4 - T::c_one()));
+        for i in 0..4usize {
+            let ti = w_cur[1][16 + i];
+            push(s_g * ti * (ti - T::c_one()));
+        }
+        for i in 0..4usize {
+            let ti = w_cur[2][16 + i];
+            push(s_g * ti * (ti - T::c_one()));
+        }
     }
 
     // 3. `Blake2b512Chip` `B2Init` & `B2Fin` constraints (`s_B_init`, `s_B_fin`).
@@ -678,31 +769,39 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
     for &sgp in s_g_prev {
         push(s_b_fin * (T::c_one() - sgp));
     }
-    let f0 = w_cur[0][4];
-    push(s_b_init * f0 * (f0 - T::c_one()));
-    let eq_l = eq_lanes(z_hi);
-    for (j, &c2j) in c2.iter().enumerate() {
-        let iv_c2 = eq_l[0] * T::c_u64(byte_u64(BLAKE2B_IV[2], j))
-            + eq_l[1] * T::c_u64(byte_u64(BLAKE2B_IV[3], j))
-            + eq_l[2] * T::c_u64(byte_u64(BLAKE2B_IV[0], j))
-            + eq_l[3] * T::c_u64(byte_u64(BLAKE2B_IV[1], j));
-        push(s_b_init * (c2j - iv_c2));
-    }
-    for (j, &d2j) in d2.iter().enumerate() {
-        push(s_b_init * eq_l[0] * (d2j - T::c_u64(byte_u64(BLAKE2B_IV[7], j))));
-        if j >= 4 {
-            push(s_b_init * eq_l[1] * (d2j - T::c_u64(byte_u64(BLAKE2B_IV[4], j))));
+    if active(s_b_init) {
+        let f0 = w_cur[0][4];
+        push(s_b_init * f0 * (f0 - T::c_one()));
+        let eq_l = eq_lanes(z_hi);
+        for (j, &c2j) in c2.iter().enumerate() {
+            let iv_c2 = eq_l[0] * T::c_u64(byte_u64(BLAKE2B_IV[2], j))
+                + eq_l[1] * T::c_u64(byte_u64(BLAKE2B_IV[3], j))
+                + eq_l[2] * T::c_u64(byte_u64(BLAKE2B_IV[0], j))
+                + eq_l[3] * T::c_u64(byte_u64(BLAKE2B_IV[1], j));
+            push(s_b_init * (c2j - iv_c2));
         }
-        push(s_b_init * eq_l[2] * (d2j - T::c_u64(byte_u64(BLAKE2B_IV[5], j))));
-        let b6 = byte_u64(BLAKE2B_IV[6], j);
-        let exp6 = (T::c_one() - f0) * T::c_u64(b6) + f0 * T::c_u64(255 - b6);
-        push(s_b_init * eq_l[3] * (d2j - exp6));
+        for (j, &d2j) in d2.iter().enumerate() {
+            push(s_b_init * eq_l[0] * (d2j - T::c_u64(byte_u64(BLAKE2B_IV[7], j))));
+            if j >= 4 {
+                push(s_b_init * eq_l[1] * (d2j - T::c_u64(byte_u64(BLAKE2B_IV[4], j))));
+            }
+            push(s_b_init * eq_l[2] * (d2j - T::c_u64(byte_u64(BLAKE2B_IV[5], j))));
+            let b6 = byte_u64(BLAKE2B_IV[6], j);
+            let exp6 = (T::c_one() - f0) * T::c_u64(b6) + f0 * T::c_u64(255 - b6);
+            push(s_b_init * eq_l[3] * (d2j - exp6));
+        }
+    }
+
+    if DIRECT && !s_t.c_may_be_nonzero() {
+        return;
     }
 
     // 4. `s_Lut` `Carry4Lut` Boolean bits (`sel_lut = s_T * (1 - sub_sum)`, deg 4 -> outer 5).
     let sel_lut = s_t * (T::c_one() - sub_sum);
-    for &bk in w_cur[1].iter().take(8) {
-        push(sel_lut * bk * (bk - T::c_one()));
+    if active(sel_lut) {
+        for &bk in w_cur[1].iter().take(8) {
+            push(sel_lut * bk * (bk - T::c_one()));
+        }
     }
 
     // 6. Shared `s_CPU` header (`W[1][0..19]`) across `s_CpuAlu | s_CpuMemExt | s_CpuIo`:
@@ -720,234 +819,249 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
     let a1 = w_cur[1][17];
     let a2 = w_cur[1][18];
     let imm = w_cur[1][19];
-    // `step == step_b0 + 256*step_b1 + 65536*step_b2` (bytes checked via `TAG_XOR` → `step < 2^24`).
-    push(sel_cpu * (step - (step_b[0] + T::c_u64(256) * step_b[1] + T::c_u64(65536) * step_b[2])));
+    if WIDE {
+        push(T::c_zero());
+    } else {
+        push(sel_cpu * (step - (step_b[0] + T::c_u64(256) * step_b[1] + T::c_u64(65536) * step_b[2])));
+    }
 
     // 6a. `s_CpuAlu` (`W[3][3] = 1`, `op = 0..9`):
     let sel_alu = s_t * s_cpu_alu;
-    let alu_e_cur = &w_cur[0][0..5];
-    let alu_e_next = &w_cur[0][5..10];
-    let alu_oh = &w_cur[0][10..20];
-    let mut alu_oh_sum = T::c_zero();
-    let mut alu_op_val = T::c_zero();
-    for (k, &ok) in alu_oh.iter().enumerate() {
-        push(sel_alu * ok * (ok - T::c_one()));
-        alu_oh_sum += ok;
-        alu_op_val += T::c_u64(k as u64) * ok;
-    }
-    push(sel_alu * (alu_oh_sum - T::c_one()));
-    push(sel_alu * (op - alu_op_val));
+    if active(sel_alu) {
+        let alu_e_cur = &w_cur[0][0..5];
+        let alu_e_next = &w_cur[0][5..10];
+        let alu_oh = &w_cur[0][10..20];
+        let mut alu_oh_sum = T::c_zero();
+        let mut alu_op_val = T::c_zero();
+        for (k, &ok) in alu_oh.iter().enumerate() {
+            push(sel_alu * ok * (ok - T::c_one()));
+            alu_oh_sum += ok;
+            alu_op_val += T::c_u64(k as u64) * ok;
+        }
+        push(sel_alu * (alu_oh_sum - T::c_one()));
+        push(sel_alu * (op - alu_op_val));
 
-    let oh = &w_cur[2][0..4];
-    let v_sel = w_cur[2][4];
-    let eq_f = w_cur[2][5];
-    let inv_diff = w_cur[2][6];
-    let w_bpc = w_cur[2][7];
-    let prod = w_cur[2][8];
-    let lin_res = w_cur[2][9];
-    let jmp_tgt = w_cur[2][10];
-    let r3_jmp = w_cur[2][11];
-    let mov_r = &w_cur[2][12..16];
+        let oh = &w_cur[2][0..4];
+        let v_sel = w_cur[2][4];
+        let eq_f = w_cur[2][5];
+        let inv_diff = w_cur[2][6];
+        let w_bpc = w_cur[2][7];
+        let prod = w_cur[2][8];
+        let lin_res = w_cur[2][9];
+        let jmp_tgt = w_cur[2][10];
+        let r3_jmp = w_cur[2][11];
+        let mov_r = &w_cur[2][12..16];
 
-    let mut oh_sum = T::c_zero();
-    for (k, &ok) in oh.iter().enumerate() {
-        push(sel_alu * ok * (ok - T::c_one()));
-        push(sel_alu * ok * (v_sel - r[k]));
-        push(sel_alu * (mov_r[k] - (ok * r[0] + (T::c_one() - ok) * r[k])));
-        oh_sum += ok;
-    }
-    push(sel_alu * (oh_sum - T::c_one()));
-    push(sel_alu * (a0 - (oh[1] + T::c_u64(2) * oh[2] + T::c_u64(3) * oh[3])));
-    push(sel_alu * eq_f * (eq_f - T::c_one()));
-    push(sel_alu * eq_f * (r[0] - v_sel));
-    push(sel_alu * ((T::c_one() - eq_f) - (r[0] - v_sel) * inv_diff));
-    push(sel_alu * (w_bpc - (eq_f * imm + (T::c_one() - eq_f) * (pc + T::c_one()))));
-    push(sel_alu * (prod - r[0] * v_sel));
-    push(sel_alu * (lin_res - (a1 * r[0] + a2 * v_sel + imm)));
-    push(sel_alu * (jmp_tgt - ((T::c_one() - a2) * imm + a2 * r[3])));
-    push(sel_alu * (r3_jmp - ((T::c_one() - a1) * r[3] + a1 * (pc + T::c_one()))));
+        let mut oh_sum = T::c_zero();
+        for (k, &ok) in oh.iter().enumerate() {
+            push(sel_alu * ok * (ok - T::c_one()));
+            push(sel_alu * ok * (v_sel - r[k]));
+            push(sel_alu * (mov_r[k] - (ok * r[0] + (T::c_one() - ok) * r[k])));
+            oh_sum += ok;
+        }
+        push(sel_alu * (oh_sum - T::c_one()));
+        push(sel_alu * (a0 - (oh[1] + T::c_u64(2) * oh[2] + T::c_u64(3) * oh[3])));
+        push(sel_alu * eq_f * (eq_f - T::c_one()));
+        push(sel_alu * eq_f * (r[0] - v_sel));
+        push(sel_alu * ((T::c_one() - eq_f) - (r[0] - v_sel) * inv_diff));
+        push(sel_alu * (w_bpc - (eq_f * imm + (T::c_one() - eq_f) * (pc + T::c_one()))));
+        push(sel_alu * (prod - r[0] * v_sel));
+        push(sel_alu * (lin_res - (a1 * r[0] + a2 * v_sel + imm)));
+        push(sel_alu * (jmp_tgt - ((T::c_one() - a2) * imm + a2 * r[3])));
+        push(sel_alu * (r3_jmp - ((T::c_one() - a1) * r[3] + a1 * (pc + T::c_one()))));
 
-    // Exact per-op transitions on `s_CpuAlu` (`op = 0..9`, all witness deg <= 4):
-    let alu_keep_r0 = alu_oh[4] + alu_oh[5] + alu_oh[6] + alu_oh[8];
-    let alu_keep_r12 = alu_oh[0]
-        + alu_oh[1]
-        + alu_oh[2]
-        + alu_oh[4]
-        + alu_oh[5]
-        + alu_oh[6]
-        + alu_oh[7]
-        + alu_oh[8];
-    let alu_keep_r3 =
-        alu_oh[0] + alu_oh[1] + alu_oh[2] + alu_oh[4] + alu_oh[5] + alu_oh[7] + alu_oh[8];
-    let alu_keep_e = T::c_one() - alu_oh[8] - alu_oh[9];
-    let alu_pc_inc = alu_oh[0] + alu_oh[1] + alu_oh[2] + alu_oh[3] + alu_oh[7] + alu_oh[8];
+        // Exact per-op transitions on `s_CpuAlu` (`op = 0..9`, all witness deg <= 4):
+        let alu_keep_r0 = alu_oh[4] + alu_oh[5] + alu_oh[6] + alu_oh[8];
+        let alu_keep_r12 = alu_oh[0]
+            + alu_oh[1]
+            + alu_oh[2]
+            + alu_oh[4]
+            + alu_oh[5]
+            + alu_oh[6]
+            + alu_oh[7]
+            + alu_oh[8];
+        let alu_keep_r3 =
+            alu_oh[0] + alu_oh[1] + alu_oh[2] + alu_oh[4] + alu_oh[5] + alu_oh[7] + alu_oh[8];
+        let alu_keep_e = T::c_one() - alu_oh[8] - alu_oh[9];
+        let alu_pc_inc = alu_oh[0] + alu_oh[1] + alu_oh[2] + alu_oh[3] + alu_oh[7] + alu_oh[8];
 
-    push(sel_alu * alu_keep_r0 * (r_next[0] - r[0]));
-    push(sel_alu * alu_keep_r12 * (r_next[1] - r[1]));
-    push(sel_alu * alu_keep_r12 * (r_next[2] - r[2]));
-    push(sel_alu * alu_keep_r3 * (r_next[3] - r[3]));
-    for k in 0..5usize {
-        push(sel_alu * alu_keep_e * (alu_e_next[k] - alu_e_cur[k]));
-    }
-    push(sel_alu * alu_pc_inc * (pc_next - (pc + T::c_one())));
-    push(sel_alu * (T::c_one() - alu_oh[9]) * (step_next - (step + T::c_one())));
+        push(sel_alu * alu_keep_r0 * (r_next[0] - r[0]));
+        push(sel_alu * alu_keep_r12 * (r_next[1] - r[1]));
+        push(sel_alu * alu_keep_r12 * (r_next[2] - r[2]));
+        push(sel_alu * alu_keep_r3 * (r_next[3] - r[3]));
+        for k in 0..5usize {
+            push(sel_alu * alu_keep_e * (alu_e_next[k] - alu_e_cur[k]));
+        }
+        push(sel_alu * alu_pc_inc * (pc_next - (pc + T::c_one())));
+        push(sel_alu * (T::c_one() - alu_oh[9]) * (step_next - (step + T::c_one())));
 
-    push(sel_alu * alu_oh[0] * (r_next[0] - lin_res));
-    push(sel_alu * alu_oh[1] * (r_next[0] - (r[0] - v_sel + imm)));
-    push(sel_alu * alu_oh[2] * (r_next[0] - (prod + imm)));
-    for k in 0..4usize {
-        push(sel_alu * alu_oh[3] * (r_next[k] - mov_r[k]));
-    }
-    push(sel_alu * alu_oh[4] * (pc_next - w_bpc));
-    push(sel_alu * alu_oh[5] * (pc_next - (imm + pc + T::c_one() - w_bpc)));
-    push(sel_alu * alu_oh[6] * (pc_next - jmp_tgt));
-    push(sel_alu * alu_oh[6] * (r_next[3] - r3_jmp));
-    // `alu_oh[9]` = `HALT_ACCEPT`: asserts `r[0] == 1`, transitions to `(0, 0xFFFF, 0..0)`!
-    push(sel_alu * alu_oh[9] * (r[0] - T::c_one()));
-    push(sel_alu * alu_oh[9] * (pc_next - T::c_u64(PC_HALT_SENTINEL)));
-    push(sel_alu * alu_oh[9] * step_next);
-    for &rn in r_next.iter() {
-        push(sel_alu * alu_oh[9] * rn);
-    }
-    for &en in alu_e_next.iter() {
-        push(sel_alu * alu_oh[9] * en);
+        push(sel_alu * alu_oh[0] * (r_next[0] - lin_res));
+        push(sel_alu * alu_oh[1] * (r_next[0] - (r[0] - v_sel + imm)));
+        push(sel_alu * alu_oh[2] * (r_next[0] - (prod + imm)));
+        for k in 0..4usize {
+            push(sel_alu * alu_oh[3] * (r_next[k] - mov_r[k]));
+        }
+        push(sel_alu * alu_oh[4] * (pc_next - w_bpc));
+        push(sel_alu * alu_oh[5] * (pc_next - (imm + pc + T::c_one() - w_bpc)));
+        push(sel_alu * alu_oh[6] * (pc_next - jmp_tgt));
+        push(sel_alu * alu_oh[6] * (r_next[3] - r3_jmp));
+        // `alu_oh[9]` = `HALT_ACCEPT`: asserts `r[0] == 1`, transitions to `(0, 0xFFFF, 0..0)`!
+        push(sel_alu * alu_oh[9] * (r[0] - T::c_one()));
+        push(sel_alu * alu_oh[9] * (pc_next - T::c_u64(PC_HALT_SENTINEL)));
+        push(sel_alu * alu_oh[9] * step_next);
+        for &rn in r_next.iter() {
+            push(sel_alu * alu_oh[9] * rn);
+        }
+        for &en in alu_e_next.iter() {
+            push(sel_alu * alu_oh[9] * en);
+        }
     }
 
     // 6b. `s_CpuMemExt` (`W[3][4] = 1`, `op = 10..17`, Bank-0 inline `T` FMA + 5-`Fp` `TAG_MEM`):
     let sel_me = s_t * s_cpu_me;
-    let fa = &w_cur[0][0..5];
-    let fb = &w_cur[0][5..10];
-    let fd = &w_cur[0][10..15];
-    let fo = &w_cur[0][15..20];
-    let me_fma = ext5_fma_coords(fa, fb, fd);
-    for k in 0..5usize {
-        push(sel_me * (fo[k] - me_fma[k]));
-    }
-    push(sel_me * (pc_next - (pc + T::c_one())));
-    push(sel_me * (step_next - (step + T::c_one())));
-    push(sel_me * (r_next[1] - r[1]));
-    push(sel_me * (r_next[2] - r[2]));
-    push(sel_me * (r_next[3] - r[3]));
-    push(sel_me * a1 * (a1 - T::c_one()));
-
-    let me_e_cur = &w_cur[2][0..5];
-    let mem_prev_ts = w_cur[2][5];
-    let dt_b = &w_cur[2][6..9];
-    let me_oh = &w_cur[2][9..17];
-    let limb_oh = [
-        w_cur[2][17],
-        w_cur[2][18],
-        w_cur[2][19],
-        w_cur[3][1],
-        w_cur[3][2],
-    ];
-    let e_sel = w_cur[3][0];
-
-    let mut me_oh_sum = T::c_zero();
-    let mut me_op_val = T::c_u64(10);
-    for (k, &ok) in me_oh.iter().enumerate() {
-        push(sel_me * ok * (ok - T::c_one()));
-        me_oh_sum += ok;
-        if k > 0 {
-            me_op_val += T::c_u64(k as u64) * ok;
+    if active(sel_me) {
+        let fa = &w_cur[0][0..5];
+        let fb = &w_cur[0][5..10];
+        let fd = &w_cur[0][10..15];
+        let fo = &w_cur[0][15..20];
+        let me_fma = ext5_fma_coords(fa, fb, fd);
+        for k in 0..5usize {
+            push(sel_me * (fo[k] - me_fma[k]));
         }
-    }
-    push(sel_me * (me_oh_sum - T::c_one()));
-    push(sel_me * (op - me_op_val));
+        push(sel_me * (pc_next - (pc + T::c_one())));
+        push(sel_me * (step_next - (step + T::c_one())));
+        push(sel_me * (r_next[1] - r[1]));
+        push(sel_me * (r_next[2] - r[2]));
+        push(sel_me * (r_next[3] - r[3]));
+        push(sel_me * a1 * (a1 - T::c_one()));
 
-    let mut limb_sum = T::c_zero();
-    let mut limb_idx = T::c_zero();
-    for (k, &lk) in limb_oh.iter().enumerate() {
-        push(sel_me * lk * (lk - T::c_one()));
-        push(sel_me * lk * (e_sel - me_e_cur[k]));
-        limb_sum += lk;
-        limb_idx += T::c_u64(k as u64) * lk;
-    }
-    push(sel_me * (limb_sum - T::c_one()));
-    push(sel_me * (a0 - limb_idx));
+        let me_e_cur = &w_cur[2][0..5];
+        let mem_prev_ts = w_cur[2][5];
+        let dt_b = &w_cur[2][6..9];
+        let me_oh = &w_cur[2][9..17];
+        let limb_oh = [
+            w_cur[2][17],
+            w_cur[2][18],
+            w_cur[2][19],
+            w_cur[3][1],
+            w_cur[3][2],
+        ];
+        let e_sel = w_cur[3][0];
 
-    let c_mem_en = me_oh[0] + me_oh[1] + me_oh[2] + me_oh[3] + me_oh[4];
-    push(
-        sel_me
-            * c_mem_en
-            * ((step - mem_prev_ts)
-                - (dt_b[0] + T::c_u64(256) * dt_b[1] + T::c_u64(65536) * dt_b[2])),
-    );
+        let mut me_oh_sum = T::c_zero();
+        let mut me_op_val = T::c_u64(10);
+        for (k, &ok) in me_oh.iter().enumerate() {
+            push(sel_me * ok * (ok - T::c_one()));
+            me_oh_sum += ok;
+            if k > 0 {
+                me_op_val += T::c_u64(k as u64) * ok;
+            }
+        }
+        push(sel_me * (me_oh_sum - T::c_one()));
+        push(sel_me * (op - me_op_val));
 
-    // `r_next[0]` on `s_CpuMemExt`:
-    let me_keep_r0 = T::c_one() - me_oh[0] - me_oh[7];
-    push(sel_me * me_keep_r0 * (r_next[0] - r[0]));
-    push(sel_me * me_oh[0] * (r_next[0] - fb[0]));
-    push(sel_me * me_oh[7] * (r_next[0] - e_sel));
+        let mut limb_sum = T::c_zero();
+        let mut limb_idx = T::c_zero();
+        for (k, &lk) in limb_oh.iter().enumerate() {
+            push(sel_me * lk * (lk - T::c_one()));
+            push(sel_me * lk * (e_sel - me_e_cur[k]));
+            limb_sum += lk;
+            limb_idx += T::c_u64(k as u64) * lk;
+        }
+        push(sel_me * (limb_sum - T::c_one()));
+        push(sel_me * (a0 - limb_idx));
 
-    // `fa, fb, fd` bindings for `op = 10..17`:
-    let fa_zero = me_oh[0] + me_oh[1] + me_oh[7];
-    let fa_e = me_oh[2] + me_oh[5] + me_oh[6];
-    let fd_e = me_oh[1] + me_oh[3] + me_oh[4] + me_oh[7];
-    let fd_zero = me_oh[2] + me_oh[5];
-    for k in 0..5usize {
-        push(sel_me * fa_zero * fa[k]);
-        push(sel_me * fa_e * (fa[k] - me_e_cur[k]));
-        push(sel_me * me_oh[3] * (fa[k] - if k == 0 { T::c_one() } else { T::c_zero() }));
-        push(sel_me * me_oh[4] * (fa[k] - if k == 0 { -T::c_one() } else { T::c_zero() }));
+        let c_mem_en = me_oh[0] + me_oh[1] + me_oh[2] + me_oh[3] + me_oh[4];
+        if WIDE {
+            push(T::c_zero());
+        } else {
+            push(
+                sel_me
+                    * c_mem_en
+                    * ((step - mem_prev_ts)
+                        - (dt_b[0] + T::c_u64(256) * dt_b[1] + T::c_u64(65536) * dt_b[2])),
+            );
+        }
 
-        push(sel_me * me_oh[5] * (fb[k] - if k == 0 { r[0] } else { T::c_zero() }));
-        push(sel_me * me_oh[6] * (fb[k] - if k == 1 { a1 } else { T::c_zero() }));
-        push(sel_me * me_oh[7] * fb[k]);
+        // `r_next[0]` on `s_CpuMemExt`:
+        let me_keep_r0 = T::c_one() - me_oh[0] - me_oh[7];
+        push(sel_me * me_keep_r0 * (r_next[0] - r[0]));
+        push(sel_me * me_oh[0] * (r_next[0] - fb[0]));
+        push(sel_me * me_oh[7] * (r_next[0] - e_sel));
 
-        push(sel_me * me_oh[0] * (fd[k] - fb[k]));
-        push(sel_me * fd_e * (fd[k] - me_e_cur[k]));
-        push(sel_me * fd_zero * fd[k]);
-        push(sel_me * me_oh[6] * (fd[k] - if k == 0 { r[0] } else { T::c_zero() }));
+        // `fa, fb, fd` bindings for `op = 10..17`:
+        let fa_zero = me_oh[0] + me_oh[1] + me_oh[7];
+        let fa_e = me_oh[2] + me_oh[5] + me_oh[6];
+        let fd_e = me_oh[1] + me_oh[3] + me_oh[4] + me_oh[7];
+        let fd_zero = me_oh[2] + me_oh[5];
+        for k in 0..5usize {
+            push(sel_me * fa_zero * fa[k]);
+            push(sel_me * fa_e * (fa[k] - me_e_cur[k]));
+            push(sel_me * me_oh[3] * (fa[k] - if k == 0 { T::c_one() } else { T::c_zero() }));
+            push(sel_me * me_oh[4] * (fa[k] - if k == 0 { -T::c_one() } else { T::c_zero() }));
+
+            push(sel_me * me_oh[5] * (fb[k] - if k == 0 { r[0] } else { T::c_zero() }));
+            push(sel_me * me_oh[6] * (fb[k] - if k == 1 { a1 } else { T::c_zero() }));
+            push(sel_me * me_oh[7] * fb[k]);
+
+            push(sel_me * me_oh[0] * (fd[k] - fb[k]));
+            push(sel_me * fd_e * (fd[k] - me_e_cur[k]));
+            push(sel_me * fd_zero * fd[k]);
+            push(sel_me * me_oh[6] * (fd[k] - if k == 0 { r[0] } else { T::c_zero() }));
+        }
     }
 
     // 6c. `s_CpuIo` (`W[3][5] = 1`, `op = 18..25`):
     let sel_io = s_t * s_cpu_io;
-    let io_oh = &w_cur[2][0..8];
-    let mut io_sum = T::c_zero();
-    let mut io_op_val = T::c_u64(18);
-    for (k, &ok) in io_oh.iter().enumerate() {
-        push(sel_io * ok * (ok - T::c_one()));
-        io_sum += ok;
-        if k > 0 {
-            io_op_val += T::c_u64(k as u64) * ok;
+    if active(sel_io) {
+        let io_oh = &w_cur[2][0..8];
+        let mut io_sum = T::c_zero();
+        let mut io_op_val = T::c_u64(18);
+        for (k, &ok) in io_oh.iter().enumerate() {
+            push(sel_io * ok * (ok - T::c_one()));
+            io_sum += ok;
+            if k > 0 {
+                io_op_val += T::c_u64(k as u64) * ok;
+            }
         }
+        push(sel_io * (io_sum - T::c_one()));
+        push(sel_io * (op - io_op_val));
+        push(sel_io * (pc_next - (pc + T::c_one())));
+        push(sel_io * (step_next - (step + T::c_one())));
+        let io_keep_r01 = io_oh[1] + io_oh[2] + io_oh[3] + io_oh[4] + io_oh[5];
+        let io_keep_r23 = io_keep_r01 + io_oh[7];
+        push(sel_io * io_keep_r01 * (r_next[0] - r[0]));
+        push(sel_io * io_keep_r01 * (r_next[1] - r[1]));
+        push(sel_io * io_keep_r23 * (r_next[2] - r[2]));
+        push(sel_io * io_keep_r23 * (r_next[3] - r[3]));
     }
-    push(sel_io * (io_sum - T::c_one()));
-    push(sel_io * (op - io_op_val));
-    push(sel_io * (pc_next - (pc + T::c_one())));
-    push(sel_io * (step_next - (step + T::c_one())));
-    let io_keep_r01 = io_oh[1] + io_oh[2] + io_oh[3] + io_oh[4] + io_oh[5];
-    let io_keep_r23 = io_keep_r01 + io_oh[7];
-    push(sel_io * io_keep_r01 * (r_next[0] - r[0]));
-    push(sel_io * io_keep_r01 * (r_next[1] - r[1]));
-    push(sel_io * io_keep_r23 * (r_next[2] - r[2]));
-    push(sel_io * io_keep_r23 * (r_next[3] - r[3]));
 
     // 7. `s_Rom` (`W[3][6] = 1`): authenticated read-only ROM (`pc < 2^16`, `slot ∈ 0..7`, `< p` imm).
     let sel_rom = s_t * s_rom;
-    let rom_pc = w_cur[0][0];
-    let rom_pc_b0 = w_cur[0][1];
-    let rom_pc_b1 = w_cur[0][2];
-    let rom_blk = w_cur[0][4];
-    let rom_slot = w_cur[0][5];
-    let rom_sb0 = w_cur[0][6];
-    let rom_sb1 = w_cur[0][7];
-    let rom_sb2 = w_cur[0][8];
-    push(sel_rom * (rom_pc - (rom_pc_b0 + T::c_u64(256) * rom_pc_b1)));
-    push(sel_rom * (rom_pc - (T::c_u64(8) * rom_blk + rom_slot)));
-    push(sel_rom * rom_sb0 * (rom_sb0 - T::c_one()));
-    push(sel_rom * rom_sb1 * (rom_sb1 - T::c_one()));
-    push(sel_rom * rom_sb2 * (rom_sb2 - T::c_one()));
-    push(sel_rom * (rom_slot - (rom_sb0 + T::c_u64(2) * rom_sb1 + T::c_u64(4) * rom_sb2)));
-    let rom_imm_lo = lo32_ext(&w_cur[1][0..8]);
-    let rom_imm_hi = hi32_ext(&w_cur[1][0..8]);
-    let rom_inv_d = w_cur[1][8];
-    let rom_chk = w_cur[1][9];
-    push(sel_rom * ((max_u32 - rom_imm_hi) * rom_inv_d - rom_chk));
-    push(sel_rom * rom_imm_lo * (T::c_one() - rom_chk));
+    if active(sel_rom) {
+        let rom_pc = w_cur[0][0];
+        let rom_pc_b0 = w_cur[0][1];
+        let rom_pc_b1 = w_cur[0][2];
+        let rom_blk = w_cur[0][4];
+        let rom_slot = w_cur[0][5];
+        let rom_sb0 = w_cur[0][6];
+        let rom_sb1 = w_cur[0][7];
+        let rom_sb2 = w_cur[0][8];
+        push(sel_rom * (rom_pc - (rom_pc_b0 + T::c_u64(256) * rom_pc_b1)));
+        push(sel_rom * (rom_pc - (T::c_u64(8) * rom_blk + rom_slot)));
+        push(sel_rom * rom_sb0 * (rom_sb0 - T::c_one()));
+        push(sel_rom * rom_sb1 * (rom_sb1 - T::c_one()));
+        push(sel_rom * rom_sb2 * (rom_sb2 - T::c_one()));
+        push(sel_rom * (rom_slot - (rom_sb0 + T::c_u64(2) * rom_sb1 + T::c_u64(4) * rom_sb2)));
+        let rom_imm_lo = lo32_ext(&w_cur[1][0..8]);
+        let rom_imm_hi = hi32_ext(&w_cur[1][0..8]);
+        let rom_inv_d = w_cur[1][8];
+        let rom_chk = w_cur[1][9];
+        push(sel_rom * ((max_u32 - rom_imm_hi) * rom_inv_d - rom_chk));
+        push(sel_rom * rom_imm_lo * (T::c_one() - rom_chk));
+    }
 
-    // 8. `s_Mem` (`W[3][7] = 1`): acyclic offline `TAG_MEM` init/drain (`addr < 2^16`, `final_ts < 2^24`).
+    // 8. Acyclic offline memory. The wide mode checks the high bytes in LogUp.
     let sel_mem = s_t * s_mem;
     let m_addr = w_cur[0][0];
     let m_ab0 = w_cur[0][1];
@@ -956,8 +1070,13 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
     let m_fb0 = w_cur[0][4];
     let m_fb1 = w_cur[0][5];
     let m_fb2 = w_cur[0][6];
-    push(sel_mem * (m_addr - (m_ab0 + T::c_u64(256) * m_ab1)));
-    push(sel_mem * (m_fts - (m_fb0 + T::c_u64(256) * m_fb1 + T::c_u64(65536) * m_fb2)));
+    if WIDE {
+        push(T::c_zero());
+        push(T::c_zero());
+    } else {
+        push(sel_mem * (m_addr - (m_ab0 + T::c_u64(256) * m_ab1)));
+        push(sel_mem * (m_fts - (m_fb0 + T::c_u64(256) * m_fb1 + T::c_u64(65536) * m_fb2)));
+    }
 
     // 9. `d_merkle` (`W[3][12] = 1`): `is_v7 ∈ {0, 1}`.
     let sel_dm = s_t * dm;
@@ -966,134 +1085,136 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
 
     // 10. `d_pack` (`W[3][13] = 1`, strictly RPC-authorized by `TAG_PACK_CALL`, `mode ∈ 0..4`):
     let sel_dp = s_t * dp;
-    let dp_b0 = &w_cur[0][0..8];
-    let dp_b1 = &w_cur[0][8..16];
-    let dp_lo0 = lo32_ext(dp_b0);
-    let dp_hi0 = hi32_ext(dp_b0);
-    let dp_lo1 = lo32_ext(dp_b1);
-    let dp_hi1 = hi32_ext(dp_b1);
-    let dp_w0 = dp_lo0 + two32 * dp_hi0;
-    let dp_w1 = dp_lo1 + two32 * dp_hi1;
+    if active(sel_dp) {
+        let dp_b0 = &w_cur[0][0..8];
+        let dp_b1 = &w_cur[0][8..16];
+        let dp_lo0 = lo32_ext(dp_b0);
+        let dp_hi0 = hi32_ext(dp_b0);
+        let dp_lo1 = lo32_ext(dp_b1);
+        let dp_hi1 = hi32_ext(dp_b1);
+        let dp_w0 = dp_lo0 + two32 * dp_hi0;
+        let dp_w1 = dp_lo1 + two32 * dp_hi1;
 
-    let dp_inv0 = w_cur[1][0];
-    let dp_chk0 = w_cur[1][1];
-    let dp_inv1 = w_cur[1][2];
-    let dp_chk1 = w_cur[1][3];
-    let dp_bit0 = w_cur[1][4];
-    let dp_q0 = w_cur[1][5];
-    let dp_mode = w_cur[1][6];
-    let dp_in0 = w_cur[1][8];
-    let dp_in1 = w_cur[1][9];
-    let dp_extra = w_cur[1][10];
-    let dp_moh = &w_cur[2][0..5];
-    let dp_pair_id = w_cur[2][5];
-    let dp_out0 = w_cur[2][6];
-    let dp_out1 = w_cur[2][7];
+        let dp_inv0 = w_cur[1][0];
+        let dp_chk0 = w_cur[1][1];
+        let dp_inv1 = w_cur[1][2];
+        let dp_chk1 = w_cur[1][3];
+        let dp_bit0 = w_cur[1][4];
+        let dp_q0 = w_cur[1][5];
+        let dp_mode = w_cur[1][6];
+        let dp_in0 = w_cur[1][8];
+        let dp_in1 = w_cur[1][9];
+        let dp_extra = w_cur[1][10];
+        let dp_moh = &w_cur[2][0..5];
+        let dp_pair_id = w_cur[2][5];
+        let dp_out0 = w_cur[2][6];
+        let dp_out1 = w_cur[2][7];
 
-    let mut dp_m_sum = T::c_zero();
-    let mut dp_m_val = T::c_zero();
-    for (k, &mk) in dp_moh.iter().enumerate() {
-        push(sel_dp * mk * (mk - T::c_one()));
-        dp_m_sum += mk;
-        dp_m_val += T::c_u64(k as u64) * mk;
+        let mut dp_m_sum = T::c_zero();
+        let mut dp_m_val = T::c_zero();
+        for (k, &mk) in dp_moh.iter().enumerate() {
+            push(sel_dp * mk * (mk - T::c_one()));
+            dp_m_sum += mk;
+            dp_m_val += T::c_u64(k as u64) * mk;
+        }
+        push(sel_dp * (dp_m_sum - T::c_one()));
+        push(sel_dp * (dp_mode - dp_m_val));
+
+        let dp_canon0 = dp_moh[0] + dp_moh[1] + dp_moh[2] + dp_moh[3];
+        push(sel_dp * ((max_u32 - dp_hi0) * dp_inv0 - dp_chk0));
+        push(sel_dp * dp_lo0 * (dp_canon0 - dp_chk0));
+        push(sel_dp * ((max_u32 - dp_hi1) * dp_inv1 - dp_chk1));
+        push(sel_dp * dp_lo1 * (dp_moh[0] - dp_chk1));
+
+        push(sel_dp * dp_bit0 * (dp_bit0 - T::c_one()));
+        push(sel_dp * dp_moh[3] * (dp_b0[0] - (T::c_u64(2) * dp_q0 + dp_bit0)));
+
+        // Exact RPC input/output bindings per `mode_oh[0..4]` (all deg <= 4):
+        push(sel_dp * dp_canon0 * (dp_in0 - dp_w0));
+        push(sel_dp * dp_moh[0] * (dp_in1 - dp_w1));
+        push(sel_dp * (dp_moh[1] + dp_moh[2] + dp_moh[3]) * dp_in1);
+        push(sel_dp * dp_canon0 * dp_extra);
+
+        push(sel_dp * dp_moh[0] * (dp_out0 - dp_pair_id));
+        push(sel_dp * dp_moh[0] * dp_out1);
+        push(sel_dp * dp_moh[1] * (dp_out0 - dp_lo0));
+        push(sel_dp * dp_moh[1] * (dp_out1 - dp_hi0));
+        push(sel_dp * dp_moh[2] * (dp_out0 - dp_b0[0]));
+        push(sel_dp * dp_moh[2] * (dp_out1 - (dp_w0 - dp_b0[0]) * inv_256));
+        push(sel_dp * dp_moh[3] * (dp_out0 - dp_bit0));
+        push(sel_dp * dp_moh[3] * (dp_out1 - (dp_w0 - dp_bit0) * inv_2));
+        // `mode = 4` (`B2_FEED_U32_PAIR`): `(in0, in1, out0, out1, extra) = (lo0, hi0, lo1, hi1, pair_id)`.
+        push(sel_dp * dp_moh[4] * (dp_in0 - dp_lo0));
+        push(sel_dp * dp_moh[4] * (dp_in1 - dp_hi0));
+        push(sel_dp * dp_moh[4] * (dp_out0 - dp_lo1));
+        push(sel_dp * dp_moh[4] * (dp_out1 - dp_hi1));
+        push(sel_dp * dp_moh[4] * (dp_extra - dp_pair_id));
     }
-    push(sel_dp * (dp_m_sum - T::c_one()));
-    push(sel_dp * (dp_mode - dp_m_val));
-
-    let dp_canon0 = dp_moh[0] + dp_moh[1] + dp_moh[2] + dp_moh[3];
-    push(sel_dp * ((max_u32 - dp_hi0) * dp_inv0 - dp_chk0));
-    push(sel_dp * dp_lo0 * (dp_canon0 - dp_chk0));
-    push(sel_dp * ((max_u32 - dp_hi1) * dp_inv1 - dp_chk1));
-    push(sel_dp * dp_lo1 * (dp_moh[0] - dp_chk1));
-
-    push(sel_dp * dp_bit0 * (dp_bit0 - T::c_one()));
-    push(sel_dp * dp_moh[3] * (dp_b0[0] - (T::c_u64(2) * dp_q0 + dp_bit0)));
-
-    // Exact RPC input/output bindings per `mode_oh[0..4]` (all deg <= 4):
-    push(sel_dp * dp_canon0 * (dp_in0 - dp_w0));
-    push(sel_dp * dp_moh[0] * (dp_in1 - dp_w1));
-    push(sel_dp * (dp_moh[1] + dp_moh[2] + dp_moh[3]) * dp_in1);
-    push(sel_dp * dp_canon0 * dp_extra);
-
-    push(sel_dp * dp_moh[0] * (dp_out0 - dp_pair_id));
-    push(sel_dp * dp_moh[0] * dp_out1);
-    push(sel_dp * dp_moh[1] * (dp_out0 - dp_lo0));
-    push(sel_dp * dp_moh[1] * (dp_out1 - dp_hi0));
-    push(sel_dp * dp_moh[2] * (dp_out0 - dp_b0[0]));
-    push(sel_dp * dp_moh[2] * (dp_out1 - (dp_w0 - dp_b0[0]) * inv_256));
-    push(sel_dp * dp_moh[3] * (dp_out0 - dp_bit0));
-    push(sel_dp * dp_moh[3] * (dp_out1 - (dp_w0 - dp_bit0) * inv_2));
-    // `mode = 4` (`B2_FEED_U32_PAIR`): `(in0, in1, out0, out1, extra) = (lo0, hi0, lo1, hi1, pair_id)`.
-    push(sel_dp * dp_moh[4] * (dp_in0 - dp_lo0));
-    push(sel_dp * dp_moh[4] * (dp_in1 - dp_hi0));
-    push(sel_dp * dp_moh[4] * (dp_out0 - dp_lo1));
-    push(sel_dp * dp_moh[4] * (dp_out1 - dp_hi1));
-    push(sel_dp * dp_moh[4] * (dp_extra - dp_pair_id));
 
     // 11. `d_chain` (`W[3][14] = 1`): ROM hash-chain (`is_rom_blk = 1`) OR RPC `B2_COMPRESS_INIT` / `B2_FEED_STATE`.
     let sel_dc = s_t * dc;
-    let dc_t_lo = w_cur[2][0];
-    let dc_f0 = w_cur[2][1];
-    let dc_h_prev = w_cur[2][3];
-    let dc_is_first = w_cur[2][4];
-    let dc_has_state_msg = w_cur[2][5];
-    let dc_is_rom_blk = w_cur[2][6];
-    let dc_has_b2_in = w_cur[2][7];
-    let dc_dom_id = w_cur[2][8];
-    let dc_rom_blk_idx = w_cur[2][12];
-    let dc_rom_is_last = w_cur[2][13];
-    let dc_is_rom_first = w_cur[2][14];
-    let dc_dom_or_hprev = w_cur[2][15];
+    if active(sel_dc) {
+        let dc_t_lo = w_cur[2][0];
+        let dc_f0 = w_cur[2][1];
+        let dc_h_prev = w_cur[2][3];
+        let dc_is_first = w_cur[2][4];
+        let dc_has_state_msg = w_cur[2][5];
+        let dc_is_rom_blk = w_cur[2][6];
+        let dc_has_b2_in = w_cur[2][7];
+        let dc_dom_id = w_cur[2][8];
+        let dc_rom_blk_idx = w_cur[2][12];
+        let dc_rom_is_last = w_cur[2][13];
+        let dc_is_rom_first = w_cur[2][14];
+        let dc_dom_or_hprev = w_cur[2][15];
 
-    for flag in [
-        dc_f0,
-        dc_is_first,
-        dc_has_state_msg,
-        dc_is_rom_blk,
-        dc_has_b2_in,
-        dc_rom_is_last,
-        dc_is_rom_first,
-    ] {
-        push(sel_dc * flag * (flag - T::c_one()));
-    }
-    // Mutually exclusive: either `has_b2_in == 1` OR `has_state_msg == 1` (not both).
-    push(sel_dc * dc_has_b2_in * dc_has_state_msg);
-    push(sel_dc * (T::c_one() - dc_has_b2_in) * dc_is_first);
-    push(sel_dc * (T::c_one() - dc_has_b2_in) * dc_is_rom_blk);
-    // `is_rom_first == is_rom_blk * is_first` at degree 2:
-    push(sel_dc * dc_is_rom_first * (T::c_one() - dc_is_rom_blk));
-    push(sel_dc * dc_is_rom_first * (T::c_one() - dc_is_first));
-    push(sel_dc * (dc_is_rom_blk - dc_is_rom_first) * dc_is_first);
-    // ROM block constraints (`t_lo = 128*(blk+1)`, `f0 = rom_is_last`, `dom_id = 0`, `blk=0` iff `is_first`):
-    push(sel_dc * (T::c_one() - dc_is_rom_blk) * dc_rom_blk_idx);
-    push(sel_dc * dc_is_first * dc_rom_blk_idx);
-    push(sel_dc * dc_is_rom_blk * (dc_t_lo - T::c_u64(128) * (dc_rom_blk_idx + T::c_one())));
-    push(sel_dc * dc_is_rom_blk * (dc_f0 - dc_rom_is_last));
-    push(sel_dc * dc_is_rom_blk * dc_dom_id); // `DOM_WHIR_TX_INIT == 0`!
-    // `dom_or_hprev` selector for `TAG_B2_CALL`:
-    push(sel_dc * dc_is_first * (dc_dom_or_hprev - dc_dom_id));
-    push(sel_dc * (T::c_one() - dc_is_first) * (dc_dom_or_hprev - dc_h_prev));
+        for flag in [
+            dc_f0,
+            dc_is_first,
+            dc_has_state_msg,
+            dc_is_rom_blk,
+            dc_has_b2_in,
+            dc_rom_is_last,
+            dc_is_rom_first,
+        ] {
+            push(sel_dc * flag * (flag - T::c_one()));
+        }
+        // Mutually exclusive: either `has_b2_in == 1` OR `has_state_msg == 1` (not both).
+        push(sel_dc * dc_has_b2_in * dc_has_state_msg);
+        push(sel_dc * (T::c_one() - dc_has_b2_in) * dc_is_first);
+        push(sel_dc * (T::c_one() - dc_has_b2_in) * dc_is_rom_blk);
+        // `is_rom_first == is_rom_blk * is_first` at degree 2:
+        push(sel_dc * dc_is_rom_first * (T::c_one() - dc_is_rom_blk));
+        push(sel_dc * dc_is_rom_first * (T::c_one() - dc_is_first));
+        push(sel_dc * (dc_is_rom_blk - dc_is_rom_first) * dc_is_first);
+        // ROM block constraints (`t_lo = 128*(blk+1)`, `f0 = rom_is_last`, `dom_id = 0`, `blk=0` iff `is_first`):
+        push(sel_dc * (T::c_one() - dc_is_rom_blk) * dc_rom_blk_idx);
+        push(sel_dc * dc_is_first * dc_rom_blk_idx);
+        push(sel_dc * dc_is_rom_blk * (dc_t_lo - T::c_u64(128) * (dc_rom_blk_idx + T::c_one())));
+        push(sel_dc * dc_is_rom_blk * (dc_f0 - dc_rom_is_last));
+        push(sel_dc * dc_is_rom_blk * dc_dom_id); // `DOM_WHIR_TX_INIT == 0`!
+        // `dom_or_hprev` selector for `TAG_B2_CALL`:
+        push(sel_dc * dc_is_first * (dc_dom_or_hprev - dc_dom_id));
+        push(sel_dc * (T::c_one() - dc_is_first) * (dc_dom_or_hprev - dc_h_prev));
 
-    let fixed_h0_w: [u64; 6] = [
-        BLAKE2B_H0_BASE_W0,
-        BLAKE2B_IV[1],
-        BLAKE2B_IV[2],
-        BLAKE2B_IV[3],
-        BLAKE2B_IV[4],
-        BLAKE2B_IV[5],
-    ];
-    for (k, &wk) in fixed_h0_w.iter().enumerate() {
-        let h_lo = w_cur[0][2 * k];
-        let h_hi = w_cur[0][2 * k + 1];
-        push(sel_dc * dc_is_first * (h_lo - T::c_u64(lo32_u64(wk))));
-        push(sel_dc * dc_is_first * (h_hi - T::c_u64(hi32_u64(wk))));
+        let fixed_h0_w: [u64; 6] = [
+            BLAKE2B_H0_BASE_W0,
+            BLAKE2B_IV[1],
+            BLAKE2B_IV[2],
+            BLAKE2B_IV[3],
+            BLAKE2B_IV[4],
+            BLAKE2B_IV[5],
+        ];
+        for (k, &wk) in fixed_h0_w.iter().enumerate() {
+            let h_lo = w_cur[0][2 * k];
+            let h_hi = w_cur[0][2 * k + 1];
+            push(sel_dc * dc_is_first * (h_lo - T::c_u64(lo32_u64(wk))));
+            push(sel_dc * dc_is_first * (h_hi - T::c_u64(hi32_u64(wk))));
+        }
     }
 
     // 12. `d_pub` (`W[3][15] = 1`): RESTRICTED EXCLUSIVELY to `progRomDigest64` (`from_b2_out=1`
     //     unconditional in leaves, no flags needed, zero unconstrained bypass!).
     let _ = du;
-
-    acc
 }
 
 /// Evaluates all `16` rational LogUp leaves `(N_j, D_j)` for `CoreChipAir` v2.
@@ -1101,6 +1222,44 @@ pub fn eval_core_air_constraints_gen<T: CoreExpr>(
 /// Every `(N_j, D_j)` has strict individual variable degree `<= 4` in every `z_hi[i]` and `<= 4`
 /// in `(w_cur, w_shift)` → outer sumcheck degree `<= 5` across both spatial and ZK `x_m` rounds.
 pub fn eval_core_16_logup_leaves_gen<T: CoreExpr>(
+    z_hi: &[T],
+    w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[T; AIR_SHIFT_EVALS],
+    alpha_lu: T,
+    beta_bus: T,
+) -> ([T; LOGUP_LEAVES_PER_MACRO], [T; LOGUP_LEAVES_PER_MACRO]) {
+    eval_core_16_logup_leaves_impl::<T, false>(z_hi, w_cur, w_shift, alpha_lu, beta_bus)
+}
+
+/// Wide CPU leaves use a fourth byte for steps, enabled memory deltas
+/// and final timestamps, and a third byte for the memory row address.
+///
+/// Each extra byte is determined by the full value and its checked low
+/// bytes. Under exact bus balance, an enabled `TAG_XOR(hi,0,hi)` lookup
+/// requires hi in 0..=255. The resulting decomposition is unique since
+/// 2^32 is smaller than the Goldilocks modulus. A non-halting step must
+/// have a matching successor, so step 2^32-1 can only halt. Every memory
+/// timestamp consumed then comes from zero or a previous step plus one.
+/// A negative step difference wraps to at least p - 2^32, outside the
+/// allowed range. Thus prev_ts <= step and new_ts = step + 1 > prev_ts.
+/// The 24-bit initialization chain ends at the exact public RAM size.
+pub fn eval_core_16_logup_leaves_wide_gen<T: CoreExpr>(
+    z_hi: &[T],
+    w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[T; AIR_SHIFT_EVALS],
+    alpha_lu: T,
+    beta_bus: T,
+) -> ([T; LOGUP_LEAVES_PER_MACRO], [T; LOGUP_LEAVES_PER_MACRO]) {
+    eval_core_16_logup_leaves_impl::<T, true>(z_hi, w_cur, w_shift, alpha_lu, beta_bus)
+}
+
+#[inline]
+fn upper_byte_32<T: CoreExpr>(full: T, bytes: &[T]) -> T {
+    let low = bytes[0] + T::c_u64(256) * bytes[1] + T::c_u64(65536) * bytes[2];
+    (full - low) * T::c_u64(INV_2_24_U64)
+}
+
+fn eval_core_16_logup_leaves_impl<T: CoreExpr, const WIDE: bool>(
     z_hi: &[T],
     w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
     w_shift: &[T; AIR_SHIFT_EVALS],
@@ -1866,6 +2025,31 @@ pub fn eval_core_16_logup_leaves_gen<T: CoreExpr>(
         }
     }
 
+    if WIDE {
+        // These slots already contribute (0,1) for each selected family.
+        // Add the difference to (1,den), preserving all other selectors'
+        // contributions even at a non-Boolean sumcheck point. Gates have
+        // degree at most three and each high-byte denominator is affine.
+        let mut add_byte = |slot, gate: T, hi: T| {
+            let den = den_fp(TAG_XOR, &[hi, T::c_zero(), hi]);
+            acc_leaf(slot, gate, T::c_one(), den - T::c_one());
+        };
+        let cpu = sel_alu + sel_me + sel_io;
+        if cpu.c_may_be_nonzero() {
+            add_byte(15, cpu, upper_byte_32(step, step_b));
+        }
+        if sel_me.c_may_be_nonzero() {
+            let enabled = w_cur[2][9..14].iter().fold(T::c_zero(), |a, &b| a + b);
+            let delta = step - w_cur[2][5];
+            add_byte(14, sel_me * enabled, upper_byte_32(delta, &w_cur[2][6..9]));
+        }
+        if sel_mem.c_may_be_nonzero() {
+            let low = w_cur[0][1] + T::c_u64(256) * w_cur[0][2];
+            add_byte(14, sel_mem, (w_cur[0][0] - low) * T::c_u64(INV_2_16_U64));
+            add_byte(15, sel_mem, upper_byte_32(w_cur[0][3], &w_cur[0][4..7]));
+        }
+    }
+
     (out_n, out_d)
 }
 
@@ -1878,7 +2062,35 @@ pub fn eval_core_logup_leaves_folded_gen<T: CoreExpr>(
     alpha_lu: T,
     beta_bus: T,
 ) -> (T, T) {
-    let (ns, ds) = eval_core_16_logup_leaves_gen(z_hi, w_cur, w_shift, alpha_lu, beta_bus);
+    eval_core_logup_leaves_folded_impl::<T, false>(
+        z_hi, r_slot, w_cur, w_shift, alpha_lu, beta_bus,
+    )
+}
+
+/// Wide CPU LogUp evaluation at a four-coordinate slot point.
+pub fn eval_core_logup_leaves_folded_wide_gen<T: CoreExpr>(
+    z_hi: &[T],
+    r_slot: &[T; 4],
+    w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[T; AIR_SHIFT_EVALS],
+    alpha_lu: T,
+    beta_bus: T,
+) -> (T, T) {
+    eval_core_logup_leaves_folded_impl::<T, true>(
+        z_hi, r_slot, w_cur, w_shift, alpha_lu, beta_bus,
+    )
+}
+
+fn eval_core_logup_leaves_folded_impl<T: CoreExpr, const WIDE: bool>(
+    z_hi: &[T],
+    r_slot: &[T; 4],
+    w_cur: &[[T; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[T; AIR_SHIFT_EVALS],
+    alpha_lu: T,
+    beta_bus: T,
+) -> (T, T) {
+    let (ns, ds) =
+        eval_core_16_logup_leaves_impl::<T, WIDE>(z_hi, w_cur, w_shift, alpha_lu, beta_bus);
     let eq4 = eq4_table_gen(r_slot);
     let mut num = T::c_zero();
     let mut den = T::c_zero();
@@ -1907,6 +2119,17 @@ pub fn eval_core_air_constraints(
     eval_core_air_constraints_gen(z_hi, w_cur, w_shift, zeta)
 }
 
+/// Wide CPU constraints over the quintic extension.
+#[inline]
+pub fn eval_core_air_constraints_wide(
+    z_hi: &[Ext5],
+    w_cur: &[[Ext5; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[Ext5; AIR_SHIFT_EVALS],
+    zeta: Ext5,
+) -> Ext5 {
+    eval_core_air_constraints_wide_gen(z_hi, w_cur, w_shift, zeta)
+}
+
 /// Evaluates all `16` rational LogUp leaves `(N_j, D_j)` for `CoreChipAir` v2 over [`Ext5`].
 #[inline]
 pub fn eval_core_16_logup_leaves(
@@ -1917,6 +2140,18 @@ pub fn eval_core_16_logup_leaves(
     beta_bus: Ext5,
 ) -> ([Ext5; LOGUP_LEAVES_PER_MACRO], [Ext5; LOGUP_LEAVES_PER_MACRO]) {
     eval_core_16_logup_leaves_gen(z_hi, w_cur, w_shift, alpha_lu, beta_bus)
+}
+
+/// Wide CPU numerator and denominator vectors over the quintic extension.
+#[inline]
+pub fn eval_core_16_logup_leaves_wide(
+    z_hi: &[Ext5],
+    w_cur: &[[Ext5; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[Ext5; AIR_SHIFT_EVALS],
+    alpha_lu: Ext5,
+    beta_bus: Ext5,
+) -> ([Ext5; LOGUP_LEAVES_PER_MACRO], [Ext5; LOGUP_LEAVES_PER_MACRO]) {
+    eval_core_16_logup_leaves_wide_gen(z_hi, w_cur, w_shift, alpha_lu, beta_bus)
 }
 
 /// Evaluates `eval_core_16_logup_leaves` folded at `r_slot` (`4` LSB coords) into `(N, D)` over [`Ext5`].
@@ -1932,8 +2167,44 @@ pub fn eval_core_logup_leaves_folded(
     eval_core_logup_leaves_folded_gen(z_hi, r_slot, w_cur, w_shift, alpha_lu, beta_bus)
 }
 
+/// Wide CPU folded LogUp leaves over the quintic extension.
+#[inline]
+pub fn eval_core_logup_leaves_folded_wide(
+    z_hi: &[Ext5],
+    r_slot: &[Ext5; 4],
+    w_cur: &[[Ext5; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[Ext5; AIR_SHIFT_EVALS],
+    alpha_lu: Ext5,
+    beta_bus: Ext5,
+) -> (Ext5, Ext5) {
+    eval_core_logup_leaves_folded_wide_gen(z_hi, r_slot, w_cur, w_shift, alpha_lu, beta_bus)
+}
+
 /// Concrete Boolean-point wrapper for building the `4`-ary GKR leaf layer.
 pub fn eval_core_16_logup_leaves_base(
+    g: usize,
+    m_hi: usize,
+    w_cur: &[[Val; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[Val; AIR_SHIFT_EVALS],
+    alpha_lu: Ext5,
+    beta_bus: Ext5,
+) -> ([Ext5; LOGUP_LEAVES_PER_MACRO], [Ext5; LOGUP_LEAVES_PER_MACRO]) {
+    eval_core_16_logup_leaves_base_impl::<false>(g, m_hi, w_cur, w_shift, alpha_lu, beta_bus)
+}
+
+/// Wide CPU Boolean-point leaf builder with base-field witness columns.
+pub fn eval_core_16_logup_leaves_base_wide(
+    g: usize,
+    m_hi: usize,
+    w_cur: &[[Val; AIR_NUM_COLS]; AIR_BANKS],
+    w_shift: &[Val; AIR_SHIFT_EVALS],
+    alpha_lu: Ext5,
+    beta_bus: Ext5,
+) -> ([Ext5; LOGUP_LEAVES_PER_MACRO], [Ext5; LOGUP_LEAVES_PER_MACRO]) {
+    eval_core_16_logup_leaves_base_impl::<true>(g, m_hi, w_cur, w_shift, alpha_lu, beta_bus)
+}
+
+fn eval_core_16_logup_leaves_base_impl<const WIDE: bool>(
     g: usize,
     m_hi: usize,
     w_cur: &[[Val; AIR_NUM_COLS]; AIR_BANKS],
@@ -1947,7 +2218,7 @@ pub fn eval_core_16_logup_leaves_base(
     let wc: [[Ext5; AIR_NUM_COLS]; AIR_BANKS] =
         core::array::from_fn(|b| core::array::from_fn(|c| ext5_from_base(w_cur[b][c])));
     let ws: [Ext5; AIR_SHIFT_EVALS] = core::array::from_fn(|i| ext5_from_base(w_shift[i]));
-    eval_core_16_logup_leaves(&z_hi, &wc, &ws, alpha_lu, beta_bus)
+    eval_core_16_logup_leaves_impl::<Ext5, WIDE>(&z_hi, &wc, &ws, alpha_lu, beta_bus)
 }
 
 /// Standalone `CoreChipAir` implementing [`AirSpec`] for a given `(pub_io_bytes, signed_tuples)`.
@@ -2137,4 +2408,280 @@ pub fn verify_air_trace_locally<A: AirSpec>(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod wide_tests {
+    use super::*;
+
+    type Banks = [[Val; AIR_NUM_COLS]; AIR_BANKS];
+    const BLANK: Banks = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    const SHIFT: [Val; AIR_SHIFT_EVALS] = [Val::ZERO; AIR_SHIFT_EVALS];
+
+    fn bits<const N: usize>(g: usize) -> [Val; N] {
+        core::array::from_fn(|j| Val::from_u64(((g >> j) & 1) as u64))
+    }
+
+    fn low(dst: &mut [Val], x: u64) {
+        for (j, d) in dst.iter_mut().enumerate() {
+            *d = Val::from_u64(byte_u64(x, j));
+        }
+    }
+
+    // One algebraically valid macro-row for each family. The global
+    // execution and ROM chains are checked separately by the trace tests.
+    fn cpu(selector: usize, step: u64) -> Banks {
+        let mut w = BLANK;
+        w[3][selector] = Val::ONE;
+        w[1][0] = Val::from_u64(step);
+        w[1][6] = Val::ONE;
+        w[1][11] = Val::from_u64(step + 1);
+        low(&mut w[1][12..15], step);
+        match selector {
+            3 => {
+                // ADD_LIN with equal operands and an immediate of zero.
+                w[0][10] = Val::ONE;
+                w[2][0] = Val::ONE;
+                w[2][5] = Val::ONE;
+            }
+            4 => {
+                // LOAD_MEM at timestamp zero.
+                w[1][15] = Val::from_u64(10);
+                w[2][9] = Val::ONE;
+                w[2][17] = Val::ONE;
+                low(&mut w[2][6..9], step);
+            }
+            5 => {
+                // READ_PUB_IO.
+                w[1][15] = Val::from_u64(18);
+                w[2][0] = Val::ONE;
+            }
+            _ => unreachable!(),
+        }
+        w
+    }
+
+    fn memory(addr: u64, timestamp: u64) -> Banks {
+        let mut w = BLANK;
+        w[3][7] = Val::ONE;
+        w[0][0] = Val::from_u64(addr);
+        low(&mut w[0][1..3], addr);
+        w[0][3] = Val::from_u64(timestamp);
+        low(&mut w[0][4..7], timestamp);
+        w
+    }
+
+    fn leaf(w: &Banks, slot: usize) -> (Val, Val) {
+        let (n, d) = eval_core_16_logup_leaves_wide_gen(
+            &bits::<12>(0), w, &SHIFT, Val::from_u64(1_000_003), Val::from_u64(7),
+        );
+        (n[slot], d[slot])
+    }
+
+    fn byte_den(x: Val) -> Val {
+        Val::from_u64(1_000_003) - bus_fp_gen(TAG_XOR, &[x, Val::ZERO, x], Val::from_u64(7))
+    }
+
+    fn check_byte(w: &Banks, slot: usize, byte: u8) {
+        let (n, d) = leaf(w, slot);
+        assert_eq!((n, d), (Val::ONE, byte_den(Val::from_u64(u64::from(byte)))));
+        // Exactly one matching negative lookup at (byte, 0, byte).
+        let mut lut = BLANK;
+        lut[0][0] = Val::ONE;
+        let alpha = Val::from_u64(1_000_003);
+        let beta = Val::from_u64(7);
+        let (num, den) = eval_core_16_logup_leaves_wide_gen(
+            &bits::<12>(usize::from(byte) << 4), &lut, &SHIFT, alpha, beta,
+        );
+        assert_eq!((num[0], den[0]), (-n, d));
+        let ext = ext5_from_base;
+        let (nums, dens) = eval_core_16_logup_leaves_base_wide(
+            0, 12, w, &SHIFT, ext(alpha), ext(beta),
+        );
+        assert_eq!((nums[slot], dens[slot]), (ext(n), ext(d)));
+        let banks = w.map(|bank| bank.map(ext5_from_base));
+        let folded = eval_core_logup_leaves_folded_wide(
+            &bits::<12>(0).map(ext5_from_base), &bits::<4>(slot).map(ext5_from_base),
+            &banks, &SHIFT.map(ext5_from_base), ext(alpha), ext(beta),
+        );
+        assert_eq!(folded, (ext(n), ext(d)));
+    }
+
+    fn invalid_byte(w: &Banks, slot: usize, high: Val) {
+        let (n, d) = leaf(w, slot);
+        assert_eq!((n, d), (Val::ONE, byte_den(high)));
+        for byte in 0..=255 {
+            assert_ne!(d, byte_den(Val::from_u64(byte)));
+        }
+    }
+
+    fn legacy_valid(w: &Banks) -> bool {
+        let mut valid = true;
+        visit_core_constraints::<Val, false, false>(&bits::<12>(0), w, &SHIFT, |c| {
+            valid &= c == Val::ZERO;
+        });
+        valid
+    }
+
+    #[test]
+    fn wide_cpu_steps_use_one_extra_lookup_for_each_family() {
+        for family in [3, 4, 5] {
+            let small = cpu(family, 0x00fe_dcba);
+            assert!(legacy_valid(&small));
+            check_byte(&small, 15, 0);
+            let mut w = cpu(family, 0x7afe_dcba);
+            assert!(!legacy_valid(&w));
+            assert!(check_core_air_constraints_wide(&bits::<12>(0), &w, &SHIFT));
+            check_byte(&w, 15, 0x7a);
+            let (n, d) = eval_core_16_logup_leaves_gen(
+                &bits::<12>(0), &w, &SHIFT, Val::from_u64(1_000_003), Val::from_u64(7),
+            );
+            assert_eq!((n[15], d[15]), (Val::ZERO, Val::ONE));
+            // Changing only the full step must still violate the successor equation.
+            w[1][0] += Val::from_u64(1 << 24);
+            assert!(!check_core_air_constraints_wide(&bits::<12>(0), &w, &SHIFT));
+            check_byte(&w, 15, 0x7b);
+            invalid_byte(&cpu(family, 1 << 32), 15, Val::from_u64(256));
+        }
+    }
+
+    #[test]
+    fn wide_delta_is_nonnegative_and_enabled_only_on_memory_access() {
+        let mut w = cpu(4, 0xeb12_3456);
+        w[2][5] = Val::from_u64(0x7000_0000);
+        check_byte(&w, 14, 0x7b);
+        w[2][5] += Val::from_u64(1 << 24);
+        check_byte(&w, 14, 0x7a);
+        // Equal timestamps are legal: the new timestamp is step + 1.
+        w[2][5] = w[1][0];
+        low(&mut w[2][6..9], 0);
+        check_byte(&w, 14, 0);
+        w[2][5] += Val::ONE;
+        low(&mut w[2][6..9], 0xff_ffff);
+        invalid_byte(&w, 14, -Val::ONE);
+        // EXT5_MUL_R0 does not read memory. Its delta slot must be inert.
+        w[1][15] = Val::from_u64(15);
+        w[2][9] = Val::ZERO;
+        w[2][14] = Val::ONE;
+        assert!(check_core_air_constraints_wide(&bits::<12>(0), &w, &SHIFT));
+        assert_eq!(leaf(&w, 14), (Val::ZERO, Val::ONE));
+        check_byte(&w, 15, 0xeb);
+    }
+
+    #[test]
+    fn wide_ram_boundary_and_independent_high_bytes() {
+        let digest = [11; 8];
+        assert_eq!(micro_vm_boundary_tuples_wide(&digest, 8, 65536),
+                   micro_vm_boundary_tuples(&digest, 8, 65536));
+        let capped = micro_vm_boundary_tuples_wide(&digest, 8, 1 << 24);
+        assert_eq!(capped.last().unwrap().1[1], Val::from_u64(1 << 24));
+        assert!(legacy_valid(&memory(0xffff, 0xff_ffff)));
+        assert!(!legacy_valid(&memory(0x1_0000, 0)));
+        assert!(!legacy_valid(&memory(0, 0x100_0000)));
+        let mut w = memory(0xfe_1234, 0xab56_789a);
+        assert!(check_core_air_constraints_wide(&bits::<12>(0), &w, &SHIFT));
+        check_byte(&w, 14, 0xfe);
+        check_byte(&w, 15, 0xab);
+        w[0][0] += Val::from_u64(1 << 16);
+        check_byte(&w, 14, 0xff);
+        check_byte(&w, 15, 0xab);
+        w[0][3] += Val::from_u64(1 << 24);
+        check_byte(&w, 14, 0xff);
+        check_byte(&w, 15, 0xac);
+        invalid_byte(&memory(1 << 24, 0), 14, Val::from_u64(256));
+        invalid_byte(&memory(0, 1 << 32), 15, Val::from_u64(256));
+    }
+
+    #[test]
+    #[should_panic(expected = "MEM_SIZE")]
+    fn legacy_ram_limit_unchanged() {
+        micro_vm_boundary_tuples(&[0; 8], 8, 65537);
+    }
+
+    #[test]
+    #[should_panic(expected = "MEM_SIZE")]
+    fn wide_ram_limit_enforced() {
+        micro_vm_boundary_tuples_wide(&[0; 8], 8, (1 << 24) + 1);
+    }
+
+    #[test]
+    fn wide_non_boolean_delta_preserves_the_selector_polynomial() {
+        let mut w = cpu(4, 0x8701_2345);
+        w[3][16] = Val::from_u64(3);
+        w[3][4] = Val::from_u64(2);
+        w[2][9] = Val::from_u64(4);
+        let (n, d) = eval_core_16_logup_leaves_gen(
+            &bits::<12>(0), &w, &SHIFT, Val::from_u64(1_000_003), Val::from_u64(7),
+        );
+        let step = (Val::ONE - w[3][16]) * w[3][4];
+        for (slot, gate) in [(14, step * w[2][9]), (15, step)] {
+            assert_eq!(leaf(&w, slot), (n[slot] + gate,
+                d[slot] + gate * (byte_den(Val::from_u64(0x87)) - Val::ONE)));
+        }
+    }
+
+    #[test]
+    fn wide_direct_diagnostic_does_not_cancel_opposite_residuals() {
+        let mut w = cpu(5, 0x0100_0000);
+        w[1][6] += Val::ONE;
+        w[1][11] -= Val::ONE;
+        let z = bits::<12>(0);
+        assert_eq!(eval_core_air_constraints_wide_gen(&z, &w, &SHIFT, Val::ONE), Val::ZERO);
+        assert!(!check_core_air_constraints_wide(&z, &w, &SHIFT));
+    }
+
+    // Formal upper bounds for the degree in one active sumcheck coordinate.
+    // Use max for both addition and subtraction, so no cancellation is assumed.
+    #[derive(Clone, Copy)]
+    struct Degree(u8);
+
+    impl core::ops::Add for Degree {
+        type Output = Self;
+        fn add(self, rhs: Self) -> Self { Self(self.0.max(rhs.0)) }
+    }
+    impl core::ops::Sub for Degree {
+        type Output = Self;
+        fn sub(self, rhs: Self) -> Self { Self(self.0.max(rhs.0)) }
+    }
+    impl core::ops::Mul for Degree {
+        type Output = Self;
+        fn mul(self, rhs: Self) -> Self { Self(self.0.checked_add(rhs.0).unwrap()) }
+    }
+    impl core::ops::Neg for Degree {
+        type Output = Self;
+        fn neg(self) -> Self { self }
+    }
+    impl core::ops::AddAssign for Degree {
+        fn add_assign(&mut self, rhs: Self) { *self = *self + rhs; }
+    }
+    impl core::ops::MulAssign for Degree {
+        fn mul_assign(&mut self, rhs: Self) { *self = *self * rhs; }
+    }
+    impl CoreExpr for Degree {
+        fn c_zero() -> Self { Self(0) }
+        fn c_one() -> Self { Self(0) }
+        fn c_u64(_: u64) -> Self { Self(0) }
+        fn c_may_be_nonzero(self) -> bool { true }
+        fn c_is_symbolic() -> bool { true }
+    }
+
+    #[test]
+    fn wide_degree_at_most_four_before_equality_weight() {
+        let w = [[Degree(1); AIR_NUM_COLS]; AIR_BANKS];
+        let shift = [Degree(1); AIR_SHIFT_EVALS];
+        for axis in 0..30 {
+            // The selected spatial bit and every multilinear witness input
+            // vary together. All other bits and transcript coins are fixed.
+            let mut z = [Degree(0); 30];
+            z[axis] = Degree(1);
+            let air = eval_core_air_constraints_wide_gen(&z, &w, &shift, Degree(0));
+            assert!(air.0 <= 4);
+            let (n, d) = eval_core_16_logup_leaves_wide_gen(
+                &z, &w, &shift, Degree(0), Degree(0),
+            );
+            for slot in 0..LOGUP_LEAVES_PER_MACRO {
+                assert!(n[slot].0 <= 4 && d[slot].0 <= 4, "axis {axis}, slot {slot}");
+            }
+        }
+    }
 }

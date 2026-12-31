@@ -75,7 +75,7 @@ fn archived_mathlib_cuts() {
     let (v7_rows, v7_lookups) =
         check_profile(&sys, &proof, &expected, Profile::FixedCSizing).unwrap();
     let (scalars, ext) = encode_hop3_witness_tapes(&sys, &proof, true).unwrap();
-    let direct = measure(&Input {
+    let direct = wide::WideInstance::new(Input {
         v7_rows,
         v7_lookups,
         vk_auth: auth,
@@ -108,26 +108,18 @@ fn archived_mathlib_cuts() {
         Profile::Hop25Sizing,
     )
     .unwrap();
-    let after = measure(&input).unwrap();
+    let after = wide::WideInstance::new(input).unwrap();
+    let (d, a) = (direct.execution(), after.execution());
     assert_eq!(
-        (
-            direct.steps,
-            direct.macros,
-            direct.log_n,
-            direct.runtime_compressions
-        ),
+        (d.steps, d.macros, d.log_n, d.runtime_compressions),
         (198_413_309, 229_242_405, 30, 222_439)
     );
     assert_eq!(
-        (
-            after.steps,
-            after.macros,
-            after.log_n,
-            after.runtime_compressions
-        ),
+        (a.steps, a.macros, a.log_n, a.runtime_compressions),
         (16_435_136, 22_353_562, 27, 45_866)
     );
-    for (cut, n) in [("direct", direct), ("hop25", after)] {
+    for (cut, instance) in [("direct", direct), ("hop25", after)] {
+        let n = instance.execution();
         println!(
             "archived cut={cut} steps={} macros={} log_n={} runtime_b2={} ram={} lookups={} inner_rows={} rom_len={} messages={}",
             n.steps,
@@ -140,5 +132,14 @@ fn archived_mathlib_cuts() {
             n.rom_len,
             n.messages
         );
+        if env::var("AKITA_REPLAY_CUTS").as_deref() == Ok("1") {
+            let t = std::time::Instant::now();
+            let stats = instance.check(&[]).unwrap();
+            println!(
+                "wide cut={cut} checked_macros={} replay_ms={:.3}",
+                stats.total_macros,
+                t.elapsed().as_secs_f64() * 1e3
+            );
+        }
     }
 }

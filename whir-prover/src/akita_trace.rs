@@ -26,6 +26,9 @@ use crate::v7_wire::{
 };
 use crate::wire::{EXT_DEGREE_FP5, IX_VERSION, WireError};
 
+#[path = "akita_wide.rs"]
+pub mod wide;
+
 const CLAIM_WORDS: usize = 18;
 const NARROW_WORDS: usize = 20;
 const HEADER_LEN: usize = 141;
@@ -452,29 +455,38 @@ pub fn measure_hop25_execution(
     envelope: &[u8],
     claims: &[u8],
 ) -> Result<AkitaExecution, String> {
-    let checked = || -> Result<Input, WireError> {
-        let root = decode_v7_key_bytes(root_vk, true)?.vk_auth_digest_64();
-        let auth = paired_auth(root)?;
-        let expected = narrow_claim(root_claims)?;
-        if claims != expected || !envelope.starts_with(&[0xf9, 0]) {
-            return Err(WireError::InvalidEnvelope(
-                "expected derived Hop 2.5 claim and F9 00",
-            ));
-        }
-        let mut row = [Val::ZERO; NARROW_WORDS];
-        for (value, word) in row.iter_mut().zip(expected[16..].chunks_exact(8)) {
-            *value = val_from_le_bytes(word.try_into().map_err(|_| WireError::ProofExhausted)?)?;
-        }
-        prepare_checked(
-            narrow_vk,
-            envelope,
-            &row,
-            v7_claim_digest64(&expected[16..]),
-            auth,
-            Profile::Hop25Sizing,
-        )
-    };
-    measure(&checked().map_err(|e| format!("Hop 2.5 input rejected: {e:?}"))?)
+    let checked = prepare_hop25(root_vk, root_claims, narrow_vk, envelope, claims)
+        .map_err(|e| format!("Hop 2.5 input rejected: {e:?}"))?;
+    measure(&checked)
+}
+
+fn prepare_hop25(
+    root_vk: &[u8],
+    root_claims: &[u8],
+    narrow_vk: &[u8],
+    envelope: &[u8],
+    claims: &[u8],
+) -> Result<Input, WireError> {
+    let root = decode_v7_key_bytes(root_vk, true)?.vk_auth_digest_64();
+    let auth = paired_auth(root)?;
+    let expected = narrow_claim(root_claims)?;
+    if claims != expected || !envelope.starts_with(&[0xf9, 0]) {
+        return Err(WireError::InvalidEnvelope(
+            "expected derived Hop 2.5 claim and F9 00",
+        ));
+    }
+    let mut row = [Val::ZERO; NARROW_WORDS];
+    for (value, word) in row.iter_mut().zip(expected[16..].chunks_exact(8)) {
+        *value = val_from_le_bytes(word.try_into().map_err(|_| WireError::ProofExhausted)?)?;
+    }
+    prepare_checked(
+        narrow_vk,
+        envelope,
+        &row,
+        v7_claim_digest64(&expected[16..]),
+        auth,
+        Profile::Hop25Sizing,
+    )
 }
 
 fn measure(input: &Input) -> Result<AkitaExecution, String> {

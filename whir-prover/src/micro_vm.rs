@@ -498,8 +498,10 @@ pub fn run_micro_vm(
 ) -> Result<MicroVmTrace, String> {
     assert!((1..=65536).contains(&mem_size));
     assert!(max_steps < (1 << 24));
-    execute_micro_vm::<true>(prog, pub_io, wit_scalars, wit_ext5s, mem_size, max_steps)
-        .map(|(trace, _)| trace)
+    execute_micro_vm::<true, true>(
+        prog, pub_io, wit_scalars, wit_ext5s, mem_size, max_steps, |_| Ok(()),
+    )
+    .map(|(trace, _)| trace)
 }
 
 /// Counts from executing the program without materializing an AIR trace.
@@ -521,8 +523,8 @@ pub(crate) fn count_micro_vm(
     mem_size: usize,
     max_steps: usize,
 ) -> Result<ExecutionCounts, String> {
-    let (trace, counts) = execute_micro_vm::<false>(
-        prog, pub_io, wit_scalars, wit_ext5s, mem_size, max_steps,
+    let (trace, counts) = execute_micro_vm::<false, false>(
+        prog, pub_io, wit_scalars, wit_ext5s, mem_size, max_steps, |_| Ok(()),
     )?;
     if trace.wit_scalars_consumed != wit_scalars.len() || trace.wit_ext5s_consumed != wit_ext5s.len() {
         return Err("unused witness tape at halt".into());
@@ -530,13 +532,14 @@ pub(crate) fn count_micro_vm(
     Ok(counts)
 }
 
-fn execute_micro_vm<const RECORD: bool>(
+fn execute_micro_vm<const RECORD_STEPS: bool, const RECORD_EVENTS: bool>(
     prog: &[MicroInstr],
     pub_io: &BTreeMap<u64, [u32; 4]>,
     wit_scalars: &[Val],
     wit_ext5s: &[Ext5],
     mem_size: usize,
     max_steps: usize,
+    mut visit: impl FnMut(&MicroVmStep) -> Result<(), String>,
 ) -> Result<(MicroVmTrace, ExecutionCounts), String> {
     assert!(
         !prog.is_empty() && prog.len().is_multiple_of(8) && prog.len() < PC_HALT_SENTINEL as usize
@@ -551,7 +554,7 @@ fn execute_micro_vm<const RECORD: bool>(
     let mut event_count = 0usize;
     let mut record_event = |event| {
         event_count += 1;
-        if RECORD {
+        if RECORD_EVENTS {
             coproc_events.push(event);
         }
     };
@@ -910,20 +913,22 @@ fn execute_micro_vm<const RECORD: bool>(
         }
 
         let halted = instr.op == OP_HALT_ACCEPT;
-        if RECORD {
-            steps.push(MicroVmStep {
-                step,
-                pc,
-                pc_next,
-                step_next,
-                r,
-                r_next,
-                e,
-                e_next,
-                instr,
-                mem_prev_ts,
-                mem_old,
-            });
+        let executed = MicroVmStep {
+            step,
+            pc,
+            pc_next,
+            step_next,
+            r,
+            r_next,
+            e,
+            e_next,
+            instr,
+            mem_prev_ts,
+            mem_old,
+        };
+        visit(&executed)?;
+        if RECORD_STEPS {
+            steps.push(executed);
         }
 
         if halted {
@@ -1031,8 +1036,24 @@ impl AirCompilerState {
         t_lo: u32,
         f0: bool,
     ) -> (usize, [u64; 8]) {
-        assert_eq!(self.b2_rows.len() % BLAKE2B_MACRO_ROWS, 0);
-        let h_init = self.b2_rows.len() >> 2;
+        let (h_init, h_out) = self.push_b2_body(0, h_in, msg, t_lo, f0);
+        self.push_b2_messages(h_init, &msg);
+        (h_init, h_out)
+    }
+
+    // Row indices inside the scratch buffer are local. Hash handles always
+    // refer to the full trace, including any already emitted B2 blocks.
+    fn push_b2_body(
+        &mut self,
+        emitted: usize,
+        h_in: [u64; 8],
+        msg: [u64; 16],
+        t_lo: u32,
+        f0: bool,
+    ) -> (usize, [u64; 8]) {
+        let base = emitted + self.b2_rows.len();
+        assert_eq!(base % BLAKE2B_MACRO_ROWS, 0);
+        let h_init = base >> 2;
         let mut v_init = [0u64; 16];
         v_init[..8].copy_from_slice(&h_in);
         v_init[8..16].copy_from_slice(&BLAKE2B_IV);
@@ -1116,6 +1137,10 @@ impl AirCompilerState {
             }
         }
 
+        (h_init, h_out)
+    }
+
+    fn push_b2_messages(&mut self, h_init: usize, msg: &[u64; 16]) {
         for q in 0..4usize {
             let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
             for k in 0..16usize {
@@ -1126,8 +1151,6 @@ impl AirCompilerState {
             row[3][8 + q] = Val::ONE; // s_Mq
             self.aux_rows.push(row);
         }
-
-        (h_init, h_out)
     }
 
     fn push_g_row(&mut self, a: u64, b: u64, c: u64, d: u64, x: u64, y: u64) -> (u64, u64, u64, u64) {
@@ -1182,19 +1205,12 @@ impl AirCompilerState {
     }
 }
 
-/// Compiles a complete [`MicroVmTrace`] + authenticated program ROM into `C = 20` `CoreChipAir` v2
-/// columns of length `2^log_n`, ready for `prove_air_transparent` / `prove_air_zk_seeded`.
-pub fn compile_micro_vm_trace_to_air(
-    prog: &[MicroInstr],
-    trace: &MicroVmTrace,
-    log_n: usize,
-) -> Vec<Vec<Val>> {
-    assert!(log_n >= 15, "CoreChipAir v2 requires log_n >= 15");
-    assert!(!prog.is_empty() && prog.len().is_multiple_of(8));
-    let rom_blks = prog.len() / 8;
-    let mut st = AirCompilerState::new();
-    st.b2_out_reads = trace.b2_out_reads.clone();
+/// A macro-row in bank-major order. Bank b, column c holds the value
+/// at column c, ordinary row 4*g+b for macro index g.
+pub type MicroVmAirRow = [[Val; AIR_NUM_COLS]; AIR_BANKS];
 
+fn emit_rom(st: &mut AirCompilerState, prog: &[MicroInstr], rom_mults: &[u64]) {
+    let rom_blks = prog.len() / 8;
     // 1. Emit ROM `BLAKE2b-512` hash-chain (`comp = 0..rom_blks`), `d_chain(is_rom_blk=1)`,
     //    `d_pub(progRomDigest64)`, and `s_Rom` rows (`pc = 0..prog.len()`).
     let mut h_state = blake2b_domain_h0(DOM_WHIR_TX_INIT);
@@ -1286,7 +1302,7 @@ pub fn compile_micro_vm_trace_to_air(
         row[0][10] = Val::from_u64(instr.a0 as u64);
         row[0][11] = Val::from_u64(instr.a1 as u64);
         row[0][12] = Val::from_u64(instr.a2 as u64);
-        row[0][13] = Val::from_u64(trace.rom_mults[pc]);
+        row[0][13] = Val::from_u64(rom_mults[pc]);
 
         let imm_u = instr.imm.as_canonical_u64();
         set_u64_bytes(&mut row[1][0..8], imm_u);
@@ -1304,308 +1320,366 @@ pub fn compile_micro_vm_trace_to_air(
         st.tally_xor(instr.a2, 0);
         st.tally_xor_u64(imm_u);
     }
+}
 
-    // 2. Emit runtime coprocessor rows (`B2CompressInit`, `B2MerkleNode`, `B2FeedState`, `PackCall`).
-    for ev in &trace.coproc_events {
-        match ev {
-            MicroVmCoprocEvent::B2CompressInit {
-                call_id,
-                h_cur,
-                t_lo,
-                f0,
-                is_first,
-                dom_or_hprev,
-                h_in,
-                msg,
-            } => {
-                let (h_got, _) = st.push_b2_compress(*h_in, *msg, *t_lo, *f0);
-                assert_eq!(h_got, *h_cur);
-                let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-                for k in 0..8usize {
-                    row[0][2 * k] = Val::from_u64(lo32_u64(h_in[k]));
-                    row[0][2 * k + 1] = Val::from_u64(hi32_u64(h_in[k]));
-                }
-                row[2][0] = Val::from_u64(*t_lo as u64);
-                row[2][1] = Val::from_u64(u64::from(*f0));
-                row[2][2] = Val::from_u64(*h_cur as u64);
-                row[2][3] = Val::from_u64(if *is_first { 0 } else { *dom_or_hprev as u64 });
-                row[2][4] = Val::from_u64(u64::from(*is_first));
-                row[2][7] = Val::ONE; // has_b2_in
-                row[2][8] = Val::from_u64(if *is_first { *dom_or_hprev as u64 } else { 0 });
-                row[2][11] = Val::from_u64(*call_id as u64);
-                row[2][15] = Val::from_u64(*dom_or_hprev as u64);
-                row[3][14] = Val::ONE; // d_chain
-                st.aux_rows.push(row);
-                if *is_first {
-                    st.dom_mults[*dom_or_hprev] += 1;
-                }
-            }
-            MicroVmCoprocEvent::B2MerkleNode {
-                call_id,
-                h_node,
-                h_left,
-                h_right,
-                is_v7,
-                left,
-                right,
-            } => {
-                let dom = if *is_v7 {
-                    DOM_V7_MERKLE_COMPRESS
-                } else {
-                    DOM_WHIR_NODE
-                };
-                let mut msg = [0u64; 16];
-                msg[..8].copy_from_slice(left);
-                msg[8..16].copy_from_slice(right);
-                let (h_got, _) = st.push_b2_compress(blake2b_domain_h0(dom), msg, 128, true);
-                assert_eq!(h_got, *h_node);
+// The column compiler produces both sections together. The streaming
+// compiler visits each event twice so B2 rows stay contiguous and no
+// buffer proportional to the number of emitted rows is needed.
+#[derive(Copy, Clone)]
+enum CoprocPass {
+    Together,
+    B2Only(usize),
+    AuxOnly,
+}
 
-                let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-                for k in 0..8usize {
-                    row[0][k] = Val::from_u64(lo32_u64(left[k]));
-                    row[0][8 + k] = Val::from_u64(hi32_u64(left[k]));
-                    row[1][k] = Val::from_u64(lo32_u64(right[k]));
-                    row[1][8 + k] = Val::from_u64(hi32_u64(right[k]));
-                }
-                row[2][0] = Val::from_u64(*h_left as u64);
-                row[2][1] = Val::from_u64(*h_right as u64);
-                row[2][2] = Val::from_u64(*h_node as u64);
-                row[2][3] = Val::from_u64(u64::from(*is_v7));
-                row[2][4] = Val::from_u64(*call_id as u64);
-                row[3][12] = Val::ONE; // d_merkle
-                st.aux_rows.push(row);
+impl CoprocPass {
+    fn compression(
+        self,
+        st: &mut AirCompilerState,
+        expected: usize,
+        h_in: Digest64,
+        msg: [u64; 16],
+        t_lo: u32,
+        f0: bool,
+    ) -> bool {
+        match self {
+            Self::Together => {
+                let (handle, _) = st.push_b2_compress(h_in, msg, t_lo, f0);
+                assert_eq!(handle, expected);
+                true
             }
-            MicroVmCoprocEvent::B2FeedState {
-                call_id,
-                pair_base,
-                h_state,
-                digest,
-            } => {
-                let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-                for k in 0..8usize {
-                    row[1][2 * k] = Val::from_u64(lo32_u64(digest[k]));
-                    row[1][2 * k + 1] = Val::from_u64(hi32_u64(digest[k]));
-                }
-                row[2][5] = Val::ONE; // has_state_msg
-                row[2][9] = Val::from_u64(*h_state as u64);
-                row[2][10] = Val::from_u64(*pair_base);
-                row[2][11] = Val::from_u64(*call_id as u64);
-                row[3][14] = Val::ONE; // d_chain
-                st.aux_rows.push(row);
+            Self::B2Only(emitted) => {
+                let (handle, _) = st.push_b2_body(emitted, h_in, msg, t_lo, f0);
+                assert_eq!(handle, expected);
+                false
             }
-            MicroVmCoprocEvent::PackCall {
-                call_id,
-                mode,
-                w0,
-                w1,
-                pair_id,
-                out0,
-                out1,
-            } => {
-                let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-                set_u64_bytes(&mut row[0][0..8], *w0);
-                set_u64_bytes(&mut row[0][8..16], *w1);
-                if *mode <= 3 {
-                    let (i0, c0) = canon_inv_chk(*w0);
-                    row[1][0] = i0;
-                    row[1][1] = c0;
-                    if *mode == 0 {
-                        let (i1, c1) = canon_inv_chk(*w1);
-                        row[1][2] = i1;
-                        row[1][3] = c1;
-                    }
-                }
-                if *mode == SPLIT_MODE_BIT {
-                    let b0 = (*w0 & 0xFF) as u8;
-                    let bit0 = b0 & 1;
-                    let q0 = b0 >> 1;
-                    row[1][4] = Val::from_u64(bit0 as u64);
-                    row[1][5] = Val::from_u64(q0 as u64);
-                    st.tally_xor(q0, 128);
-                }
-                row[1][6] = Val::from_u64(*mode as u64);
-                row[1][7] = Val::from_u64(*call_id as u64);
-                if *mode == 4 {
-                    row[1][8] = Val::from_u64(lo32_u64(*w0));
-                    row[1][9] = Val::from_u64(hi32_u64(*w0));
-                    row[1][10] = Val::from_u64(*pair_id);
-                } else {
-                    row[1][8] = Val::from_u64(*w0);
-                    row[1][9] = if *mode == 0 { Val::from_u64(*w1) } else { Val::ZERO };
-                    row[1][10] = Val::ZERO;
-                }
-                row[2][*mode as usize] = Val::ONE;
-                row[2][5] = Val::from_u64(*pair_id);
-                row[2][6] = *out0;
-                row[2][7] = *out1;
-                row[3][13] = Val::ONE; // d_pack
-                st.aux_rows.push(row);
-                st.tally_xor_u64(*w0);
-                st.tally_xor_u64(*w1);
+            Self::AuxOnly => {
+                st.push_b2_messages(expected, &msg);
+                true
             }
         }
     }
+}
 
-    // 3. Emit `s_Mem` rows (`addr = 0..mem_size`).
-    for addr in 0..trace.mem_final_ts.len() {
-        let fts = trace.mem_final_ts[addr];
-        let fv = trace.mem_final_val[addr];
-        let ab0 = (addr & 0xFF) as u8;
-        let ab1 = ((addr >> 8) & 0xFF) as u8;
-        let fb0 = (fts & 0xFF) as u8;
-        let fb1 = ((fts >> 8) & 0xFF) as u8;
-        let fb2 = ((fts >> 16) & 0xFF) as u8;
-        let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-        row[0][0] = Val::from_u64(addr as u64);
-        row[0][1] = Val::from_u64(ab0 as u64);
-        row[0][2] = Val::from_u64(ab1 as u64);
-        row[0][3] = Val::from_u64(fts as u64);
-        row[0][4] = Val::from_u64(fb0 as u64);
-        row[0][5] = Val::from_u64(fb1 as u64);
-        row[0][6] = Val::from_u64(fb2 as u64);
-        row[0][7..12].copy_from_slice(&fv);
-        row[3][7] = Val::ONE; // s_Mem
-        st.aux_rows.push(row);
-        st.tally_xor(ab0, 0);
-        st.tally_xor(ab1, 0);
-        st.tally_xor(fb0, 0);
-        st.tally_xor(fb1, 0);
-        st.tally_xor(fb2, 0);
+fn emit_coprocessor(st: &mut AirCompilerState, ev: &MicroVmCoprocEvent, pass: CoprocPass) {
+    if matches!(pass, CoprocPass::B2Only(_))
+        && !matches!(ev, MicroVmCoprocEvent::B2CompressInit { .. } | MicroVmCoprocEvent::B2MerkleNode { .. })
+    {
+        return;
     }
-
-    // 4. Emit `s_CpuAlu` / `s_CpuMemExt` / `s_CpuIo` rows (`1`-to-`1` with `trace.steps`).
-    for s in &trace.steps {
-        let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-        let sb0 = (s.step & 0xFF) as u8;
-        let sb1 = ((s.step >> 8) & 0xFF) as u8;
-        let sb2 = ((s.step >> 16) & 0xFF) as u8;
-        st.tally_xor(sb0, 0);
-        st.tally_xor(sb1, 0);
-        st.tally_xor(sb2, 0);
-
-        // Shared Bank 1 header:
-        row[1][0] = Val::from_u64(s.step as u64);
-        row[1][1] = Val::from_u64(s.pc as u64);
-        row[1][2..6].copy_from_slice(&s.r);
-        row[1][6] = Val::from_u64(s.pc_next as u64);
-        row[1][7..11].copy_from_slice(&s.r_next);
-        row[1][11] = Val::from_u64(s.step_next as u64);
-        row[1][12] = Val::from_u64(sb0 as u64);
-        row[1][13] = Val::from_u64(sb1 as u64);
-        row[1][14] = Val::from_u64(sb2 as u64);
-        row[1][15] = Val::from_u64(s.instr.op as u64);
-        row[1][16] = Val::from_u64(s.instr.a0 as u64);
-        row[1][17] = Val::from_u64(s.instr.a1 as u64);
-        row[1][18] = Val::from_u64(s.instr.a2 as u64);
-        row[1][19] = s.instr.imm;
-
-        if s.instr.op <= OP_HALT_ACCEPT {
-            row[0][0..5].copy_from_slice(&s.e);
-            row[0][5..10].copy_from_slice(&s.e_next);
-            row[0][10 + s.instr.op as usize] = Val::ONE;
-            let a0 = s.instr.a0 as usize;
-            row[2][a0] = Val::ONE;
-            let v_sel = s.r[a0];
-            row[2][4] = v_sel;
-            let (eq_f, inv_diff) = if s.r[0] == v_sel {
-                (Val::ONE, Val::ZERO)
+    match ev {
+        MicroVmCoprocEvent::B2CompressInit {
+            call_id,
+            h_cur,
+            t_lo,
+            f0,
+            is_first,
+            dom_or_hprev,
+            h_in,
+            msg,
+        } => {
+            if !pass.compression(st, *h_cur, *h_in, *msg, *t_lo, *f0) {
+                return;
+            }
+            let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+            for k in 0..8usize {
+                row[0][2 * k] = Val::from_u64(lo32_u64(h_in[k]));
+                row[0][2 * k + 1] = Val::from_u64(hi32_u64(h_in[k]));
+            }
+            row[2][0] = Val::from_u64(*t_lo as u64);
+            row[2][1] = Val::from_u64(u64::from(*f0));
+            row[2][2] = Val::from_u64(*h_cur as u64);
+            row[2][3] = Val::from_u64(if *is_first { 0 } else { *dom_or_hprev as u64 });
+            row[2][4] = Val::from_u64(u64::from(*is_first));
+            row[2][7] = Val::ONE; // has_b2_in
+            row[2][8] = Val::from_u64(if *is_first { *dom_or_hprev as u64 } else { 0 });
+            row[2][11] = Val::from_u64(*call_id as u64);
+            row[2][15] = Val::from_u64(*dom_or_hprev as u64);
+            row[3][14] = Val::ONE; // d_chain
+            st.aux_rows.push(row);
+            if *is_first {
+                st.dom_mults[*dom_or_hprev] += 1;
+            }
+        }
+        MicroVmCoprocEvent::B2MerkleNode {
+            call_id,
+            h_node,
+            h_left,
+            h_right,
+            is_v7,
+            left,
+            right,
+        } => {
+            let dom = if *is_v7 {
+                DOM_V7_MERKLE_COMPRESS
             } else {
-                (Val::ZERO, (s.r[0] - v_sel).inverse())
+                DOM_WHIR_NODE
             };
-            let pc_v = Val::from_u64(s.pc as u64);
-            let a1_v = Val::from_u64(s.instr.a1 as u64);
-            let a2_v = Val::from_u64(s.instr.a2 as u64);
-            row[2][5] = eq_f;
-            row[2][6] = inv_diff;
-            row[2][7] = eq_f * s.instr.imm + (Val::ONE - eq_f) * (pc_v + Val::ONE);
-            row[2][8] = s.r[0] * v_sel;
-            row[2][9] = a1_v * s.r[0] + a2_v * v_sel + s.instr.imm;
-            row[2][10] = (Val::ONE - a2_v) * s.instr.imm + a2_v * s.r[3];
-            row[2][11] = (Val::ONE - a1_v) * s.r[3] + a1_v * (pc_v + Val::ONE);
-            for k in 0..4usize {
-                row[2][12 + k] = if k == a0 { s.r[0] } else { s.r[k] };
+            let mut msg = [0u64; 16];
+            msg[..8].copy_from_slice(left);
+            msg[8..16].copy_from_slice(right);
+            if !pass.compression(st, *h_node, blake2b_domain_h0(dom), msg, 128, true) {
+                return;
             }
-            row[3][3] = Val::ONE; // s_CpuAlu
-        } else if s.instr.op <= OP_EXT5_GET_LIMB {
-            let mut fa = [Val::ZERO; 5];
-            let mut fb = [Val::ZERO; 5];
-            let mut fd = [Val::ZERO; 5];
-            match s.instr.op {
-                OP_LOAD_MEM => {
-                    fb = s.mem_old;
-                    fd = s.mem_old;
-                }
-                OP_STORE_MEM => {
-                    fb = s.mem_old;
-                    fd = s.e;
-                }
-                OP_EXT5_MUL_MEM => {
-                    fa = s.e;
-                    fb = s.mem_old;
-                }
-                OP_EXT5_ADD_MEM => {
-                    fa[0] = Val::ONE;
-                    fb = s.mem_old;
-                    fd = s.e;
-                }
-                OP_EXT5_SUB_MEM => {
-                    fa[0] = -Val::ONE;
-                    fb = s.mem_old;
-                    fd = s.e;
-                }
-                OP_EXT5_MUL_R0 => {
-                    fa = s.e;
-                    fb[0] = s.r[0];
-                }
-                OP_EXT5_MUL_X_ADD_R0 => {
-                    fa = s.e;
-                    fb[1] = Val::from_u64(s.instr.a1 as u64);
-                    fd[0] = s.r[0];
-                }
-                OP_EXT5_GET_LIMB => {
-                    fd = s.e;
-                }
-                _ => unreachable!(),
+
+            let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+            for k in 0..8usize {
+                row[0][k] = Val::from_u64(lo32_u64(left[k]));
+                row[0][8 + k] = Val::from_u64(hi32_u64(left[k]));
+                row[1][k] = Val::from_u64(lo32_u64(right[k]));
+                row[1][8 + k] = Val::from_u64(hi32_u64(right[k]));
             }
-            row[0][0..5].copy_from_slice(&fa);
-            row[0][5..10].copy_from_slice(&fb);
-            row[0][10..15].copy_from_slice(&fd);
-            row[0][15..20].copy_from_slice(&s.e_next);
-            row[2][0..5].copy_from_slice(&s.e);
-            row[2][5] = Val::from_u64(s.mem_prev_ts as u64);
-            let is_mem = s.instr.op <= OP_EXT5_SUB_MEM;
-            if is_mem {
-                let dt = s.step - s.mem_prev_ts;
-                let db0 = (dt & 0xFF) as u8;
-                let db1 = ((dt >> 8) & 0xFF) as u8;
-                let db2 = ((dt >> 16) & 0xFF) as u8;
-                row[2][6] = Val::from_u64(db0 as u64);
-                row[2][7] = Val::from_u64(db1 as u64);
-                row[2][8] = Val::from_u64(db2 as u64);
-                st.tally_xor(db0, 0);
-                st.tally_xor(db1, 0);
-                st.tally_xor(db2, 0);
-            }
-            row[2][9 + (s.instr.op - OP_LOAD_MEM) as usize] = Val::ONE;
-            let limb = s.instr.a0 as usize;
-            row[3][0] = s.e[limb];
-            match limb {
-                0 => row[2][17] = Val::ONE,
-                1 => row[2][18] = Val::ONE,
-                2 => row[2][19] = Val::ONE,
-                3 => row[3][1] = Val::ONE,
-                4 => row[3][2] = Val::ONE,
-                _ => panic!("invalid limb {limb}"),
-            }
-            row[3][4] = Val::ONE; // s_CpuMemExt
-        } else {
-            row[0][0..5].copy_from_slice(&s.e);
-            row[2][(s.instr.op - OP_READ_PUB_IO) as usize] = Val::ONE;
-            row[3][5] = Val::ONE; // s_CpuIo
+            row[2][0] = Val::from_u64(*h_left as u64);
+            row[2][1] = Val::from_u64(*h_right as u64);
+            row[2][2] = Val::from_u64(*h_node as u64);
+            row[2][3] = Val::from_u64(u64::from(*is_v7));
+            row[2][4] = Val::from_u64(*call_id as u64);
+            row[3][12] = Val::ONE; // d_merkle
+            st.aux_rows.push(row);
         }
-        st.aux_rows.push(row);
+        MicroVmCoprocEvent::B2FeedState {
+            call_id,
+            pair_base,
+            h_state,
+            digest,
+        } => {
+            let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+            for k in 0..8usize {
+                row[1][2 * k] = Val::from_u64(lo32_u64(digest[k]));
+                row[1][2 * k + 1] = Val::from_u64(hi32_u64(digest[k]));
+            }
+            row[2][5] = Val::ONE; // has_state_msg
+            row[2][9] = Val::from_u64(*h_state as u64);
+            row[2][10] = Val::from_u64(*pair_base);
+            row[2][11] = Val::from_u64(*call_id as u64);
+            row[3][14] = Val::ONE; // d_chain
+            st.aux_rows.push(row);
+        }
+        MicroVmCoprocEvent::PackCall {
+            call_id,
+            mode,
+            w0,
+            w1,
+            pair_id,
+            out0,
+            out1,
+        } => {
+            let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+            set_u64_bytes(&mut row[0][0..8], *w0);
+            set_u64_bytes(&mut row[0][8..16], *w1);
+            if *mode <= 3 {
+                let (i0, c0) = canon_inv_chk(*w0);
+                row[1][0] = i0;
+                row[1][1] = c0;
+                if *mode == 0 {
+                    let (i1, c1) = canon_inv_chk(*w1);
+                    row[1][2] = i1;
+                    row[1][3] = c1;
+                }
+            }
+            if *mode == SPLIT_MODE_BIT {
+                let b0 = (*w0 & 0xFF) as u8;
+                let bit0 = b0 & 1;
+                let q0 = b0 >> 1;
+                row[1][4] = Val::from_u64(bit0 as u64);
+                row[1][5] = Val::from_u64(q0 as u64);
+                st.tally_xor(q0, 128);
+            }
+            row[1][6] = Val::from_u64(*mode as u64);
+            row[1][7] = Val::from_u64(*call_id as u64);
+            if *mode == 4 {
+                row[1][8] = Val::from_u64(lo32_u64(*w0));
+                row[1][9] = Val::from_u64(hi32_u64(*w0));
+                row[1][10] = Val::from_u64(*pair_id);
+            } else {
+                row[1][8] = Val::from_u64(*w0);
+                row[1][9] = if *mode == 0 { Val::from_u64(*w1) } else { Val::ZERO };
+                row[1][10] = Val::ZERO;
+            }
+            row[2][*mode as usize] = Val::ONE;
+            row[2][5] = Val::from_u64(*pair_id);
+            row[2][6] = *out0;
+            row[2][7] = *out1;
+            row[3][13] = Val::ONE; // d_pack
+            st.aux_rows.push(row);
+            st.tally_xor_u64(*w0);
+            st.tally_xor_u64(*w1);
+        }
+    }
+}
+
+fn memory_row<const WIDE: bool>(
+    st: &mut AirCompilerState,
+    addr: usize,
+    fts: usize,
+    fv: [Val; 5],
+) -> MicroVmAirRow {
+    let ab0 = (addr & 0xFF) as u8;
+    let ab1 = ((addr >> 8) & 0xFF) as u8;
+    let fb0 = (fts & 0xFF) as u8;
+    let fb1 = ((fts >> 8) & 0xFF) as u8;
+    let fb2 = ((fts >> 16) & 0xFF) as u8;
+    let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    row[0][0] = Val::from_u64(addr as u64);
+    row[0][1] = Val::from_u64(ab0 as u64);
+    row[0][2] = Val::from_u64(ab1 as u64);
+    row[0][3] = Val::from_u64(fts as u64);
+    row[0][4] = Val::from_u64(fb0 as u64);
+    row[0][5] = Val::from_u64(fb1 as u64);
+    row[0][6] = Val::from_u64(fb2 as u64);
+    row[0][7..12].copy_from_slice(&fv);
+    row[3][7] = Val::ONE; // s_Mem
+    st.tally_xor(ab0, 0);
+    st.tally_xor(ab1, 0);
+    st.tally_xor(fb0, 0);
+    st.tally_xor(fb1, 0);
+    st.tally_xor(fb2, 0);
+    if WIDE {
+        st.tally_xor((addr >> 16) as u8, 0);
+        st.tally_xor((fts >> 24) as u8, 0);
+    }
+    row
+}
+
+fn cpu_row<const WIDE: bool>(st: &mut AirCompilerState, s: &MicroVmStep) -> MicroVmAirRow {
+    let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    let sb0 = (s.step & 0xFF) as u8;
+    let sb1 = ((s.step >> 8) & 0xFF) as u8;
+    let sb2 = ((s.step >> 16) & 0xFF) as u8;
+    st.tally_xor(sb0, 0);
+    st.tally_xor(sb1, 0);
+    st.tally_xor(sb2, 0);
+    if WIDE {
+        st.tally_xor((s.step >> 24) as u8, 0);
     }
 
+    // Shared Bank 1 header:
+    row[1][0] = Val::from_u64(s.step as u64);
+    row[1][1] = Val::from_u64(s.pc as u64);
+    row[1][2..6].copy_from_slice(&s.r);
+    row[1][6] = Val::from_u64(s.pc_next as u64);
+    row[1][7..11].copy_from_slice(&s.r_next);
+    row[1][11] = Val::from_u64(s.step_next as u64);
+    row[1][12] = Val::from_u64(sb0 as u64);
+    row[1][13] = Val::from_u64(sb1 as u64);
+    row[1][14] = Val::from_u64(sb2 as u64);
+    row[1][15] = Val::from_u64(s.instr.op as u64);
+    row[1][16] = Val::from_u64(s.instr.a0 as u64);
+    row[1][17] = Val::from_u64(s.instr.a1 as u64);
+    row[1][18] = Val::from_u64(s.instr.a2 as u64);
+    row[1][19] = s.instr.imm;
+
+    if s.instr.op <= OP_HALT_ACCEPT {
+        row[0][0..5].copy_from_slice(&s.e);
+        row[0][5..10].copy_from_slice(&s.e_next);
+        row[0][10 + s.instr.op as usize] = Val::ONE;
+        let a0 = s.instr.a0 as usize;
+        row[2][a0] = Val::ONE;
+        let v_sel = s.r[a0];
+        row[2][4] = v_sel;
+        let (eq_f, inv_diff) = if s.r[0] == v_sel {
+            (Val::ONE, Val::ZERO)
+        } else {
+            (Val::ZERO, (s.r[0] - v_sel).inverse())
+        };
+        let pc_v = Val::from_u64(s.pc as u64);
+        let a1_v = Val::from_u64(s.instr.a1 as u64);
+        let a2_v = Val::from_u64(s.instr.a2 as u64);
+        row[2][5] = eq_f;
+        row[2][6] = inv_diff;
+        row[2][7] = eq_f * s.instr.imm + (Val::ONE - eq_f) * (pc_v + Val::ONE);
+        row[2][8] = s.r[0] * v_sel;
+        row[2][9] = a1_v * s.r[0] + a2_v * v_sel + s.instr.imm;
+        row[2][10] = (Val::ONE - a2_v) * s.instr.imm + a2_v * s.r[3];
+        row[2][11] = (Val::ONE - a1_v) * s.r[3] + a1_v * (pc_v + Val::ONE);
+        for k in 0..4usize {
+            row[2][12 + k] = if k == a0 { s.r[0] } else { s.r[k] };
+        }
+        row[3][3] = Val::ONE; // s_CpuAlu
+    } else if s.instr.op <= OP_EXT5_GET_LIMB {
+        let mut fa = [Val::ZERO; 5];
+        let mut fb = [Val::ZERO; 5];
+        let mut fd = [Val::ZERO; 5];
+        match s.instr.op {
+            OP_LOAD_MEM => {
+                fb = s.mem_old;
+                fd = s.mem_old;
+            }
+            OP_STORE_MEM => {
+                fb = s.mem_old;
+                fd = s.e;
+            }
+            OP_EXT5_MUL_MEM => {
+                fa = s.e;
+                fb = s.mem_old;
+            }
+            OP_EXT5_ADD_MEM => {
+                fa[0] = Val::ONE;
+                fb = s.mem_old;
+                fd = s.e;
+            }
+            OP_EXT5_SUB_MEM => {
+                fa[0] = -Val::ONE;
+                fb = s.mem_old;
+                fd = s.e;
+            }
+            OP_EXT5_MUL_R0 => {
+                fa = s.e;
+                fb[0] = s.r[0];
+            }
+            OP_EXT5_MUL_X_ADD_R0 => {
+                fa = s.e;
+                fb[1] = Val::from_u64(s.instr.a1 as u64);
+                fd[0] = s.r[0];
+            }
+            OP_EXT5_GET_LIMB => {
+                fd = s.e;
+            }
+            _ => unreachable!(),
+        }
+        row[0][0..5].copy_from_slice(&fa);
+        row[0][5..10].copy_from_slice(&fb);
+        row[0][10..15].copy_from_slice(&fd);
+        row[0][15..20].copy_from_slice(&s.e_next);
+        row[2][0..5].copy_from_slice(&s.e);
+        row[2][5] = Val::from_u64(s.mem_prev_ts as u64);
+        let is_mem = s.instr.op <= OP_EXT5_SUB_MEM;
+        if is_mem {
+            let dt = s.step - s.mem_prev_ts;
+            let db0 = (dt & 0xFF) as u8;
+            let db1 = ((dt >> 8) & 0xFF) as u8;
+            let db2 = ((dt >> 16) & 0xFF) as u8;
+            row[2][6] = Val::from_u64(db0 as u64);
+            row[2][7] = Val::from_u64(db1 as u64);
+            row[2][8] = Val::from_u64(db2 as u64);
+            st.tally_xor(db0, 0);
+            st.tally_xor(db1, 0);
+            st.tally_xor(db2, 0);
+            if WIDE {
+                st.tally_xor((dt >> 24) as u8, 0);
+            }
+        }
+        row[2][9 + (s.instr.op - OP_LOAD_MEM) as usize] = Val::ONE;
+        let limb = s.instr.a0 as usize;
+        row[3][0] = s.e[limb];
+        match limb {
+            0 => row[2][17] = Val::ONE,
+            1 => row[2][18] = Val::ONE,
+            2 => row[2][19] = Val::ONE,
+            3 => row[3][1] = Val::ONE,
+            4 => row[3][2] = Val::ONE,
+            _ => panic!("invalid limb {limb}"),
+        }
+        row[3][4] = Val::ONE; // s_CpuMemExt
+    } else {
+        row[0][0..5].copy_from_slice(&s.e);
+        row[2][(s.instr.op - OP_READ_PUB_IO) as usize] = Val::ONE;
+        row[3][5] = Val::ONE; // s_CpuIo
+    }
+    row
+}
+
+fn patch_b2(st: &mut AirCompilerState) {
     // 5. Patch `B2Fin` `out_mult` per `(h_init, lane)` on all 4 lanes of every compression.
     for (&h_init, &fin_base) in &st.b2_fin_row_idx {
         for l in 0..4usize {
@@ -1613,6 +1687,63 @@ pub fn compile_micro_vm_trace_to_air(
             st.b2_rows[fin_base + l][0][17] = mult;
         }
     }
+}
+
+fn lookup_row(st: &AirCompilerState, lut_start: usize, offset: usize) -> MicroVmAirRow {
+    let g_row = lut_start + offset;
+    let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    let u = (g_row >> 4) & 0xFF;
+    let v_hi = (g_row & 0xF) << 4;
+    for (j, slot) in row[0].iter_mut().enumerate().take(16) {
+        let v = v_hi | j;
+        *slot = Val::from_u64(st.xor_mults[(u << 8) | v]);
+    }
+    if offset < 81 {
+        let mut tmp = offset;
+        let c3 = tmp % 3;
+        tmp /= 3;
+        let c2 = tmp % 3;
+        tmp /= 3;
+        let c1 = tmp % 3;
+        let c0 = tmp / 3;
+        for (k, &ck) in [c0, c1, c2, c3].iter().enumerate() {
+            row[1][2 * k] = Val::from_u64(u64::from(ck >= 1));
+            row[1][2 * k + 1] = Val::from_u64(u64::from(ck == 2));
+        }
+        row[1][8] = Val::from_u64(st.carry4_mults[offset]);
+    }
+    if offset < NUM_BLAKE2B_DOMAINS {
+        row[1][9] = Val::from_u64(st.dom_mults[offset]);
+    }
+    row
+}
+
+/// Compiles a complete [`MicroVmTrace`] + authenticated program ROM into `C = 20` `CoreChipAir` v2
+/// columns of length `2^log_n`, ready for `prove_air_transparent` / `prove_air_zk_seeded`.
+pub fn compile_micro_vm_trace_to_air(
+    prog: &[MicroInstr],
+    trace: &MicroVmTrace,
+    log_n: usize,
+) -> Vec<Vec<Val>> {
+    assert!(log_n >= 15, "CoreChipAir v2 requires log_n >= 15");
+    assert!(!prog.is_empty() && prog.len().is_multiple_of(8));
+    let mut st = AirCompilerState::new();
+    st.b2_out_reads = trace.b2_out_reads.clone();
+    emit_rom(&mut st, prog, &trace.rom_mults);
+    for ev in &trace.coproc_events {
+        emit_coprocessor(&mut st, ev, CoprocPass::Together);
+    }
+    for addr in 0..trace.mem_final_ts.len() {
+        let row = memory_row::<false>(
+            &mut st, addr, trace.mem_final_ts[addr], trace.mem_final_val[addr],
+        );
+        st.aux_rows.push(row);
+    }
+    for step in &trace.steps {
+        let row = cpu_row::<false>(&mut st, step);
+        st.aux_rows.push(row);
+    }
+    patch_b2(&mut st);
 
     // 6. Write all macro-rows + `4,096` `s_Lut` rows into `C = 20` columns of length `2^log_n`.
     let m_hi = log_n - 2;
@@ -1646,35 +1777,178 @@ pub fn compile_micro_vm_trace_to_air(
     }
 
     for offset in 0..XOR_LUT_MACRO_ROWS {
-        let g_row = lut_start + offset;
-        let mut row = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-        let u = (g_row >> 4) & 0xFF;
-        let v_hi = (g_row & 0xF) << 4;
-        for (j, slot) in row[0].iter_mut().enumerate().take(16) {
-            let v = v_hi | j;
-            *slot = Val::from_u64(st.xor_mults[(u << 8) | v]);
-        }
-        if offset < 81 {
-            let mut tmp = offset;
-            let c3 = tmp % 3;
-            tmp /= 3;
-            let c2 = tmp % 3;
-            tmp /= 3;
-            let c1 = tmp % 3;
-            let c0 = tmp / 3;
-            for (k, &ck) in [c0, c1, c2, c3].iter().enumerate() {
-                row[1][2 * k] = Val::from_u64(u64::from(ck >= 1));
-                row[1][2 * k + 1] = Val::from_u64(u64::from(ck == 2));
-            }
-            row[1][8] = Val::from_u64(st.carry4_mults[offset]);
-        }
-        if offset < NUM_BLAKE2B_DOMAINS {
-            row[1][9] = Val::from_u64(st.dom_mults[offset]);
-        }
-        write_macro(g_row, &row);
+        write_macro(lut_start + offset, &lookup_row(&st, lut_start, offset));
     }
 
     cols
+}
+
+/// The exact ordered section boundaries of a successfully streamed wide AIR.
+/// All offsets count four-bank macro-rows, including `total_macros`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WideAirStats {
+    pub steps: usize,
+    pub macros: usize,
+    pub cpu_start: usize,
+    pub lut_start: usize,
+    pub total_macros: usize,
+    pub runtime_compressions: usize,
+    pub coproc_events: usize,
+    pub rom_digest: Digest64,
+}
+
+// Keep the callback and the next absolute macro index together across
+// sections. The caller can commit each row as soon as it arrives.
+struct OrderedRows<F> {
+    emit: F,
+    next: usize,
+}
+
+impl<F: FnMut(usize, &MicroVmAirRow) -> Result<(), String>> OrderedRows<F> {
+    #[inline]
+    fn push(&mut self, row: &MicroVmAirRow) -> Result<(), String> {
+        (self.emit)(self.next, row)?;
+        self.next += 1;
+        Ok(())
+    }
+
+    fn drain(&mut self, rows: &mut Vec<MicroVmAirRow>) -> Result<(), String> {
+        for row in &*rows {
+            self.push(row)?;
+        }
+        rows.clear();
+        Ok(())
+    }
+
+    fn flush_b2(&mut self, st: &mut AirCompilerState) -> Result<(), String> {
+        patch_b2(st);
+        self.drain(&mut st.b2_rows)?;
+        st.b2_fin_row_idx.clear();
+        Ok(())
+    }
+}
+
+/// Stream a CPU verifier trace with 24-bit memory addresses and 32-bit
+/// timestamps. The callback receives all macro-rows in increasing order:
+/// BLAKE2b, ROM and coprocessor auxiliaries, memory, CPU, padding and LUT.
+/// The low-byte layout is shared with the narrow compiler. The extra high
+/// bytes are derived in the wide AIR and counted in its XOR lookup table.
+///
+/// The first execution checks acceptance and tape exhaustion before any
+/// callback, retaining only RAM, ROM multiplicities, hash read counts and
+/// compact coprocessor events. A second execution supplies one CPU row at
+/// a time. Only a successful return commits the stream. A sink receiving
+/// an error must discard partial output. Use the matching wide AIR and
+/// public boundaries with this stream.
+pub fn stream_wide_micro_vm_air(
+    prog: &[MicroInstr],
+    pub_io: &BTreeMap<u64, [u32; 4]>,
+    wit_scalars: &[Val],
+    wit_ext5s: &[Ext5],
+    mem_size: usize,
+    log_n: usize,
+    emit: impl FnMut(usize, &MicroVmAirRow) -> Result<(), String>,
+) -> Result<WideAirStats, String> {
+    if prog.is_empty() || !prog.len().is_multiple_of(8) || prog.len() >= PC_HALT_SENTINEL as usize {
+        return Err("wide MicroVM requires a padded ROM shorter than the halt sentinel".into());
+    }
+    if !(1..=1 << 24).contains(&mem_size) {
+        return Err("wide MicroVM requires 1..=2^24 memory cells".into());
+    }
+    if usize::BITS < 64 || log_n < 15 || log_n >= usize::BITS as usize {
+        return Err("wide MicroVM requires a 64-bit host and a representable log_n >= 15".into());
+    }
+    let total_macros = 1usize << (log_n - 2);
+    let lut_start = total_macros - XOR_LUT_MACRO_ROWS;
+    // Every instruction uses one compute row. The clock also has to fit
+    // strictly below 2^32, including the accepting instruction.
+    let limit = lut_start.min(u32::MAX as usize);
+    let (mut trace, counts) = execute_micro_vm::<false, true>(
+        prog, pub_io, wit_scalars, wit_ext5s, mem_size, limit, |_| Ok(()),
+    )?;
+    if trace.wit_scalars_consumed != wit_scalars.len() || trace.wit_ext5s_consumed != wit_ext5s.len() {
+        return Err("unused witness tape at halt".into());
+    }
+    if counts.compute_macro_rows > lut_start {
+        return Err(format!(
+            "wide MicroVM needs {} compute macro-rows, got {lut_start}",
+            counts.compute_macro_rows,
+        ));
+    }
+    let cpu_start = counts.compute_macro_rows - counts.steps;
+    let mut output = OrderedRows { emit, next: 0 };
+    let mut st = AirCompilerState::new();
+    st.b2_out_reads = std::mem::take(&mut trace.b2_out_reads);
+
+    // Output multiplicities are known before any compression is flushed.
+    // The ROM has fewer than 8192 blocks. Runtime compression storage is
+    // bounded independently of the event count.
+    emit_rom(&mut st, prog, &trace.rom_mults);
+    output.flush_b2(&mut st)?;
+    st.b2_rows = Vec::new();
+    for event in &trace.coproc_events {
+        emit_coprocessor(&mut st, event, CoprocPass::B2Only(output.next));
+        if st.b2_rows.len() >= 64 * BLAKE2B_MACRO_ROWS {
+            output.flush_b2(&mut st)?;
+        }
+    }
+    output.flush_b2(&mut st)?;
+    let blocks = prog.len() / 8 + counts.runtime_compressions;
+    if output.next != blocks * BLAKE2B_MACRO_ROWS {
+        return Err("wide MicroVM compression row count mismatch".into());
+    }
+    st.b2_out_reads.clear();
+
+    output.drain(&mut st.aux_rows)?;
+    for event in &trace.coproc_events {
+        emit_coprocessor(&mut st, event, CoprocPass::AuxOnly);
+        output.drain(&mut st.aux_rows)?;
+    }
+    drop(trace.coproc_events);
+    for addr in 0..mem_size {
+        let row = memory_row::<true>(
+            &mut st, addr, trace.mem_final_ts[addr], trace.mem_final_val[addr],
+        );
+        output.push(&row)?;
+    }
+    if output.next != cpu_start {
+        return Err("wide MicroVM auxiliary row count mismatch".into());
+    }
+
+    let (replay, replay_counts) = execute_micro_vm::<false, false>(
+        prog, pub_io, wit_scalars, wit_ext5s, mem_size, counts.steps,
+        |step| output.push(&cpu_row::<true>(&mut st, step)),
+    )?;
+    if replay_counts.steps != counts.steps
+        || replay_counts.coproc_events != counts.coproc_events
+        || replay_counts.runtime_compressions != counts.runtime_compressions
+        || replay.wit_scalars_consumed != wit_scalars.len()
+        || replay.wit_ext5s_consumed != wit_ext5s.len()
+        || replay.rom_mults != trace.rom_mults
+        || replay.mem_final_ts != trace.mem_final_ts
+        || replay.mem_final_val != trace.mem_final_val
+        || output.next != counts.compute_macro_rows
+    {
+        return Err("wide MicroVM deterministic replay mismatch".into());
+    }
+
+    let blank = [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS];
+    while output.next < lut_start {
+        output.push(&blank)?;
+    }
+    for offset in 0..XOR_LUT_MACRO_ROWS {
+        output.push(&lookup_row(&st, lut_start, offset))?;
+    }
+    Ok(WideAirStats {
+        steps: counts.steps,
+        macros: counts.compute_macro_rows,
+        cpu_start,
+        lut_start,
+        total_macros,
+        runtime_compressions: counts.runtime_compressions,
+        coproc_events: counts.coproc_events,
+        rom_digest: compute_prog_rom_digest64(prog),
+    })
 }
 
 /// Counts how many compute macro-rows (`b2_rows + aux_rows`) a compiled `MicroVmTrace` will use,
@@ -2134,6 +2408,169 @@ mod tests {
             query_pow_bits: 0,
             queries: vec![8, 6, 4, 4],
         }
+    }
+
+    #[test]
+    fn wide_stream_matches_narrow_columns_across_compression_flush() {
+        let mut pb = ProgramBuilder::new();
+        pb.emit_prologue();
+        pb.emit_alloc_b2_h();
+        pb.store_r0_abs(160);
+        pb.scale_r0(8, 0);
+        pb.store_r0_abs(161);
+        pb.movi(37);
+        pb.store_r0_abs(162);
+        for p in 0..8 {
+            pb.emit_b2_feed_val_pair_clean(161, p, 162, 162);
+        }
+        pb.emit_b2_compress_init_clean(160, Ok(128), true, true, Ok(DOM_WHIR_TX_INIT as u64));
+        // The last node consumes output from the preceding flushed batch.
+        let (mut src, mut dst) = (160, 163);
+        for _ in 0..64 {
+            pb.emit_b2_merkle_node_clean(src, src, dst, true);
+            std::mem::swap(&mut src, &mut dst);
+        }
+        pb.movi(1);
+        pb.halt_accept();
+        let prog = pb.finish();
+        let public = BTreeMap::new();
+        let memory = 192;
+        let trace = run_micro_vm(&prog, &public, &[], &[], memory, 10_000).unwrap();
+        let log_n = 18;
+        let cols = compile_micro_vm_trace_to_air(&prog, &trace, log_n);
+        let steps = trace.steps.len();
+        let mem_ops = trace.steps.iter().filter(|s| {
+            (OP_LOAD_MEM..=OP_EXT5_SUB_MEM).contains(&s.instr.op)
+        }).count();
+        let macros = estimate_micro_vm_macro_rows(&prog, &trace);
+        let lut_start = (1 << (log_n - 2)) - XOR_LUT_MACRO_ROWS;
+        let extra_zero_lookups = Val::from_u64((steps + mem_ops + 2 * memory) as u64);
+        let mut next = 0;
+        let stats = stream_wide_micro_vm_air(
+            &prog, &public, &[], &[], memory, log_n,
+            |g, row| {
+                assert_eq!(g, next);
+                next += 1;
+                for (bank, values) in row.iter().enumerate() {
+                    for (col, &value) in values.iter().enumerate() {
+                        let mut expected = cols[col][g * AIR_BANKS + bank];
+                        // All high bytes here are zero, so only the LUT
+                        // multiplicity at (0, 0) changes in the wide AIR.
+                        if g == lut_start && bank == 0 && col == 0 {
+                            expected += extra_zero_lookups;
+                        }
+                        assert_eq!(value, expected, "g={g} bank={bank} column={col}");
+                    }
+                }
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(stats.rom_digest, compute_prog_rom_digest64(&prog));
+        assert_eq!(stats.macros, macros);
+        assert_eq!(stats.cpu_start, macros - steps);
+        assert_eq!(stats.steps, steps);
+        assert_eq!(stats.runtime_compressions, 65);
+        assert_eq!(stats.coproc_events, trace.coproc_events.len());
+        assert_eq!(stats.lut_start, lut_start);
+        assert_eq!(stats.total_macros, 1 << (log_n - 2));
+        assert_eq!(stats.total_macros, next);
+    }
+
+    #[test]
+    fn wide_high_bytes_are_tallied_for_their_own_selectors() {
+        let mut st = AirCompilerState::new();
+        let mut step = MicroVmStep {
+            step: 0x7b00_0402,
+            pc: 0,
+            pc_next: 1,
+            step_next: 0x7b00_0403,
+            r: [Val::ZERO; 4],
+            r_next: [Val::ZERO; 4],
+            e: [Val::ZERO; 5],
+            e_next: [Val::ZERO; 5],
+            instr: MicroInstr::new(OP_LOAD_MEM, 0, 0, 0, Val::ZERO),
+            mem_prev_ts: 0x0100_0001,
+            mem_old: [Val::ZERO; 5],
+        };
+        let cpu = cpu_row::<true>(&mut st, &step);
+        assert_eq!(cpu[1][0], Val::new(0x7b00_0402));
+        assert_eq!(st.xor_mults[0x7b00], 1);
+        assert_eq!(st.xor_mults[0x7a00], 1);
+        assert_eq!(st.xor_mults.iter().sum::<u64>(), 8);
+        // Same instruction family, but no memory access or delta lookup.
+        step.instr.op = OP_EXT5_MUL_R0;
+        let _ = cpu_row::<true>(&mut st, &step);
+        assert_eq!(st.xor_mults[0x7b00], 2);
+        assert_eq!(st.xor_mults[0x7a00], 1);
+        assert_eq!(st.xor_mults.iter().sum::<u64>(), 12);
+        let mem = memory_row::<true>(&mut st, 0xff_0102, 0xfe00_0001, [Val::ZERO; 5]);
+        assert_eq!(mem[0][0], Val::new(0xff_0102));
+        assert_eq!(mem[0][3], Val::new(0xfe00_0001));
+        assert_eq!(st.xor_mults[0xff00], 1);
+        assert_eq!(st.xor_mults[0xfe00], 1);
+        assert_eq!(st.xor_mults.iter().sum::<u64>(), 19);
+    }
+
+    #[test]
+    fn wide_stream_emits_large_memory_padding_and_propagates_errors() {
+        let mut pb = ProgramBuilder::new();
+        pb.movi(1);
+        pb.store_r0_abs(65536);
+        pb.load_abs(65536);
+        pb.halt_accept();
+        let prog = pb.finish();
+        let public = BTreeMap::new();
+        let mem_start = compute_macro_rows(prog.len(), 0, 0, 0, 0);
+        let mut mem_rows = 0usize;
+        let mut last = None;
+        let mut padding = 0usize;
+        let stats = stream_wide_micro_vm_air(
+            &prog, &public, &[], &[], 65537, 19,
+            |g, row| {
+                if (mem_start..mem_start + 65537).contains(&g) {
+                    assert_eq!(row[3][7], Val::ONE);
+                    assert_eq!(row[0][0], Val::from_u64(mem_rows as u64));
+                    mem_rows += 1;
+                    if row[0][0] == Val::new(65536) {
+                        assert_eq!(row[0][7], Val::ONE);
+                        last = Some(g);
+                    }
+                }
+                if last.is_some() && g < (1 << 17) - XOR_LUT_MACRO_ROWS
+                    && *row == [[Val::ZERO; AIR_NUM_COLS]; AIR_BANKS]
+                {
+                    padding += 1;
+                }
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(mem_rows, 65537);
+        assert_eq!(last, Some(stats.cpu_start - 1));
+        assert_eq!(padding, stats.lut_start - stats.macros);
+
+        for (memory, log_n, words) in [
+            (0, 19, &[][..]),
+            ((1 << 24) + 1, 19, &[][..]),
+            (65536, 19, &[][..]),
+            (65537, 14, &[][..]),
+            (65537, 18, &[][..]),
+            (65537, 19, &[Val::ONE][..]),
+        ] {
+            let invalid = stream_wide_micro_vm_air(
+                &prog, &public, words, &[], memory, log_n, |_, _| panic!("invalid trace emitted"),
+            );
+            assert!(invalid.is_err());
+        }
+        let mut received = 0usize;
+        let err = stream_wide_micro_vm_air(
+            &prog, &public, &[], &[], 65537, 19,
+            |_, _| {
+                received += 1;
+                if received == 5 { Err("write failed".into()) } else { Ok(()) }
+            },
+        ).unwrap_err();
+        assert_eq!(err, "write failed");
+        assert_eq!(received, 5);
     }
 
     /// Exercises EVERY SINGLE ONE of the 26 `MicroVM` opcodes (`0..=25`) in one authenticated

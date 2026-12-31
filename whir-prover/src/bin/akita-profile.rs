@@ -4,7 +4,7 @@ use std::{env, fs, time::Instant};
 
 use whir_prover::{
     AkitaExecution,
-    akita_trace::measure_hop25_execution,
+    akita_trace::{measure_hop25_execution, wide::WideInstance},
     field_ext5::{digest64_to_bytes, val_to_le_bytes},
     gadgets::{AIR_BANKS, BLAKE2B_MACRO_ROWS, XOR_LUT_MACRO_ROWS},
     hop3_v7_aggr_air::v7_claim_digest64,
@@ -35,8 +35,26 @@ fn hex(d: &[u64; 8]) -> String {
         .collect()
 }
 
+fn check_wide(air: WideInstance) -> Result<(), String> {
+    report(air.execution());
+    let tic = Instant::now();
+    let stats = air.check(&[])?;
+    println!(
+        "host_wide_replay=true checked_macros={} lut_start={} cpu_start={} logup_points=1 replay_ms={:.3}",
+        stats.total_macros,
+        stats.lut_start,
+        stats.cpu_start,
+        tic.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let paths = env::args_os().skip(1).collect::<Vec<_>>();
+    let mut paths = env::args_os().skip(1).collect::<Vec<_>>();
+    let wide = paths.first().is_some_and(|p| p == "--check-wide");
+    if wide {
+        paths.remove(0);
+    }
     if let [mode, root_vk, original, vk, envelope, narrow] = paths.as_slice()
         && mode == "--hop25"
     {
@@ -45,6 +63,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let key = fs::read(vk)?;
         let proof = fs::read(envelope)?;
         let claim = fs::read(narrow)?;
+        if wide {
+            check_wide(WideInstance::hop25(&root, &original, &key, &proof, &claim)?)?;
+            return Ok(());
+        }
         let tic = Instant::now();
         let result = measure_hop25_execution(&root, &original, &key, &proof, &claim)?;
         println!(
@@ -58,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if paths.len() != 3 {
-        return Err("expected VK F900_ENVELOPE CLAIMS or --hop25 ROOT_VK ROOT_CLAIMS HOP25_VK HOP25_F900 HOP25_CLAIMS".into());
+        return Err("expected [--check-wide] VK F900_ENVELOPE CLAIMS or [--check-wide] --hop25 ROOT_VK ROOT_CLAIMS HOP25_VK HOP25_F900 HOP25_CLAIMS".into());
     }
     let vk = fs::read(&paths[0])?;
     let bytes = fs::read(&paths[1])?;
@@ -72,6 +94,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tic = Instant::now();
     let sys = decode_v7_key_bytes(&vk, true).map_err(|e| format!("{e:?}"))?;
     let auth = sys.vk_auth_digest_64();
+    let expected = env::var_os("AKITA_EXPECT_AUTH");
+    if let Some(pin) = &expected {
+        if hex(&auth) != pin.to_str().ok_or("invalid trusted key pin")? {
+            return Err("wrong authentication pin".into());
+        }
+    } else if wide {
+        return Err("direct --check-wide requires AKITA_EXPECT_AUTH".into());
+    }
     let circuits = &sys.circuits;
     let sizes = |f: fn(&whir_prover::v7_wire::V7KeyCircuit) -> usize| {
         let max = circuits.iter().map(f).max().unwrap_or_default();
@@ -207,10 +237,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "v7_checked=true verify_ms={:.3}",
         t.elapsed().as_secs_f64() * 1e3
     );
-    if let Some(pin) = env::var_os("AKITA_EXPECT_AUTH") {
-        if hex(&auth) != pin.to_str().ok_or("invalid trusted key pin")? {
-            return Err("wrong authentication pin".into());
-        }
+    if wide {
+        check_wide(WideInstance::direct(
+            &vk,
+            &bytes,
+            &claims,
+            &digest64_to_bytes(&auth),
+        )?)?;
+    } else if expected.is_some() {
         let t = Instant::now();
         let result =
             whir_prover::measure_akita_execution(&vk, &bytes, &claims, &digest64_to_bytes(&auth))?;

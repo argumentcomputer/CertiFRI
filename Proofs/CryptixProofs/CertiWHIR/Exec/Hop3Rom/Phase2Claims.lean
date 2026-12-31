@@ -635,10 +635,10 @@ theorem exec_emitP2MsgLoop {pc : Nat} {pcs : Hop3Phase2SubPcs}
     by clear * - hsa0 hsa1 hsa2 hsa3 hsa4 hsa5 hsL; omega,
     hpcL, ⟨msgs, by rw [hmsgSz]; exact hNmLe, by rw [hmsgSz]; exact hNmL, hSPL, hB2L, hFrL⟩, hrunL⟩
 
-/-- **Certified Phase 2 `v7ClaimDigest64` Authentication (`emitP2ClaimAuth`, `229` instrs):**
-Hashes `CLAIM_VALS[0..total_claim_vals]` via `sub_b2_hash_val_slice` and asserts `== PUB_CLAIM_DIG`,
-proving **`v7ClaimDigest64 claims = claimDig`** unconditionally! -/
-theorem exec_emitP2ClaimAuth {pc : Nat} {pcs : Hop3Phase2SubPcs}
+/-- A claim vector has at most 512 field values. Its final block consumes
+26 handles just like the preceding blocks, for at most 32 blocks overall.
+The digest assertion and argument stores preserve the resulting counter. -/
+theorem exec_emitP2ClaimAuth_with_bound {pc : Nat} {pcs : Hop3Phase2SubPcs}
     {claims : Array (Array Goldilocks)} {claimDig : Digest64}
     (hpcOrd : pc + 229 < Goldilocks.order)
     (hLenLe : (claims.toList.flatMap Array.toList).length ≤ Hop3ProdRam.maxClaimVals)
@@ -652,6 +652,7 @@ theorem exec_emitP2ClaimAuth {pc : Nat} {pcs : Hop3Phase2SubPcs}
         (∀ j (hj : j < (claims.toList.flatMap Array.toList).length),
           (st.mem (Hop3ProdRam.claimVals + j)).c0 = (claims.toList.flatMap Array.toList)[j]'hj))
       (fun st0 st1 =>
+        (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 832 ∧
         v7ClaimDigest64 claims = claimDig ∧
         st1.mem Ram.SP = st0.mem Ram.SP ∧
         MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
@@ -695,8 +696,8 @@ theorem exec_emitP2ClaimAuth {pc : Nat} {pcs : Hop3Phase2SubPcs}
         StdRam.S8, StdRam.S9, StdRam.S15] at *; omega)
   have hSpNotHvs : ¬ HvsFootprint Ram.SP := by
     unfold HvsFootprint; decide
-  obtain ⟨f7, sta7, hf7, hs7, hpc7, ⟨hClaimDig, _, hFr7⟩, hrun7⟩ :=
-    exec_subB2HashValSlice_v7ClaimDigest64 (pc := pcs.hashValSlicePc) (retPc := pc + 21) (base := Hop3ProdRam.claimVals)
+  obtain ⟨f7, sta7, hf7, hs7, hpc7, ⟨hNext, hClaimDig, _, hFr7⟩, hrun7⟩ :=
+    exec_subB2HashValSlice_v7ClaimDigest64_with_bound (pc := pcs.hashValSlicePc) (retPc := pc + 21) (base := Hop3ProdRam.claimVals)
       (claims := claims) (by clear * - hpcOrd; omega) hSubs.hashValOrd
       (by unfold Hop3ProdRam.maxClaimVals at hLenLe; omega)
       (lt_ord_p2c (by unfold Hop3ProdRam.claimVals Hop3ProdRam.maxClaimVals at *; omega))
@@ -725,16 +726,49 @@ theorem exec_emitP2ClaimAuth {pc : Nat} {pcs : Hop3Phase2SubPcs}
       f9 sta9 hpc9 hDig9 hrun9
   rw [hm9, memWrite_same] at hEqDig
   dsimp only [GoldilocksExt5.embed] at hEqDig
+  have hCost : 26 * (b2NumFull (8 * (claims.toList.flatMap Array.toList).length) + 1) ≤ 832 := by
+    clear * - hLenLe
+    unfold Hop3ProdRam.maxClaimVals at hLenLe
+    unfold b2NumFull
+    split <;> omega
   exact ⟨f10, sta10,
     by clear * - hf0 hf1 hf2 hf3 hf4 hf5 hf6 hf7 hf8 hf9 hf10; omega,
     by clear * - hs0 hs1 hs2 hs3 hs4 hs5 hs6 hs7 hs8 hs9 hs10; omega,
     by clear * - hpc10; omega,
-    ⟨hClaimDig.symm.trans hEqDig,
+    ⟨by rw [hFr10 _ (by decide), hm9, memWrite_ne (by decide), hNext,
+            hma6.2, memWrite_ne (by decide), memWrite_ne (by decide), memWrite_ne (by decide)]
+        exact Nat.add_le_add_left hCost _,
+     hClaimDig.symm.trans hEqDig,
      by rw [hFr10 _ (by decide), hm9, memWrite_ne (by decide), hFr7 _ hSpNotHvs,
             hma6.2, memWrite_ne (by decide), memWrite_ne (by decide), memWrite_ne (by decide)],
      fun a ⟨hApp, hneT0⟩ => by
        rw [hFr10 a (by unfold Ram.SCRATCH0 StdRam.APP_BASE at *; omega), hm9, memWrite_ne hneT0,
            hFr7 a (hNotHvs a hApp), hApp6 a hApp]⟩, hrun10⟩
+
+/-- **Certified Phase 2 `v7ClaimDigest64` Authentication (`emitP2ClaimAuth`, `229` instrs):**
+Hashes `CLAIM_VALS[0..total_claim_vals]` via `sub_b2_hash_val_slice` and asserts `== PUB_CLAIM_DIG`,
+proving **`v7ClaimDigest64 claims = claimDig`** unconditionally! -/
+theorem exec_emitP2ClaimAuth {pc : Nat} {pcs : Hop3Phase2SubPcs}
+    {claims : Array (Array Goldilocks)} {claimDig : Digest64}
+    (hpcOrd : pc + 229 < Goldilocks.order)
+    (hLenLe : (claims.toList.flatMap Array.toList).length ≤ Hop3ProdRam.maxClaimVals)
+    (hSubs : Hop3Phase2SubsCode prog pcs)
+    (hcode : CodeAt prog pc (emitP2ClaimAuth pcs)) :
+    ExecLeadsP prog pubIo memSize tape pc (pc + 229)
+      (fun st =>
+        st.mem Hop3ProdRam.totalClaimVals = GoldilocksExt5.embed (Goldilocks.ofNat (claims.toList.flatMap Array.toList).length) ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 26 * ((claims.toList.flatMap Array.toList).length / 16 + 2)) + 8 < Goldilocks.order ∧
+        DigestLimbsAt st.mem Hop3ProdRam.pubClaimDig claimDig ∧
+        (∀ j (hj : j < (claims.toList.flatMap Array.toList).length),
+          (st.mem (Hop3ProdRam.claimVals + j)).c0 = (claims.toList.flatMap Array.toList)[j]'hj))
+      (fun st0 st1 =>
+        v7ClaimDigest64 claims = claimDig ∧
+        st1.mem Ram.SP = st0.mem Ram.SP ∧
+        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) :=
+  execLeadsP_conseq
+    (exec_emitP2ClaimAuth_with_bound (claims := claims) (claimDig := claimDig)
+      hpcOrd hLenLe hSubs hcode)
+    (fun _ h => h) (fun _ _ _ post => post.2)
 
 /-- Tight congruence for `Hop3Phase1MemInv` ignoring Phase 2's `{nShards, nMsgs, totalClaimVals, t[0..9], hdrActive..}`. -/
 theorem hop3Phase1MemInv_congr_p2 {mem1 mem2 : Nat → GoldilocksExt5}
@@ -1183,15 +1217,10 @@ private theorem exec_p2_one_shard {pc s sp ccur0 vcur0 : Nat} {pcs : Hop3Phase2S
           (fun h => hNotT (by rw [h]; unfold Hop3ProdRam.t Hop3ProdRam.tBase; omega))
           hna hact hs1]
 
-/-- **Certified Complete Phase 2 (`exec_emitPhase2Claims`, `1013` instrs, `4841..5854`):**
-From `Hop3Phase1MemInv st0.mem sys vkMeta` and `DigestLimbsAt st0.mem pubClaimDig claimDig`,
-ANY accepting execution constructs a concrete `pre : BatchPreamble Goldilocks Digest64` satisfying:
-1. **`1 ≤ pre.headers.size ≤ 8`** and **`Admissible.fixedActiveOk sys pre = true`**,
-2. All 4 P0/P1 degree/quotient/preprocessed-height bounds on every active circuit of every shard,
-3. **`v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig`**,
-4. **`Hop3Phase1MemInv st1.mem sys vkMeta`** and **`Hop3Phase2MemInv st1.mem sys pre`** (ready for Phase 3!),
-   while preserving `v7VkDig` and `pubInnerVk`! -/
-theorem exec_emitPhase2Claims {pc sp : Nat} {pcs : Hop3Phase2SubPcs}
+/-- Phase 2 preserves the entire preamble and claim authentication
+postcondition and advances the next handle by at most 832. The original
+1000-handle precondition leaves room for the following initializer. -/
+theorem exec_emitPhase2Claims_with_bound {pc sp : Nat} {pcs : Hop3Phase2SubPcs}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta} {claimDig : Digest64}
     (hpcOrd : pc + 1013 < Goldilocks.order)
     (hmemOrd : memSize + 40000 < Goldilocks.order)
@@ -1205,6 +1234,7 @@ theorem exec_emitPhase2Claims {pc sp : Nat} {pcs : Hop3Phase2SubPcs}
         Hop3Phase1MemInv st.mem sys vkMeta ∧
         DigestLimbsAt st.mem Hop3ProdRam.pubClaimDig claimDig)
       (fun st0 st1 =>
+        (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 832 ∧
         ∃ pre : BatchPreamble Goldilocks Digest64,
           Hop3Phase2MemInv st1.mem sys pre ∧
           Hop3Phase1MemInv st1.mem sys vkMeta ∧
@@ -1575,8 +1605,8 @@ theorem exec_emitPhase2Claims {pc sp : Nat} {pcs : Hop3Phase2SubPcs}
           by clear * - hTBaseLtCv; unfold Hop3ProdRam.t; omega⟩,
         hmsd1, memWrite_ne (by clear * - hTotLtCv; omega), hCvSh j hj]
     rfl
-  obtain ⟨fE, stE, hfE, hsE, hpcE, ⟨hClaimEq, hSPE, hFrE⟩, hrunE⟩ :=
-    exec_emitP2ClaimAuth (pc := pc + 784) (pcs := pcs) (claims := flattenShardClaims hs) (claimDig := claimDig)
+  obtain ⟨fE, stE, hfE, hsE, hpcE, ⟨hNextE, hClaimEq, hSPE, hFrE⟩, hrunE⟩ :=
+    exec_emitP2ClaimAuth_with_bound (pc := pc + 784) (pcs := pcs) (claims := flattenShardClaims hs) (claimDig := claimDig)
       (by clear * - hpcOrd; omega) hvLe hSubs hcAuth fM stM hpcM
       ⟨hTotM, by rw [hB2M']; unfold Hop3ProdRam.maxClaimVals at hvLe; clear * - hhOrd hvLe; omega, hDigM, hCvM⟩ hrunM
   let pre : BatchPreamble Goldilocks Digest64 := ⟨hs, msgs⟩
@@ -1650,8 +1680,61 @@ theorem exec_emitPhase2Claims {pc sp : Nat} {pcs : Hop3Phase2SubPcs}
     by clear * - hfa0 hfa1 hfa2 hfa3 hfa4 hfa5 hfa6 hfa7 hfSh hfsd0 hfsd1 hfM hfE; omega,
     by clear * - hsa0 hsa1 hsa2 hsa3 hsa4 hsa5 hsa6 hsa7 hsSh hssd0 hssd1 hsM hsE; omega,
     by clear * - hpcE; omega,
-    ⟨pre, hP2E, hP1E, hFixedOk, hClaimEq,
+    ⟨by rw [hB2M'] at hNextE; exact hNextE, pre, hP2E, hP1E, hFixedOk, hClaimEq,
      by rw [hSPE, hSPM, hmsd1, memWrite_ne (by decide), hSPSh], hAgreeP2⟩, hrunE⟩
+
+/-- **Certified Complete Phase 2 (`exec_emitPhase2Claims`, `1013` instrs, `4841..5854`):**
+From `Hop3Phase1MemInv st0.mem sys vkMeta` and `DigestLimbsAt st0.mem pubClaimDig claimDig`,
+ANY accepting execution constructs a concrete `pre : BatchPreamble Goldilocks Digest64` satisfying:
+1. **`1 ≤ pre.headers.size ≤ 8`** and **`Admissible.fixedActiveOk sys pre = true`**,
+2. All 4 P0/P1 degree/quotient/preprocessed-height bounds on every active circuit of every shard,
+3. **`v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig`**,
+4. **`Hop3Phase1MemInv st1.mem sys vkMeta`** and **`Hop3Phase2MemInv st1.mem sys pre`** (ready for Phase 3!),
+   while preserving `v7VkDig` and `pubInnerVk`! -/
+theorem exec_emitPhase2Claims {pc sp : Nat} {pcs : Hop3Phase2SubPcs}
+    {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta} {claimDig : Digest64}
+    (hpcOrd : pc + 1013 < Goldilocks.order)
+    (hmemOrd : memSize + 40000 < Goldilocks.order)
+    (hspLo : Ram.CALL_STACK_BASE ≤ sp) (hspHi : sp + 1 < Ram.CALL_STACK_BASE + 32)
+    (hSubs : Hop3Phase2SubsCode prog pcs)
+    (hcode : CodeAt prog pc (emitPhase2Claims pc pcs)) :
+    ExecLeadsP prog pubIo memSize tape pc (pc + 1013)
+      (fun st =>
+        st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 1000) + 8 < Goldilocks.order ∧
+        Hop3Phase1MemInv st.mem sys vkMeta ∧
+        DigestLimbsAt st.mem Hop3ProdRam.pubClaimDig claimDig)
+      (fun st0 st1 =>
+        ∃ pre : BatchPreamble Goldilocks Digest64,
+          Hop3Phase2MemInv st1.mem sys pre ∧
+          Hop3Phase1MemInv st1.mem sys vkMeta ∧
+          Admissible.fixedActiveOk sys pre = true ∧
+          v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
+          st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
+          MemAgreeOn (fun a =>
+            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10)) st0.mem st1.mem) :=
+  execLeadsP_conseq
+    (exec_emitPhase2Claims_with_bound (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
+      hpcOrd hmemOrd hspLo hspHi hSubs hcode)
+    (fun _ h => h) (fun _ _ _ post => post.2)
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_emitP2ClaimAuth_with_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_emitP2ClaimAuth_with_bound
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_emitP2ClaimAuth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_emitP2ClaimAuth
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_emitPhase2Claims_with_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_emitPhase2Claims_with_bound
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_emitPhase2Claims' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_emitPhase2Claims
 
 end Phase2ClaimProofs
 

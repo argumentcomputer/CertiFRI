@@ -7,7 +7,7 @@
 #                               with warnings as errors (a `sorry` fails the build),
 #                               the fixture checks of the proofs (`CryptixProofsFixtures`), and
 #                               that every axiom pin under Audit128/ has a statement lock
-#   scripts/ci.sh production-dags   regenerate the nine WHIR DAGs and validate them in Lean
+#   scripts/ci.sh production-dags   regenerate the Hop 3 ROM and nine WHIR DAGs, then check them
 #                                   against the pinned configurations (needs lean-build and Cargo)
 #   scripts/ci.sh leanchecker   replay every module of Cryptix and CryptixProofs
 #                               in the kernel (needs lean-build)
@@ -42,8 +42,10 @@ step() {
       cd "$root"
       dags=$(mktemp -d)
       trap 'rm -rf -- "$dags"' EXIT
+      cargo run --locked --manifest-path whir-prover/Cargo.toml --example export_prod_rom -- "$dags/hop3.bin"
       cargo run --locked --manifest-path whir-prover/Cargo.toml --example export_prod_dags -- "$dags"
       cd "$root/Proofs"
+      lake env lean -DwarningAsError=true --run ../scripts/CheckProductionRom.lean "$dags/hop3.bin"
       lake env lean -DwarningAsError=true --run ../scripts/CheckProductionDags.lean "$dags"
       ;;
     leanchecker)

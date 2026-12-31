@@ -1,4 +1,4 @@
-import CryptixProofs.CertiWHIR.Exec.TraceExtract.ProductionDag
+import CryptixProofs.CertiWHIR.Exec.DagAirOutputs
 
 /-!
 Check the nine canonical static DAGs exported by the production builder.
@@ -28,6 +28,20 @@ private def decode (cfg : WhirVerConfig) (bs : ByteArray) : Except String (Array
       dag := dag.push (.ops (readGate bs j) (readGate bs (j+8)))
   unless encodeDagBytes dag == bs do throw "noncanonical DAG bytes"
   return dag
+
+private def invalidate (dag : Array DagEntry) (r : Nat) : Array DagEntry :=
+  let changeGate (g : DagGate) :=
+    if g.to_ = r then {g with td := Cryptix.CertiWHIR.Ext5Air.dagInvSentinel} else g
+  dag.map fun e => match e with
+    | .const _ _ => e
+    | .ops a b => .ops (changeGate a) (changeGate b)
+
+private def changeSource (dag : Array DagEntry) (source : Nat) : Array DagEntry :=
+  let f (g : DagGate) :=
+    if g.tb = source then {g with tb := 0} else g
+  dag.map fun e => match e with
+    | .const _ _ => e
+    | .ops a b => .ops (f a) (f b)
 
 private def testInputs (cfg : WhirVerConfig) (dag : Array DagEntry) : IO Unit := do
   -- Recompute only the test length and digest to isolate the structural checks.
@@ -66,8 +80,22 @@ def main (args : List String) : IO Unit := do
       unless (← path.metadata).byteSize.toNat == 16 * cfg.dagLen do
         throw (IO.userError s!"{label} unexpected file size")
       let dag ← IO.ofExcept (decode cfg (← IO.FS.readBinFile path))
-      unless checkProductionDag cfg dag do throw (IO.userError s!"{label} rejected")
+      unless DagAir.checkDag bridge tier preset dag do
+        throw (IO.userError s!"{label} failed")
+      for source in [295, 328, 336, 344, 346, 347] do
+        if DagAir.checkShift (changeSource dag source) then
+          throw (IO.userError s!"{label} accepted changed source {source}")
+      if DagAir.checkShift (invalidate dag 355) then
+        throw (IO.userError s!"{label} accepted invalid shift")
+      let p := if bridge then hop4M24TransParams preset else hop3TierParams tier
+      for r in [360, 719, 356] do
+        if DagAuth.checkSlices p bridge (invalidate dag r) then
+          throw (IO.userError s!"{label} accepted invalid output register {r}")
+      if DagAuth.checkSlices p (!bridge) dag then
+        throw (IO.userError s!"{label} accepted incorrect route")
       if !bridge && name == "s1" then testInputs cfg dag
-      IO.println s!"OK {label}, {dag.size} entries"
+      IO.println s!"OK {label}, {dag.size} entries, shift source/output and route controls"
 
 #print axioms checkProductionDag_sound
+#print axioms DagAuth.checkSlices_sound
+#print axioms DagAir.checkShift_sound

@@ -38,7 +38,7 @@ jobs:
           use-mathlib-cache: false
       - name: Build Cryptix, CryptixTest, and CryptixProofs (--wfail)
         run: scripts/ci.sh lean-build
-      - name: Check all nine production WHIR DAGs against the Lean configurations
+      - name: Check the production Hop 3 ROM and nine WHIR DAGs against the Lean configurations
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' multi-stark/rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal

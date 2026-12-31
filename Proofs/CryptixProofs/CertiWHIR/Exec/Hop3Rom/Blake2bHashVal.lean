@@ -837,7 +837,7 @@ private theorem exec_hvs_fast16Path {pc retPc base blkIdx : Nat} {hCur : Goldilo
   rw [hme5.2, memWrite_ne hne.1, hsa10_eq.2.2, memWrite_ne hne.2.1, memWrite_ne hne.2.2, hKFr a ha]
 
 /-- Helper: execute the compress dispatch (`pc + 220 -> pc + 288` on last block or `pc + 17` on mid block). -/
-private theorem exec_hvs_compress {pc retPc domId base blkIdx : Nat} {hCur : Goldilocks}
+private theorem exec_hvs_compress_with_bound {pc retPc domId base blkIdx : Nat} {hCur : Goldilocks}
     {vals : List Goldilocks} {mem0 : Nat → GoldilocksExt5} {b2Next0 : Nat}
     (hpcOrd : pc + 295 < Goldilocks.order) (hdom : domId < numBlake2bDomains)
     (hlen : 8 * vals.length < 2 ^ 32)
@@ -876,6 +876,8 @@ private theorem exec_hvs_compress {pc retPc domId base blkIdx : Nat} {hCur : Gol
     (∃ f' st', f' < fM ∧ stM.step < st'.step ∧ st'.pc = pc + 288 ∧
       st'.mem StdRam.S15 = GoldilocksExt5.embed (Goldilocks.ofNat retPc) ∧
       tape.b2Table (st'.mem StdRam.S5).c0.toNat = Blake2b.hashWithInit h0 (pushValsBytes vals) ∧
+      (st'.mem Ram.B2_NEXT_H).c0.toNat =
+        b2Next0 + 26 * (b2NumFull (8 * vals.length) + 1) ∧
       MemAgreeOn (fun a => ¬ HvsFootprint a) mem0 st'.mem ∧
       runMicroVmFuel prog pubIo memSize tape f' st' = some true) ∨
     (∃ f' st', f' < fM ∧ stM.step < st'.step ∧ st'.pc = pc + 17 ∧
@@ -918,6 +920,18 @@ private theorem exec_hvs_compress {pc retPc domId base blkIdx : Nat} {hCur : Gol
         have hremLe16 : rem ≤ 16 := by dsimp only [takeN] at hrz; omega
         have hremPos : rem > 0 := by omega
         omega
+    have hFinalCounter : (stM.mem Ram.B2_NEXT_H).c0.toNat =
+        b2Next0 + 26 * (b2NumFull (8 * vals.length) + 1) := by
+      have hfull := hnfEq
+      rw [pushValsBytes_size] at hfull
+      rw [hMBN, hfull]
+      dsimp only [GoldilocksExt5.embed]
+      rw [gl_add_toNat_of_lt (by
+        rw [gl_toNat_ofNat_of_lt (by rw [gl_order_val]; decide)]
+        have hord := gl_order_val
+        clear * - hhCurOrd hord
+        omega), gl_toNat_ofNat_of_lt (by rw [gl_order_val]; decide), hb2Eq]
+      omega
     have hTotEq : 128 * blkIdx + 8 * takeN = (pushValsBytes vals).size := by
       rw [pushValsBytes_size]; dsimp only [takeN, rem] at hrz ⊢; omega
     obtain ⟨fc3, stc3, hfc3, hsc3, hpcc3, ⟨_, hqc3⟩, hrunc3⟩ :=
@@ -955,7 +969,8 @@ private theorem exec_hvs_compress {pc retPc domId base blkIdx : Nat} {hCur : Gol
         exact Or.inl ⟨fc6, stc6,
           by clear * - hfc1 hfc2 hfc3 hfc4 hfc5 hfc6; omega,
           by clear * - hsc1 hsc2 hsc3 hsc4 hsc5 hsc6; omega,
-          hpcc6, by rw [hm6, hMS15], hDig, fun a ha => by rw [hm6, hMFr a ha], hrunc6⟩
+          hpcc6, by rw [hm6, hMS15], hDig, by rw [hm6, hFinalCounter],
+          fun a ha => by rw [hm6, hMFr a ha], hrunc6⟩
     · rcases hbrF with ⟨_, hstc4⟩ | ⟨hne, _⟩
       · obtain ⟨fc5, stc5, hfc5, hsc5, hpcc5, ⟨_, _, hcomp, hmc5⟩, hrunc5⟩ :=
           exec_emitB2CompressInitClean (pc := pc + 275) (hAddr := StdRam.S5)
@@ -976,7 +991,8 @@ private theorem exec_hvs_compress {pc retPc domId base blkIdx : Nat} {hCur : Gol
         exact Or.inl ⟨fc5, stc5,
           by clear * - hfc1 hfc2 hfc3 hfc4 hfc5; omega,
           by clear * - hsc1 hsc2 hsc3 hsc4 hsc5; omega,
-          by clear * - hpcc5; omega, by rw [hm5, hMS15], hDig, fun a ha => by rw [hm5, hMFr a ha], hrunc5⟩
+          by clear * - hpcc5; omega, by rw [hm5, hMS15], hDig, by rw [hm5, hFinalCounter],
+          fun a ha => by rw [hm5, hMFr a ha], hrunc5⟩
       · simp only [VmState.getReg, hsc3_eq.1, hsc3_eq.2.1, hb0, ↓reduceIte] at hne
         exact absurd rfl hne
   · simp only [VmState.getReg, hsc1_eq.1, hsc1_eq.2.1] at hremNz
@@ -1084,11 +1100,69 @@ private theorem exec_hvs_compress {pc retPc domId base blkIdx : Nat} {hCur : Gol
         unfold HvsFootprint at ha; exact ⟨fun h => ha (by simp [h]), fun h => ha (by simp [h])⟩
       rw [hm6, memWrite_ne hne.1, memWrite_ne hne.2, hMFr a ha]
 
-/-- **Certified `sub_b2_hash_val_slice` (`295` instrs, leaf):**
-ANY accepting call with `ARG0 = domId`, `ARG1 = base`, `ARG2 = vals.length` and
-`mem[base + i].c0 = vals[i]` (`0 ≤ i < vals.length`) computes the exact RFC 7693 digest
-`tape.b2Table (st1.mem Ram.RET0).c0.toNat = Blake2b.hashWithInit (blake2bDomainH0 domId) (pushValsBytes vals)`! -/
-theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldilocks}
+private theorem exec_hvs_compress {pc retPc domId base blkIdx : Nat} {hCur : Goldilocks}
+    {vals : List Goldilocks} {mem0 : Nat → GoldilocksExt5} {b2Next0 : Nat}
+    (hpcOrd : pc + 295 < Goldilocks.order) (hdom : domId < numBlake2bDomains)
+    (hlen : 8 * vals.length < 2 ^ 32)
+    (hblkOk : blkIdx = 0 ∨ 16 * blkIdx < vals.length) (hblkLe : 16 * blkIdx ≤ vals.length)
+    (hhCurOrd : 8 * hCur.toNat + 8 < Goldilocks.order)
+    (hb2Eq : hCur.toNat = b2Next0 + 26 * blkIdx)
+    (hcCompHdr : CodeAt prog (pc + 220) [insLoadMem StdRam.S2, insBeq 1 (pc + 259), insLoadMem StdRam.S3, insBeq 1 (pc + 238)])
+    (hcC01 : CodeAt prog (pc + 224) (emitB2CompressInitClean StdRam.S5 StdRam.S4 false true StdRam.S0))
+    (hcJ01 : CodeAt prog (pc + 237) [insJmp (pc + 251)])
+    (hcC00 : CodeAt prog (pc + 238) (emitB2CompressInitClean StdRam.S5 StdRam.S4 false false StdRam.S0))
+    (hcNB0 : CodeAt prog (pc + 251) (emitSetReg 1 0))
+    (hcNB6 : CodeAt prog (pc + 253) [insMoviNat 0, insExt5FromR0, insStoreMem StdRam.S3, insLoadMem StdRam.S5, insStoreMem StdRam.S0, insJmp (pc + 17)])
+    (hcLastHdr : CodeAt prog (pc + 259) [insLoadMem StdRam.S3, insBeq 1 (pc + 275)])
+    (hcC11 : CodeAt prog (pc + 261) (emitB2CompressInitClean StdRam.S5 StdRam.S4 true true StdRam.S0))
+    (hcJ11 : CodeAt prog (pc + 274) [insJmp (pc + 288)])
+    (hcC10 : CodeAt prog (pc + 275) (emitB2CompressInitClean StdRam.S5 StdRam.S4 true false StdRam.S0))
+    {fM : Nat} {stM : VmState}
+    (hpcM : stM.pc = pc + 220) (hMR1 : stM.r1 = Goldilocks.ofNat 0)
+    (hMPack : packTableBlock tape.packTable hCur.toNat = bytesBlock (pushValsBytes vals) (128 * blkIdx))
+    (hMS15 : stM.mem StdRam.S15 = GoldilocksExt5.embed (Goldilocks.ofNat retPc))
+    (hMS0 : if blkIdx = 0 then
+        stM.mem StdRam.S0 = GoldilocksExt5.embed (Goldilocks.ofNat domId)
+      else
+        tape.b2Table (stM.mem StdRam.S0).c0.toNat =
+          (chainBlocks (blake2bDomainH0 domId) (fun i => bytesBlock (pushValsBytes vals) (128 * i)) 0 0 0 blkIdx).1)
+    (hMS1 : stM.mem StdRam.S1 = GoldilocksExt5.embed (Goldilocks.ofNat (base + 16 * blkIdx + min 16 (vals.length - 16 * blkIdx))))
+    (hMS2 : stM.mem StdRam.S2 = GoldilocksExt5.embed (Goldilocks.ofNat (vals.length - 16 * blkIdx - min 16 (vals.length - 16 * blkIdx))))
+    (hMS3 : stM.mem StdRam.S3 = GoldilocksExt5.embed (Goldilocks.ofNat (if blkIdx = 0 then 1 else 0)))
+    (hMS4 : stM.mem StdRam.S4 = GoldilocksExt5.embed (Goldilocks.ofNat (128 * blkIdx + 8 * min 16 (vals.length - 16 * blkIdx))))
+    (hMS5 : stM.mem StdRam.S5 = GoldilocksExt5.embed hCur)
+    (hMBN : stM.mem Ram.B2_NEXT_H = GoldilocksExt5.embed (hCur.add (Goldilocks.ofNat 26)))
+    (hMFr : MemAgreeOn (fun a => ¬ HvsFootprint a) mem0 stM.mem)
+    (hrunM : runMicroVmFuel prog pubIo memSize tape fM stM = some true) :
+    let h0 : Digest64 := blake2bDomainH0 domId
+    let blkAt : Nat → Block := fun i => bytesBlock (pushValsBytes vals) (128 * i)
+    (∃ f' st', f' < fM ∧ stM.step < st'.step ∧ st'.pc = pc + 288 ∧
+      st'.mem StdRam.S15 = GoldilocksExt5.embed (Goldilocks.ofNat retPc) ∧
+      tape.b2Table (st'.mem StdRam.S5).c0.toNat = Blake2b.hashWithInit h0 (pushValsBytes vals) ∧
+      MemAgreeOn (fun a => ¬ HvsFootprint a) mem0 st'.mem ∧
+      runMicroVmFuel prog pubIo memSize tape f' st' = some true) ∨
+    (∃ f' st', f' < fM ∧ stM.step < st'.step ∧ st'.pc = pc + 17 ∧
+      16 * (blkIdx + 1) < vals.length ∧
+      st'.mem StdRam.S15 = GoldilocksExt5.embed (Goldilocks.ofNat retPc) ∧
+      st'.mem StdRam.S1 = GoldilocksExt5.embed (Goldilocks.ofNat (base + 16 * (blkIdx + 1))) ∧
+      st'.mem StdRam.S2 = GoldilocksExt5.embed (Goldilocks.ofNat (vals.length - 16 * (blkIdx + 1))) ∧
+      st'.mem StdRam.S3 = GoldilocksExt5.embed (Goldilocks.ofNat 0) ∧
+      st'.mem StdRam.S4 = GoldilocksExt5.embed (Goldilocks.ofNat (128 * (blkIdx + 1))) ∧
+      tape.b2Table (st'.mem StdRam.S0).c0.toNat = (chainBlocks h0 blkAt 0 0 0 (blkIdx + 1)).1 ∧
+      (st'.mem Ram.B2_NEXT_H).c0.toNat = b2Next0 + 26 * (blkIdx + 1) ∧
+      MemAgreeOn (fun a => ¬ HvsFootprint a) mem0 st'.mem ∧
+      runMicroVmFuel prog pubIo memSize tape f' st' = some true) := by
+  have result := exec_hvs_compress_with_bound (base := base) (vals := vals)
+    hpcOrd hdom hlen hblkOk hblkLe hhCurOrd hb2Eq
+    hcCompHdr hcC01 hcJ01 hcC00 hcNB0 hcNB6 hcLastHdr hcC11 hcJ11 hcC10
+    hpcM hMR1 hMPack hMS15 hMS0 hMS1 hMS2 hMS3 hMS4 hMS5 hMBN hMFr hrunM
+  rcases result with ⟨f, s, hf, hstep, hpc, h15, hDig, _, hFr, hrun⟩ | next
+  · exact .inl ⟨f, s, hf, hstep, hpc, h15, hDig, hFr, hrun⟩
+  · exact .inr next
+
+/-- Exactly 26 handles are allocated per block, including the final block
+even when the value slice is empty. -/
+theorem exec_subB2HashValSlice_with_bound {pc retPc domId base : Nat} {vals : List Goldilocks}
     (hret : retPc < Goldilocks.order) (hpcOrd : pc + 295 < Goldilocks.order)
     (hdom : domId < numBlake2bDomains)
     (hlen : 8 * vals.length < 2 ^ 32)
@@ -1103,6 +1177,8 @@ theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldiloc
         8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 26 * (vals.length / 16 + 2)) + 8 < Goldilocks.order ∧
         (∀ i (hi : i < vals.length), (st.mem (base + i)).c0 = vals[i]'hi))
       (fun st0 st1 =>
+        (st1.mem Ram.B2_NEXT_H).c0.toNat =
+          (st0.mem Ram.B2_NEXT_H).c0.toNat + 26 * (b2NumFull (8 * vals.length) + 1) ∧
         tape.b2Table (st1.mem Ram.RET0).c0.toNat =
           Blake2b.hashWithInit (blake2bDomainH0 domId) (pushValsBytes vals) ∧
         st1.r3 = st0.r3 ∧
@@ -1237,6 +1313,8 @@ theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldiloc
       (st.mem Ram.B2_NEXT_H).c0.toNat = (st0.mem Ram.B2_NEXT_H).c0.toNat + 26 * blkIdx ∧
       MemAgreeOn (fun a => ¬ HvsFootprint a) st0.mem st.mem
   let BlkDone : VmState → Prop := fun st =>
+    (st.mem Ram.B2_NEXT_H).c0.toNat =
+      (st0.mem Ram.B2_NEXT_H).c0.toNat + 26 * (b2NumFull (8 * vals.length) + 1) ∧
     st.mem StdRam.S15 = GoldilocksExt5.embed (Goldilocks.ofNat retPc) ∧
     tape.b2Table (st.mem StdRam.S5).c0.toNat = Blake2b.hashWithInit h0 (pushValsBytes vals) ∧
     MemAgreeOn (fun a => ¬ HvsFootprint a) st0.mem st.mem
@@ -1375,21 +1453,21 @@ theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldiloc
             (fun a ha => by rw [hmK, hFfr a ha]) hrunK
         exact ⟨fM, stM, hfM, hsM, hpcM, hR1, hPB, hD15, hD0,
           by rw [hD1, htakeEq], by rw [hD2, htakeEq], hD3, by rw [hD4, htakeEq], hD5, hDBN, hDFr, hrunM⟩
-    -- Now at `pc + 220` (`compPc`): dispatch via `exec_hvs_compress`!
+    -- Now at `pc + 220` (`compPc`): dispatch via `exec_hvs_compress_with_bound`.
     obtain ⟨fM, stM, hfM, hsM, hpcM, hMR1, hMPack, hMS15, hMS0, hMS1, hMS2, hMS3, hMS4, hMS5, hMBN, hMFr, hrunM⟩ := hAtComp
-    have hCompRes := exec_hvs_compress (pc := pc) (retPc := retPc) (domId := domId) (base := base)
+    have hCompRes := exec_hvs_compress_with_bound (pc := pc) (retPc := retPc) (domId := domId) (base := base)
       (blkIdx := blkIdx) (hCur := hCur) (vals := vals) (mem0 := st0.mem)
       (b2Next0 := (st0.mem Ram.B2_NEXT_H).c0.toNat)
       hpcOrd hdom hlen hblkOk hblkLe hhCurOrd hB2N
       hcCompHdr hcC01 hcJ01 hcC00 hcNB0 hcNB6 hcLastHdr hcC11 hcJ11 hcC10
       hpcM hMR1 hMPack hMS15 (by rw [hMS0]; exact hS0) hMS1 hMS2 (by rw [hMS3]; exact hS3) hMS4 hMS5 hMBN hMFr hrunM
     rcases hCompRes with
-      ⟨f', st', hf', hs', hpc', h15', hDig', hFr', hrun'⟩ |
+      ⟨f', st', hf', hs', hpc', h15', hDig', hnext', hFr', hrun'⟩ |
       ⟨f', st', hf', hs', hpc', hnxt', h15', h1', h2', h3', h4', h0', hbn', hFr', hrun'⟩
     · exact Or.inl ⟨f', st',
         by clear * - hfA hfB hfC hfD hfE hfF hfG hfH hfI hfJ hfK hfM hf'; omega,
         by clear * - hsA hsB hsC hsD hsE hsF hsG hsH hsI hsJ hsK hsM hs'; omega,
-        hpc', ⟨h15', hDig', hFr'⟩, hrun'⟩
+        hpc', ⟨hnext', h15', hDig', hFr'⟩, hrun'⟩
     · exact Or.inr ⟨f', st',
         by clear * - hfA hfB hfC hfD hfE hfF hfG hfH hfI hfJ hfK hfM hf'; omega,
         by clear * - hsA hsB hsC hsD hsE hsF hsG hsH hsI hsJ hsK hsM hs'; omega,
@@ -1412,7 +1490,7 @@ theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldiloc
           fun h => ha (by simp [h]), fun h => ha (by simp [h]), fun h => ha (by simp [h])⟩
       rw [hmp15, memWrite_ne hne.1, memWrite_ne hne.2.1, memWrite_ne hne.2.2.1,
           memWrite_ne hne.2.2.2.1, memWrite_ne hne.2.2.2.2.1, memWrite_ne hne.2.2.2.2.2]
-  obtain ⟨fEnd, stEnd, hfEnd, hsEnd, hpcEnd, ⟨hES15, hEDig, hEFr⟩, hrunEnd⟩ :=
+  obtain ⟨fEnd, stEnd, hfEnd, hsEnd, hpcEnd, ⟨hNextEnd, hES15, hEDig, hEFr⟩, hrunEnd⟩ :=
     execLeadsS_while (prog := prog) (pubIo := pubIo) (memSize := memSize) (tape := tape)
       (pcLoop := pc + 17) (pcExit := pc + 288) BlkInv (fun _ s => BlkDone s)
       hblkStep fp15 stp15 (by clear * - hpcp15; omega) hBlkInv0 hrunp15
@@ -1434,11 +1512,69 @@ theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldiloc
   refine ⟨fd5, std5,
     by clear * - hfp0 hfp1 hfp2 hfp3 hfp4 hfp5 hfp6 hfp7 hfp8 hfp9 hfp10 hfp11 hfp12 hfp13 hfp14 hfp15 hfEnd hfd0 hfd1 hfd2 hfd3 hfd4 hfd5; omega,
     by clear * - hsp0 hsp1 hsp2 hsp3 hsp4 hsp5 hsp6 hsp7 hsp8 hsp9 hsp10 hsp11 hsp12 hsp13 hsp14 hsp15 hsEnd hsd0 hsd1 hsd2 hsd3 hsd4 hsd5; omega,
-    hpcd5, ⟨?_, by rw [hqd5, hsd4_eq.1, hr3], ?_⟩, hrund5⟩
+    hpcd5, ⟨?_, ?_, by rw [hqd5, hsd4_eq.1, hr3], ?_⟩, hrund5⟩
+  · rw [hqd5, hsd4_eq.2, memWrite_ne (by decide), hNextEnd]
   · rw [hqd5, hsd4_eq.2, memWrite_same]; exact hEDig
   · intro a ha
     have hne : a ≠ Ram.RET0 := fun h => ha (by simp [HvsFootprint, h])
     rw [hqd5, hsd4_eq.2, memWrite_ne hne, hEFr a ha]
+
+/-- **Certified `sub_b2_hash_val_slice` (`295` instrs, leaf):**
+ANY accepting call with `ARG0 = domId`, `ARG1 = base`, `ARG2 = vals.length` and
+`mem[base + i].c0 = vals[i]` (`0 ≤ i < vals.length`) computes the exact RFC 7693 digest
+`tape.b2Table (st1.mem Ram.RET0).c0.toNat = Blake2b.hashWithInit (blake2bDomainH0 domId) (pushValsBytes vals)`! -/
+theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldilocks}
+    (hret : retPc < Goldilocks.order) (hpcOrd : pc + 295 < Goldilocks.order)
+    (hdom : domId < numBlake2bDomains)
+    (hlen : 8 * vals.length < 2 ^ 32)
+    (hbaseOrd : base + vals.length + 16 < Goldilocks.order)
+    (hbaseDisj : ∀ i < vals.length, ¬ HvsFootprint (base + i))
+    (hcode : CodeAt prog pc (emitSubB2HashValSlice pc)) :
+    ExecLeadsP prog pubIo memSize tape pc retPc
+      (fun st => st.r3 = Goldilocks.ofNat retPc ∧
+        st.mem Ram.ARG0 = GoldilocksExt5.embed (Goldilocks.ofNat domId) ∧
+        st.mem Ram.ARG1 = GoldilocksExt5.embed (Goldilocks.ofNat base) ∧
+        st.mem Ram.ARG2 = GoldilocksExt5.embed (Goldilocks.ofNat vals.length) ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 26 * (vals.length / 16 + 2)) + 8 < Goldilocks.order ∧
+        (∀ i (hi : i < vals.length), (st.mem (base + i)).c0 = vals[i]'hi))
+      (fun st0 st1 =>
+        tape.b2Table (st1.mem Ram.RET0).c0.toNat =
+          Blake2b.hashWithInit (blake2bDomainH0 domId) (pushValsBytes vals) ∧
+        st1.r3 = st0.r3 ∧
+        MemAgreeOn (fun a => ¬ HvsFootprint a) st0.mem st1.mem) :=
+  execLeadsP_conseq
+    (exec_subB2HashValSlice_with_bound (vals := vals) hret hpcOrd hdom hlen hbaseOrd hbaseDisj hcode)
+    (fun _ h => h) (fun _ _ _ post => post.2)
+
+/-- The same handle accounting applies to the flattened claim rows read
+during Hop 3 Phase 2. -/
+theorem exec_subB2HashValSlice_v7ClaimDigest64_with_bound {pc retPc base : Nat}
+    {claims : Array (Array Goldilocks)}
+    (hret : retPc < Goldilocks.order) (hpcOrd : pc + 295 < Goldilocks.order)
+    (hlen : 8 * (claims.toList.flatMap Array.toList).length < 2 ^ 32)
+    (hbaseOrd : base + (claims.toList.flatMap Array.toList).length + 16 < Goldilocks.order)
+    (hbaseDisj : ∀ i < (claims.toList.flatMap Array.toList).length, ¬ HvsFootprint (base + i))
+    (hcode : CodeAt prog pc (emitSubB2HashValSlice pc)) :
+    ExecLeadsP prog pubIo memSize tape pc retPc
+      (fun st => st.r3 = Goldilocks.ofNat retPc ∧
+        st.mem Ram.ARG0 = GoldilocksExt5.embed (Goldilocks.ofNat 16) ∧
+        st.mem Ram.ARG1 = GoldilocksExt5.embed (Goldilocks.ofNat base) ∧
+        st.mem Ram.ARG2 = GoldilocksExt5.embed (Goldilocks.ofNat (claims.toList.flatMap Array.toList).length) ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 26 * ((claims.toList.flatMap Array.toList).length / 16 + 2)) + 8 < Goldilocks.order ∧
+        (∀ i (hi : i < (claims.toList.flatMap Array.toList).length),
+          (st.mem (base + i)).c0 = (claims.toList.flatMap Array.toList)[i]'hi))
+      (fun st0 st1 =>
+        (st1.mem Ram.B2_NEXT_H).c0.toNat =
+          (st0.mem Ram.B2_NEXT_H).c0.toNat +
+            26 * (b2NumFull (8 * (claims.toList.flatMap Array.toList).length) + 1) ∧
+        tape.b2Table (st1.mem Ram.RET0).c0.toNat = v7ClaimDigest64 claims ∧
+        st1.r3 = st0.r3 ∧
+        MemAgreeOn (fun a => ¬ HvsFootprint a) st0.mem st1.mem) :=
+  execLeadsP_conseq
+    (exec_subB2HashValSlice_with_bound (domId := 16) (vals := claims.toList.flatMap Array.toList) hret hpcOrd (by decide) hlen hbaseOrd hbaseDisj hcode)
+    (fun _ h => h)
+    (fun _ _ _ ⟨hn, hDig, hr3, hFr⟩ =>
+      ⟨hn, by rw [hDig, v7ClaimDigest64_eq_pushValsBytes], hr3, hFr⟩)
 
 /-- **Phase 2 Direct Claim-Digest Corollary (`exec_subB2HashValSlice_v7ClaimDigest64`):**
 Calling `sub_b2_hash_val_slice` with `ARG0 = 16` (`DOM_V7_VK`) on flattened shard claims
@@ -1463,9 +1599,25 @@ theorem exec_subB2HashValSlice_v7ClaimDigest64 {pc retPc base : Nat}
         st1.r3 = st0.r3 ∧
         MemAgreeOn (fun a => ¬ HvsFootprint a) st0.mem st1.mem) :=
   execLeadsP_conseq
-    (exec_subB2HashValSlice (domId := 16) hret hpcOrd (by decide) hlen hbaseOrd hbaseDisj hcode)
-    (fun _ h => h)
-    (fun _ _ _ ⟨hDig, hr3, hFr⟩ => ⟨by rw [hDig, v7ClaimDigest64_eq_pushValsBytes], hr3, hFr⟩)
+    (exec_subB2HashValSlice_v7ClaimDigest64_with_bound (claims := claims)
+      hret hpcOrd hlen hbaseOrd hbaseDisj hcode)
+    (fun _ h => h) (fun _ _ _ post => post.2)
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_subB2HashValSlice_with_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_subB2HashValSlice_with_bound
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_subB2HashValSlice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_subB2HashValSlice
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_subB2HashValSlice_v7ClaimDigest64_with_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_subB2HashValSlice_v7ClaimDigest64_with_bound
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_subB2HashValSlice_v7ClaimDigest64' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_subB2HashValSlice_v7ClaimDigest64
 
 end HashValSliceProof
 

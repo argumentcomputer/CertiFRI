@@ -341,6 +341,10 @@ struct Hop3RamLayout {
 
 impl Hop3RamLayout {
     fn new(enforce_cdhz25_floor: bool) -> Self {
+        Self::layout(enforce_cdhz25_floor, false)
+    }
+
+    fn layout(enforce_cdhz25_floor: bool, execution_only: bool) -> Self {
         let (
             max_circ,
             max_nodes,
@@ -361,7 +365,15 @@ impl Hop3RamLayout {
             max_queries,
             max_fri_rounds,
             max_dag_nodes,
-        ) = if enforce_cdhz25_floor {
+        ) = if execution_only {
+            // Separate aggregation-v7 sizing ROM. The address and timestamp
+            // constraints of the pinned AIR do not cover this RAM layout.
+            assert!(enforce_cdhz25_floor);
+            (
+                128u64, 262144, 131072, 32768, 8192, 131072, 128, 512, 64, 16384, 131072,
+                512, 524288, 2048, 2048, 256, 200, 32, 262144,
+            )
+        } else if enforce_cdhz25_floor {
             (
                 32u64, 4096, 512, 1024, 512, 2048, 128, 512, 64, 256, 2048, 96, 4096, 512, 256,
                 256, 200, 12, 4096,
@@ -507,7 +519,11 @@ impl Hop3RamLayout {
         let node_contrib = alloc(max_dag_nodes);
 
         let mem_size = c as usize;
-        assert!(mem_size <= 65536, "Hop 3 RAM exceeded 65536: {mem_size}");
+        if execution_only {
+            assert!(mem_size <= u32::MAX as usize);
+        } else {
+            assert!(mem_size <= 65536, "Hop 3 RAM exceeded 65536: {mem_size}");
+        }
 
         Self {
             max_circ,
@@ -7330,7 +7346,16 @@ fn emit_phase4_fri_and_mmcs(pb: &mut ProgramBuilder, lay: &Hop3RamLayout, fail_l
 /// - `enforce_cdhz25_floor = true`: production `CDHZ25` 128-bit PQ floor & full buffers (`m=24`/`m=27`).
 /// - `enforce_cdhz25_floor = false`: small-parameter CPU E2E mode (100% identical verification logic).
 pub fn build_prog_verify_batch_v7(enforce_cdhz25_floor: bool) -> CompiledHop3Program {
-    let lay = Hop3RamLayout::new(enforce_cdhz25_floor);
+    compile_batch_v7(Hop3RamLayout::new(enforce_cdhz25_floor), enforce_cdhz25_floor)
+}
+
+/// Execution-only sizing program with additional scratch addresses. Its ROM
+/// digest is distinct from both pinned modes. It cannot instantiate the AIR.
+pub(crate) fn build_prog_verify_batch_v7_akita() -> CompiledHop3Program {
+    compile_batch_v7(Hop3RamLayout::layout(true, true), true)
+}
+
+fn compile_batch_v7(lay: Hop3RamLayout, enforce_cdhz25_floor: bool) -> CompiledHop3Program {
     let mut pb = ProgramBuilder::new();
     emit_stdlib_init(&mut pb);
 

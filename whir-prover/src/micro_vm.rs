@@ -496,11 +496,51 @@ pub fn run_micro_vm(
     mem_size: usize,
     max_steps: usize,
 ) -> Result<MicroVmTrace, String> {
+    assert!((1..=65536).contains(&mem_size));
+    assert!(max_steps < (1 << 24));
+    execute_micro_vm::<true>(prog, pub_io, wit_scalars, wit_ext5s, mem_size, max_steps)
+        .map(|(trace, _)| trace)
+}
+
+/// Counts from executing the program without materializing an AIR trace.
+pub(crate) struct ExecutionCounts {
+    pub steps: usize,
+    pub coproc_events: usize,
+    pub runtime_compressions: usize,
+    pub compute_macro_rows: usize,
+}
+
+/// Benchmarks may run past the 16-bit memory and 24-bit time limits of
+/// CoreChipAir. Only counters leave this function. No truncated timestamps
+/// or addresses are ever used to construct witness columns.
+pub(crate) fn count_micro_vm(
+    prog: &[MicroInstr],
+    pub_io: &BTreeMap<u64, [u32; 4]>,
+    wit_scalars: &[Val],
+    wit_ext5s: &[Ext5],
+    mem_size: usize,
+    max_steps: usize,
+) -> Result<ExecutionCounts, String> {
+    let (trace, counts) = execute_micro_vm::<false>(
+        prog, pub_io, wit_scalars, wit_ext5s, mem_size, max_steps,
+    )?;
+    if trace.wit_scalars_consumed != wit_scalars.len() || trace.wit_ext5s_consumed != wit_ext5s.len() {
+        return Err("unused witness tape at halt".into());
+    }
+    Ok(counts)
+}
+
+fn execute_micro_vm<const RECORD: bool>(
+    prog: &[MicroInstr],
+    pub_io: &BTreeMap<u64, [u32; 4]>,
+    wit_scalars: &[Val],
+    wit_ext5s: &[Ext5],
+    mem_size: usize,
+    max_steps: usize,
+) -> Result<(MicroVmTrace, ExecutionCounts), String> {
     assert!(
         !prog.is_empty() && prog.len().is_multiple_of(8) && prog.len() < PC_HALT_SENTINEL as usize
     );
-    assert!((1..=65536).contains(&mem_size));
-    assert!(max_steps < (1 << 24));
 
     let rom_blks = prog.len() / 8;
     let mut mem_val = vec![[Val::ZERO; 5]; mem_size];
@@ -508,6 +548,13 @@ pub fn run_micro_vm(
     let mut rom_mults = vec![0u64; prog.len()];
     let mut steps = Vec::new();
     let mut coproc_events = Vec::new();
+    let mut event_count = 0usize;
+    let mut record_event = |event| {
+        event_count += 1;
+        if RECORD {
+            coproc_events.push(event);
+        }
+    };
     let mut b2_out_reads: BTreeMap<(usize, usize), u64> = BTreeMap::new();
 
     // Pending `TAG_U64_PACK(pair_id -> (w0, w1))` fed before `B2_COMPRESS_INIT(h_cur)`.
@@ -700,7 +747,7 @@ pub fn run_micro_vm(
                 }
                 let out = blake2b_compress_ref(h_in, msg, t_lo, f0);
                 b2_outputs.insert(h_cur, out);
-                coproc_events.push(MicroVmCoprocEvent::B2CompressInit {
+                record_event(MicroVmCoprocEvent::B2CompressInit {
                     call_id: step,
                     h_cur,
                     t_lo,
@@ -743,7 +790,7 @@ pub fn run_micro_vm(
                 msg[8..16].copy_from_slice(&right);
                 let out = blake2b_compress_ref(blake2b_domain_h0(dom), msg, 128, true);
                 b2_outputs.insert(h_node, out);
-                coproc_events.push(MicroVmCoprocEvent::B2MerkleNode {
+                record_event(MicroVmCoprocEvent::B2MerkleNode {
                     call_id: step,
                     h_node,
                     h_left,
@@ -760,7 +807,7 @@ pub fn run_micro_vm(
                 if pending_pairs.insert(pair_id, (w0, w1)).is_some() {
                     return Err(format!("duplicate B2_FEED_VAL_PAIR pair_id={pair_id}"));
                 }
-                coproc_events.push(MicroVmCoprocEvent::PackCall {
+                record_event(MicroVmCoprocEvent::PackCall {
                     call_id: step,
                     mode: 0,
                     w0,
@@ -784,7 +831,7 @@ pub fn run_micro_vm(
                 if pending_pairs.insert(pair_id, (w0, w1)).is_some() {
                     return Err(format!("duplicate B2_FEED_U32_PAIR pair_id={pair_id}"));
                 }
-                coproc_events.push(MicroVmCoprocEvent::PackCall {
+                record_event(MicroVmCoprocEvent::PackCall {
                     call_id: step,
                     mode: 4,
                     w0,
@@ -809,7 +856,7 @@ pub fn run_micro_vm(
                         return Err(format!("duplicate B2_FEED_STATE pair_id={pid}"));
                     }
                 }
-                coproc_events.push(MicroVmCoprocEvent::B2FeedState {
+                record_event(MicroVmCoprocEvent::B2FeedState {
                     call_id: step,
                     pair_base,
                     h_state,
@@ -849,7 +896,7 @@ pub fn run_micro_vm(
                 };
                 r_next[0] = o0;
                 r_next[1] = o1;
-                coproc_events.push(MicroVmCoprocEvent::PackCall {
+                record_event(MicroVmCoprocEvent::PackCall {
                     call_id: step,
                     mode: instr.a1,
                     w0: v,
@@ -863,19 +910,21 @@ pub fn run_micro_vm(
         }
 
         let halted = instr.op == OP_HALT_ACCEPT;
-        steps.push(MicroVmStep {
-            step,
-            pc,
-            pc_next,
-            step_next,
-            r,
-            r_next,
-            e,
-            e_next,
-            instr,
-            mem_prev_ts,
-            mem_old,
-        });
+        if RECORD {
+            steps.push(MicroVmStep {
+                step,
+                pc,
+                pc_next,
+                step_next,
+                r,
+                r_next,
+                e,
+                e_next,
+                instr,
+                mem_prev_ts,
+                mem_old,
+            });
+        }
 
         if halted {
             break;
@@ -896,7 +945,15 @@ pub fn run_micro_vm(
         ));
     }
 
-    Ok(MicroVmTrace {
+    let counts = ExecutionCounts {
+        steps: step + 1,
+        coproc_events: event_count,
+        runtime_compressions: next_expected_comp - rom_blks,
+        compute_macro_rows: compute_macro_rows(
+            prog.len(), next_expected_comp - rom_blks, event_count, mem_size, step + 1,
+        ),
+    };
+    let trace = MicroVmTrace {
         steps,
         rom_mults,
         mem_final_ts: mem_ts,
@@ -905,7 +962,8 @@ pub fn run_micro_vm(
         b2_out_reads,
         wit_scalars_consumed: ws_idx,
         wit_ext5s_consumed: we_idx,
-    })
+    };
+    Ok((trace, counts))
 }
 
 #[inline]
@@ -1622,7 +1680,6 @@ pub fn compile_micro_vm_trace_to_air(
 /// Counts how many compute macro-rows (`b2_rows + aux_rows`) a compiled `MicroVmTrace` will use,
 /// allowing callers to select or assert `log_n` with zero silent skipping!
 pub fn estimate_micro_vm_macro_rows(prog: &[MicroInstr], trace: &MicroVmTrace) -> usize {
-    let rom_blks = prog.len() / 8;
     let runtime_comps = trace
         .coproc_events
         .iter()
@@ -1633,12 +1690,26 @@ pub fn estimate_micro_vm_macro_rows(prog: &[MicroInstr], trace: &MicroVmTrace) -
             )
         })
         .count();
+    compute_macro_rows(
+        prog.len(),
+        runtime_comps,
+        trace.coproc_events.len(),
+        trace.mem_final_ts.len(),
+        trace.steps.len(),
+    )
+}
+
+fn compute_macro_rows(
+    prog_len: usize,
+    runtime_comps: usize,
+    coproc_aux: usize,
+    mem_aux: usize,
+    cpu_aux: usize,
+) -> usize {
+    let rom_blks = prog_len / 8;
     let total_comps = rom_blks + runtime_comps;
     let b2_and_msg = total_comps * (BLAKE2B_MACRO_ROWS + 4);
-    let rom_aux = rom_blks + 1 + prog.len();
-    let coproc_aux = trace.coproc_events.len();
-    let mem_aux = trace.mem_final_ts.len();
-    let cpu_aux = trace.steps.len();
+    let rom_aux = rom_blks + 1 + prog_len;
     b2_and_msg + rom_aux + coproc_aux + mem_aux + cpu_aux
 }
 

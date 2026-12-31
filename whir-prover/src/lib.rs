@@ -23,6 +23,7 @@
 
 #[cfg(feature = "cuda")]
 pub mod cuda;
+pub mod akita_trace;
 pub mod field_ext5;
 pub mod gadgets;
 pub mod hop3_v7_aggr_air;
@@ -91,6 +92,9 @@ pub use cuda::{
     cuda_available, device_count, device_memory_info,
 };
 pub use field_ext5::{Digest64, Ext5, Val};
+pub use akita_trace::{
+    AkitaExecution, AkitaTapes, AkitaTrace, akita_tapes, build_akita_trace, measure_akita_execution,
+};
 pub use gadgets::{AirSpec, CoreChipAir, DOM_V7_VK_AUTH, SignedBusTuple};
 pub use hop3_v7_aggr_air::{
     CompiledHop3Program, Hop3RomSpec, Hop3V7AggrAir, build_prog_verify_batch_v7,
@@ -98,7 +102,8 @@ pub use hop3_v7_aggr_air::{
     verify_hop3_transparent,
 };
 pub use hop4_air::{
-    AirTransparentVerifyResult, AirZkMaskLayout, Hop4ProofStats, build_air_init_seed,
+    AirTransparentVerifyResult, AirZkMaskLayout, ExternalAirOpening, ExternalAirProof,
+    Hop4ProofStats, build_air_init_seed, check_air_targets, prove_air_external_cpu, verify_air_external,
     pack_hop4_envelope, parse_air_transparent_section, prove_air_transparent, prove_air_zk,
     prove_air_zk_seeded, unpack_hop4_envelope, validate_air_zk_layout, validate_hop4_zk_params,
     verify_air_transparent, verify_air_zk,

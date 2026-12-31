@@ -484,6 +484,82 @@ pub struct AirTransparentVerifyResult {
     pub targets: [Ext5; AIR_NUM_COLS],
 }
 
+/// Experimental PCS obligation left by the transparent AIR verifier.
+///
+/// Each target is the multilinear evaluation of one Goldilocks column, in
+/// trace order, at the shared LSB-first quintic extension point. The caller
+/// must authenticate all 20 evaluations under `root0` before accepting.
+///
+/// An fp128 PCS needs a separate proof of this evaluation relation. One
+/// option commits to canonical 64-bit entries and verifies their multilinear
+/// folds using range-checked Goldilocks arithmetic in the outer relation.
+/// Represent each Ext5 value by five coefficients, enforce reduction modulo
+/// the Goldilocks prime and X^5 - 3, and bind the same commitment, point
+/// and targets. Casting coefficients to fp128 alone does not preserve these
+/// field operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "the returned trace evaluations still require authentication"]
+pub struct ExternalAirOpening {
+    pub root0: Digest64,
+    pub point: Vec<Ext5>,
+    pub targets: [Ext5; AIR_NUM_COLS],
+}
+
+/// Experimental AIR, GKR LogUp and shift-batching proof before the PCS step.
+/// Only `payload` is serialized. A verifier derives `opening` independently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalAirProof {
+    pub payload: Vec<u8>,
+    pub opening: ExternalAirOpening,
+}
+
+fn validate_air_columns(cols: &[Vec<Val>], log_n: usize) -> Result<(), WireError> {
+    // The GKR tree indexes 2^(log_n + 2) leaves.
+    if !(5..=32).contains(&log_n) || log_n + 2 >= usize::BITS as usize {
+        return Err(WireError::InvalidParams("unsupported AIR trace height"));
+    }
+    let n = 1usize << log_n;
+    if cols.len() != AIR_NUM_COLS || cols.iter().any(|col| col.len() != n) {
+        return Err(WireError::InvalidParams("expected 20 AIR columns of length 2^log_n"));
+    }
+    Ok(())
+}
+
+// Factor eq(point, row) at the low/high bit boundary. Both tables are
+// shared by every column, with O(sqrt(N)) auxiliary field elements.
+fn air_targets(cols: &[Vec<Val>], point: &[Ext5]) -> [Ext5; AIR_NUM_COLS] {
+    let (low_bits, high_bits) = point.split_at(point.len() / 2);
+    let low = eq_table(low_bits);
+    let high = eq_table(high_bits);
+    let mut targets = [Ext5::ZERO; AIR_NUM_COLS];
+    targets.par_iter_mut().zip(cols.par_iter()).for_each(|(dst, col)| {
+        *dst = col
+            .par_chunks_exact(low.len())
+            .zip(high.par_iter())
+            .map(|(block, &weight)| {
+                let partial = block.iter().zip(&low).fold(Ext5::ZERO, |acc, (&x, &w)| {
+                    acc + w * x
+                });
+                partial * weight
+            })
+            .reduce(|| Ext5::ZERO, |a, b| a + b);
+    });
+    targets
+}
+
+/// Check a disclosed trace against all 20 external opening targets on CPU.
+/// The caller must separately check that this trace commits to the root.
+pub fn check_air_targets(
+    cols: &[Vec<Val>],
+    opening: &ExternalAirOpening,
+) -> Result<(), WireError> {
+    validate_air_columns(cols, opening.point.len())?;
+    if air_targets(cols, &opening.point) != opening.targets {
+        return Err(WireError::TerminalMismatch);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prove_gkr_logup_4ary_transparent<A: AirSpec>(
     air: &A,
@@ -495,10 +571,13 @@ fn prove_gkr_logup_4ary_transparent<A: AirSpec>(
     writer: &mut ProofWriter,
     ch: &mut WhirChallenger,
     #[cfg(feature = "cuda")] cuda_ctx: Option<crate::cuda::CudaContext>,
-) -> (Vec<Ext5>, Ext5, Ext5) {
+) -> Result<(Vec<Ext5>, Ext5, Ext5), WireError> {
     let (schedule, layers_num, layers_den) =
         build_gkr_logup_tree_4ary(air, cols, log_n, alpha_lu, beta_bus);
     let den_0 = layers_den[0][0];
+    if den_0 == Ext5::ZERO || layers_num[0][0] != pub_rat * den_0 {
+        return Err(WireError::Hop4ConstraintMismatch);
+    }
     writer.push_ext5(den_0);
     ch.observe_tagged_ext5(WhirDomain::Sumcheck, den_0);
 
@@ -613,7 +692,7 @@ fn prove_gkr_logup_4ary_transparent<A: AirSpec>(
         }
     }
 
-    (r_cur, v_num, v_den)
+    Ok((r_cur, v_num, v_den))
 }
 
 fn verify_gkr_logup_4ary_transparent(
@@ -692,6 +771,7 @@ fn verify_gkr_logup_4ary_transparent(
 
 struct OuterAirTransparentProveResult {
     z_whir: Vec<Ext5>,
+    targets: [Ext5; AIR_NUM_COLS],
     air_section: Vec<u8>,
 }
 
@@ -701,7 +781,7 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
     cols: &[Vec<Val>],
     root0: &Digest64,
     #[cfg(feature = "cuda")] cuda_ctx: Option<crate::cuda::CudaContext>,
-) -> OuterAirTransparentProveResult {
+) -> Result<OuterAirTransparentProveResult, WireError> {
     assert_eq!(params.num_cols, AIR_NUM_COLS);
     assert!(params.log_n >= 5);
     let m_hi = params.log_n - 2;
@@ -718,7 +798,7 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
     let alpha_lu = ch.sample_ext5();
     let beta_bus = ch.sample_ext5();
     let pub_rat = compute_pub_io_rational_sum(&air.pub_io_bus_tuples(), alpha_lu, beta_bus)
-        .expect("nonzero public-IO LogUp denominator");
+        .ok_or(WireError::Hop4ConstraintMismatch)?;
     let (r_lu, v_num, v_den) = prove_gkr_logup_4ary_transparent(
         air,
         cols,
@@ -730,7 +810,7 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
         &mut ch,
         #[cfg(feature = "cuda")]
         cuda_ctx,
-    );
+    )?;
     let r_slot: [Ext5; 4] = [r_lu[0], r_lu[1], r_lu[2], r_lu[3]];
     let r_hi_lu = &r_lu[4..];
 
@@ -766,6 +846,10 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
             Ext5::ONE,
             cur_len / 2,
         );
+        // Reject a bad witness before the sumcheck sender's debug assertion.
+        if evals[0] + evals[1] != claim {
+            return Err(WireError::Hop4ConstraintMismatch);
+        }
         let coeffs = interpolate_small_nodes(&evals);
         let (alpha, next_claim) = send_sumcheck_poly(&coeffs, claim, &mut writer, &mut ch);
         claim = next_claim;
@@ -904,23 +988,17 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
         }
     }
 
-    let eq_zw = eq_table(&z_whir);
-    let targets: [Ext5; AIR_NUM_COLS] = core::array::from_fn(|c| {
-        cols[c]
-            .par_iter()
-            .zip(eq_zw.par_iter())
-            .map(|(&v, &e)| ext5_from_base(v) * e)
-            .reduce(|| Ext5::ZERO, |a, b| a + b)
-    });
+    let targets = air_targets(cols, &z_whir);
     for &t in &targets {
         writer.push_ext5(t);
     }
     ch.observe_tagged_ext5_slice(WhirDomain::Sumcheck, &targets);
 
-    OuterAirTransparentProveResult {
+    Ok(OuterAirTransparentProveResult {
         z_whir,
+        targets,
         air_section: writer.into_proof(),
-    }
+    })
 }
 
 /// Parses and cryptographically verifies a transparent `air_section` against `air` and `params`.
@@ -1072,6 +1150,67 @@ pub fn parse_air_transparent_section<A: AirSpec>(
         w_shift,
         z_whir,
         targets,
+    })
+}
+
+/// Run the transparent reduction on CPU with a precomputed commitment digest.
+///
+/// The caller must compute `root0` from the same ordered columns and the
+/// intended PCS parameters before this call. All WHIR seed parameters and
+/// public AIR inputs still enter the existing transparent transcript. This
+/// function performs no WHIR encoding, commitment or opening.
+pub fn prove_air_external_cpu<A: AirSpec>(
+    air: &A,
+    params: &WhirParams,
+    cols: &[Vec<Val>],
+    root0: &Digest64,
+) -> Result<ExternalAirProof, WireError> {
+    params.validate()?;
+    if params.num_cols != AIR_NUM_COLS {
+        return Err(WireError::InvalidParams("AIR requires 20 columns"));
+    }
+    validate_air_columns(cols, params.log_n)?;
+    let outer = run_air_outer_prove_transparent(
+        air,
+        params,
+        cols,
+        root0,
+        #[cfg(feature = "cuda")]
+        None,
+    )?;
+    let opening = verify_air_external(air, params, root0, &outer.air_section)?;
+    if opening.point != outer.z_whir || opening.targets != outer.targets {
+        return Err(WireError::TerminalMismatch);
+    }
+    Ok(ExternalAirProof {
+        payload: outer.air_section,
+        opening,
+    })
+}
+
+/// Verify the transparent AIR section and return the pending PCS opening.
+///
+/// Supply the expected root independently, e.g. from an authenticated
+/// commitment. The section contains its own F9 04 header and root. The
+/// existing field decoder checks every coefficient for canonical encoding
+/// and requires exact consumption of the payload. The caller still has to
+/// verify the returned evaluation claim against the external commitment.
+pub fn verify_air_external<A: AirSpec>(
+    air: &A,
+    params: &WhirParams,
+    root0: &Digest64,
+    payload: &[u8],
+) -> Result<ExternalAirOpening, WireError> {
+    params.validate()?;
+    let mut header = ProofReader::new(payload, HEADER_TRANSPARENT)?;
+    if header.read_digest64()? != *root0 {
+        return Err(WireError::MerkleMismatch);
+    }
+    let parsed = parse_air_transparent_section(air, params, payload)?;
+    Ok(ExternalAirOpening {
+        root0: parsed.root0,
+        point: parsed.z_whir,
+        targets: parsed.targets,
     })
 }
 
@@ -2451,7 +2590,8 @@ pub fn prove_air_transparent<A: AirSpec>(
                 &root0,
                 #[cfg(feature = "cuda")]
                 None,
-            );
+            )
+            .expect("valid transparent AIR witness");
             let (whir_proof, whir_root0, _targets, whir_stats) =
                 prove_whir_precommitted(params, cols, oracle, &outer.z_whir, true);
             assert_eq!(whir_root0, root0);
@@ -2476,7 +2616,8 @@ pub fn prove_air_transparent<A: AirSpec>(
                     .expect("CUDA commit_base_oracle failed")
             };
             let root0 = oracle.root0;
-            let outer = run_air_outer_prove_transparent(air, params, cols, &root0, Some(ctx));
+            let outer = run_air_outer_prove_transparent(air, params, cols, &root0, Some(ctx))
+                .expect("valid transparent AIR witness");
             let (whir_proof, whir_root0, _targets, whir_stats) = ctx
                 .prove_whir_precommitted(params, oracle, &outer.z_whir, true)
                 .expect("CUDA prove_whir_precommitted failed");
@@ -2767,6 +2908,141 @@ mod tests {
         }
     }
 
+    fn external_params(log_n: usize) -> WhirParams {
+        WhirParams {
+            log_n,
+            num_cols: AIR_NUM_COLS,
+            initial_log_inv_rate: 3,
+            folding_factor: 3,
+            domain_shrink: 1,
+            final_log_len: log_n - 3,
+            ood_samples: 2,
+            query_pow_bits: 4,
+            queries: vec![8],
+        }
+    }
+
+    #[test]
+    fn external_air_arithmetic_and_canonical_roundtrip() {
+        // Exercise both top-layer arities and odd/even target table splits.
+        for log_n in [5, 6] {
+            let params = external_params(log_n);
+            let cols = ToyBankedAir::generate_valid_cols(log_n, 42);
+            let root = WhirDomain::TxInit.hash_digest64(b"external-air/fixture");
+            let proof = prove_air_external_cpu(&ToyBankedAir, &params, &cols, &root).unwrap();
+            let opening = verify_air_external(&ToyBankedAir, &params, &root, &proof.payload).unwrap();
+            assert_eq!(proof.opening, opening);
+            assert_eq!(opening.root0, root);
+            assert_eq!(opening.point.len(), log_n);
+            check_air_targets(&cols, &opening).unwrap();
+            for (col, target) in cols.iter().zip(opening.targets) {
+                assert_eq!(crate::sumcheck::mle_eval_base(col, &opening.point), target);
+            }
+
+            // The inner payload is exactly a transparent header, one raw
+            // digest and canonical Ext5 elements, with no PCS suffix.
+            let mut input = ProofReader::new(&proof.payload, HEADER_TRANSPARENT).unwrap();
+            let mut output = ProofWriter::new(HEADER_TRANSPARENT);
+            output.push_digest64(&input.read_digest64().unwrap());
+            while input.remaining() != 0 {
+                output.push_ext5(input.read_ext5().unwrap());
+            }
+            input.finish().unwrap();
+            assert_eq!(output.into_proof(), proof.payload);
+            if log_n == 5 {
+                assert_eq!(proof.payload.len(), 4 + 64 + 239 * 40);
+            }
+        }
+    }
+
+    #[test]
+    fn external_air_rejects_changed_commitment_and_wire_data() {
+        let params = external_params(5);
+        let cols = ToyBankedAir::generate_valid_cols(5, 42);
+        let root = [17; 8];
+        let proof = prove_air_external_cpu(&ToyBankedAir, &params, &cols, &root).unwrap();
+        let verify = |payload: &[u8]| verify_air_external(&ToyBankedAir, &params, &root, payload);
+        let mut wrong = root;
+        wrong[0] ^= 1;
+        assert_eq!(
+            verify_air_external(&ToyBankedAir, &params, &wrong, &proof.payload),
+            Err(WireError::MerkleMismatch),
+        );
+        let mut swapped = proof.payload.clone();
+        swapped[4] ^= 1;
+        assert_eq!(verify(&swapped), Err(WireError::MerkleMismatch));
+        // Patching both root copies must still change the Fiat-Shamir draws.
+        assert!(verify_air_external(&ToyBankedAir, &params, &wrong, &swapped).is_err());
+
+        let mut noncanonical = proof.payload.clone();
+        let modulus = crate::field_ext5::GOLDILOCKS_ORDER;
+        noncanonical[68..76].copy_from_slice(&modulus.to_le_bytes());
+        assert_eq!(verify(&noncanonical), Err(WireError::NonCanonicalFieldElement(modulus)));
+        let mut changed = proof.payload.clone();
+        changed[1] ^= 1;
+        assert!(matches!(verify(&changed), Err(WireError::InvalidHeader { .. })));
+        let len = proof.payload.len();
+        assert_eq!(verify(&proof.payload[..len - 1]), Err(WireError::ProofExhausted));
+        changed.clone_from(&proof.payload);
+        changed[len - 1] ^= 1;
+        assert!(verify(&changed).is_err());
+        changed.clone_from(&proof.payload);
+        changed.push(0);
+        assert_eq!(verify(&changed), Err(WireError::TrailingBytes(1)));
+
+        let mut other = params.clone();
+        other.query_pow_bits += 1;
+        assert!(verify_air_external(&ToyBankedAir, &other, &root, &proof.payload).is_err());
+        other.num_cols -= 1;
+        assert!(matches!(
+            prove_air_external_cpu(&ToyBankedAir, &other, &cols, &root),
+            Err(WireError::InvalidParams(_))
+        ));
+        other.queries.clear();
+        assert!(matches!(
+            verify_air_external(&ToyBankedAir, &other, &root, &proof.payload),
+            Err(WireError::InvalidParams(_))
+        ));
+    }
+
+    #[test]
+    fn external_air_rejects_incorrect_trace_and_targets() {
+        let params = external_params(5);
+        let mut cols = ToyBankedAir::generate_valid_cols(5, 42);
+        let root = [23; 8];
+        let proof = prove_air_external_cpu(&ToyBankedAir, &params, &cols, &root).unwrap();
+        let mut wrong = proof.opening.clone();
+        wrong.targets[19] += Ext5::ONE;
+        assert_eq!(check_air_targets(&cols, &wrong), Err(WireError::TerminalMismatch));
+        wrong.point.pop();
+        assert!(matches!(check_air_targets(&cols, &wrong), Err(WireError::InvalidParams(_))));
+        assert!(matches!(
+            prove_air_external_cpu(&ToyBankedAir, &params, &cols[..19], &root),
+            Err(WireError::InvalidParams(_))
+        ));
+        cols[8][1] += Val::ONE;
+        assert_eq!(check_air_targets(&cols, &proof.opening), Err(WireError::TerminalMismatch));
+        assert_eq!(
+            prove_air_external_cpu(&ToyBankedAir, &params, &cols, &root),
+            Err(WireError::Hop4ConstraintMismatch),
+        );
+        cols[8][1] -= Val::ONE;
+        cols[17][0] += Val::ONE;
+        assert_eq!(
+            prove_air_external_cpu(&ToyBankedAir, &params, &cols, &root),
+            Err(WireError::Hop4ConstraintMismatch),
+        );
+        cols[0].pop();
+        assert!(matches!(
+            prove_air_external_cpu(&ToyBankedAir, &params, &cols, &root),
+            Err(WireError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            check_air_targets(&cols, &proof.opening),
+            Err(WireError::InvalidParams(_))
+        ));
+    }
+
     #[test]
     fn mask_layout_matches_spec_982_at_m22() {
         let layout = AirZkMaskLayout::new(22);
@@ -2797,6 +3073,10 @@ mod tests {
 
         let (tp, tr, _) = prove_air_transparent(&air, &params, &cols, WhirBackend::Cpu, Some(4));
         assert_eq!(verify_air_transparent(&air, &params, &tp).unwrap().0, tr);
+        let (section, _) = unpack_hop4_envelope(&tp, HEADER_TRANSPARENT).unwrap();
+        let external = prove_air_external_cpu(&air, &params, &cols, &tr).unwrap();
+        assert_eq!(external.payload, section);
+        check_air_targets(&cols, &external.opening).unwrap();
 
         let seed = [0x5Au8; 32];
         let (zp1, zr1, _) =

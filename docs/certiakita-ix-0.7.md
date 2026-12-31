@@ -5,6 +5,8 @@ original v7 and APQ2 bodies together. It provides a conditional QROM
 bound for the joint model and a checklist for the single-proof route.
 The [physical-address extension](certiakita-physical.md) models the
 deployed byte transcript, including the shared squeeze buffer.
+The [single-shard proof through ζ](certiakita-prefix.md) prices the
+first five extension draws and isolates the remaining PCS events.
 
 ## Agreed design
 

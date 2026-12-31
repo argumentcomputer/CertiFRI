@@ -126,8 +126,10 @@ The [Ix aggregation-v7 comparison](docs/certiakita-v7-route-a.md)
 binds the original claim and both proof bodies to a fixed-key reduction.
 The [physical oracle certificate](docs/certiakita-physical.md) shares one
 byte table across both Merkle backends, the batch challenger and APQ2.
-It bounds sampler failures. The live v7 term, matrix assumption and
-single-proof compression remain open. The separate
+The [five-draw certificate](docs/certiakita-prefix.md) bounds sampler
+exhaustion and the transitions through ζ. It splits the remaining
+opening probability into five disjoint events. Their bounds, the
+matrix assumption and single-proof compression remain open. The separate
 [joint extraction proof](docs/certiakita-shell.md#joint-coordinates-and-the-repetition-budget)
 quantifies the cost of recovering all blocks at a site.
 

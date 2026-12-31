@@ -1,5 +1,9 @@
 # CertiAkita on one BLAKE2b input space
 
+For one shard with enough room for the pinned message, the
+[five-draw result](certiakita-prefix.md) replaces the live witness
+premise below with explicit probabilities for PCS failures.
+
 The [physical certificate](../scripts/akita-ixcc/CheckV7WireCertificate.lean)
 is `Ix.Cert.Akita.Binding.Direct.Wire.accepted_receipt`. It starts
 from the actual six-argument Ix admission check. The extra conclusion

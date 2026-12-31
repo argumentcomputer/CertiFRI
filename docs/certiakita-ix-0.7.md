@@ -14,8 +14,9 @@ the existing hash-only CertiWHIR routes available.
 | C · zkML experiment | Open-weight native fp128 sum-check and Akita opening. Private weights require a hiding route. | Small parallel prototype alongside Gate 3 after Gate 1 |
 
 Start with **`fp128_dense`, k = 1** from the reference catalog. Keep k = 2
-as an explicit parameterized alternative subject to its own proofs,
-schedule and measurements. Use a separate **ModuleSisRom** classification
+as an explicit parameterized alternative. Its [field, shell, GKR and
+sum-check components](certiakita-quadratic.md) now have separate tests and
+theorems. The production schedule and measurements remain open. Use a separate **ModuleSisRom** classification
 for the future combined route. Assign no bit count until a checked
 `AkitaParamCert` and composition theorem support it.
 The [QROM research roadmap](certiakita-qrom.md) separates Tier B
@@ -316,8 +317,10 @@ power-of-two ring factor. The Rust fp64 prime also differs from Goldilocks.
 A change of the PCS call alone would leave incompatible evaluations.
 
 Constrain canonical limbs, ranges, carries, quotients and reduction,
-including the WHIR basis `X^5 = 3`. A 64-by-64 product can exceed the
-outer modulus. Check BLAKE2b word loading, XOR, rotations, carries, padding,
+including the WHIR basis `X^5 = 3`. A single unsigned 64-by-64 product
+fits below the outer modulus. The [multiplication proof](../Proofs/CryptixProofs/CertiAkita/OuterGoldilocks.lean)
+also checks canonical reduction. Bound accumulated products separately.
+Check BLAKE2b word loading, XOR, rotations, carries, padding,
 Merkle paths, transcript calls and challenge derivation. Test the native
 verifier and AIR on the same accepted and rejected inputs, phase by phase.
 
@@ -328,6 +331,12 @@ the outer trace height `t` separately from the inner WHIR parameter `m`.
 The M22 blinder sets no upper bound on `t`.
 
 ## Size and performance experiment
+
+The [quadratic candidate](certiakita-quadratic.md#space-available-for-the-pcs)
+has its own byte counts for 32-byte challenges, four-byte work nonces
+and the executable GKR codec. At outer height 22 it leaves 65,991 bytes
+for the entire PCS and envelope under the existing cap. The rest of
+this section models the original base-field proposal.
 
 Start with the actual message counts of the transparent 20-column
 [Lean AIR verifier](../Cryptix/CertiWHIR/Hop4Air.lean). The following
@@ -632,6 +641,14 @@ separately in `ixcc-inherited.tsv`.
 
 The [artifact contract](certiakita-qrom.md#what-an-ix-verifier-artifact-must-establish)
 specifies the additional theorem for the production target.
+
+### Quadratic sum-check artifact
+
+The [second Route D target](certiakita-quadratic.md#ixcc-artifact)
+checks 3,640 bytes, including canonical 128-bit limbs, quadratic
+arithmetic and 22 BLAKE2b-512 draws. Its verifier and acceptance theorem
+are pinned to the public product example. The full application verifier
+and PCS remain separate milestones.
 
 ### Production verifier requirements
 

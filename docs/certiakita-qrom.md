@@ -13,9 +13,12 @@ The column theorem leaves the probability of accepting a false PCS opening
 explicit. The [interactive extraction bound](#the-one-fold-interactive-result)
 still requires reversible access to the response operation.
 Keep CertiWHIR available under its own hypotheses.
-Start Tier B engineering after Tier A has a reference-compatible prover
-and verifier. Target 0.8 for evaluating Tier B and keep the remaining
-Tier C1 work on the 0.8–1.0 roadmap.
+The [quadratic component track](certiakita-quadratic.md) now has an
+adaptive theorem for one complete sum-check chain, with a pinned
+public example that checks the final evaluation directly. It also has
+a one-layer GKR reduction and verified signed challenge sampling.
+Keep the production schedule and the Tier C1 computational bridge
+as separate release gates.
 
 The route letters in the [Ix plan](certiakita-ix-0.7.md) describe what
 is being proved. The tiers here describe the assurance for the PCS used
@@ -704,8 +707,10 @@ lake env lean -DwarningAsError=true ../scripts/CheckAkitaQrom.lean
   sampling and work-predicate bound.
 - **Exact support.** `shell_thresholds` proves `5^64 < 2^256` and
   `2^264 ≤ choose(256,63) × 2^63 < 2^265`. The unfiltered signed shells
-  (512,46), (1024,38) and (2048,32) meet the latter cutoff. The real
-  sampler's distribution and filters need separate proofs.
+  (512,46), (1024,38) and (2048,32) meet the latter cutoff. The
+  [unfiltered digest sampler](../Proofs/CryptixProofs/CertiAkita/ShellProfile.lean)
+  now covers those choices and (256,64). Filtering or altering this
+  distribution needs separate analysis.
 - **Checkpoint count.** Two width-64 nonterminals already contribute
   `65² = 4,225 > 4,096`. Akita (197) makes the classical count
   `16,900 × 2^χroot × (1 + Bterm)`. This is neither the quantum runtime

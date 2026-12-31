@@ -15,6 +15,11 @@ independently of the Rust revision.
 
 ## Implementation status and proof map
 
+The [quadratic track](certiakita-quadratic.md) records the separate
+fp128² transcript and fold sampler, exact stage error, one-layer GKR
+reduction and byte budget. Its candidate parameters do not modify the
+reference profile or the pinned Rust catalog.
+
 The first executable profile now runs through Fig. 7 for one packing
 fold and its full-disclosure terminal. All of its proofs live in the
 Mathlib-free library. A setup, a commitment and an opening can be run

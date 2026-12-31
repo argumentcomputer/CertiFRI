@@ -1,13 +1,148 @@
-# What the Ix 0.6 team can reuse
+# Ix 0.6 handoff · Where should WHIR end when Akita is available?
 
-The two highest-priority items are a fixed-C capacity regression and
-the physical v7 verifier checks. This comparison used Ix 0.6
-`4f92d630bcdb`, Ix 0.7 worktree `47439ccd93c7`, Cryptix 0.6
-`f33fb4081290` and Cryptix 0.7 `2de28a8` plus the recorded-history
-changes. The 0.6 worktrees were left untouched. Both pairs use Lean
-4.37.1.
+**Please capture the same public claim before and after Hop 2.5, and
+at the first WHIR proof if available.** This lets the 0.7 team measure
+which stages can disappear. Keep the 0.6 verifier, tags, keys, rejection
+tests and release pins intact. Run experiments separately on the CPU
+build server. GPU testing is on hold.
 
-## A real fixed-C root exceeds the direct Hop 3 profile
+Akita changes the objective. Today the last WHIR proof must be small
+enough to send. If Akita proves the inner verifier accepted, **only the
+outer proof goes on the wire**. An internal proof can be larger if it
+makes the whole prover faster and its verifier cheaper to prove. Public
+jobs can skip WHIR entirely. Private jobs need a hiding boundary before
+the transparent outer prover sees its inputs.
+
+## Experiments in priority order
+
+| Case | Work after a common aggregation-v7 root | What would justify keeping it |
+| --- | --- | --- |
+| Deployed control | Optional Hop 2.5 → Hop 3 WHIR → terminal WHIR, with the M24 bridge only when selected | Establish the actual time, memory, bytes and security profile for transparent `F9 04` and ZK `F9 05` separately. |
+| A, direct public | `F9 00` root → prove the bound v7 verifier with Akita | Zero WHIR hops. Prefer this if the cost of checking the wide root is low enough. |
+| A, narrow public | Hop 2.5 → prove the narrow v7 verifier with Akita | Also zero WHIR hops. Keep Hop 2.5 only if it saves more outer proving time than it costs. |
+| A, early WHIR cut | One transparent WHIR proof → prove its verifier with Akita | Test if the much smaller verifier pays for one WHIR pass. Stop before the WHIR size-reduction tail. |
+| B, private | One bound CertiWHIR-ZOOK proof → prove the blinded verifier with Akita | Spend one hop on blinding. Start at M22 with low blowup if the actual relation fits. |
+| Size-only control | Finish the deployed ladder → wrap its final proof | Measures the benefit of replacing only the final wire object. It still pays for the entire ladder. |
+
+For the Akita rows, “prove the verifier” means enforce the pinned key,
+original public statement, canonical parsing, transcript, grinding,
+openings and acceptance in an AIR checked by GKR, sum-check, LogUp
+and Akita. A commitment to serialized proof bytes or a swap of the PCS
+in the old WHIR prover does not establish this relation. The proposed
+Ix 0.7 routes are `F9 0D` and `F9 0E`. No 0.6 dispatch change is requested.
+
+**If checking v7 dominates**, move the boundary earlier. Compare a
+dedicated verifier AIR with proving the upstream aggregation AIR and
+its lookup and public buses directly using Akita. That second design
+can eliminate production of the v7 root itself. It requires access to
+the upstream columns and a fresh proof connecting them to the same Ix
+`CheckEnv` claim. Measure it from the common *upstream* input and include
+all witness generation. For private inputs the analogous experiment
+must blind before crossing into the transparent prover.
+
+## What the 0.6 session can return now
+
+1. For the same public one-shard input, save the original VK, claims
+   and `root_v7_envelope.bin`. Also capture `hop25.vk.bin`,
+   `hop25_claims.bin`, `hop25_v7_envelope.bin` and the Hop 2.5 report
+   from `crates/ix-prover/src/e2e_prove.rs`. Record the actual selected
+   tier, preset and bridge flag. Inspect the existing `--no-hop25` and
+   `--hop25-dir` branches. If a branch fails sizing, report the failure
+   and retain its public inputs for measurement.
+2. Bind both runs to the original claim. In `hop25.rs`,
+   `hop25_narrow_claims_from_inner_claims` derives a **20-word** row
+   from the pinned bus code, 16 words of the original claim digest and
+   three zeros. Check that derivation, the verifier program, both key
+   pins and both claim digests. The direct profiler below takes an
+   **18-word** claim. Use the existing Ix tier selector for the narrow
+   branch. Truncating or swapping its claim would change the statement.
+3. In `whir_d2.rs` record the first WHIR output and timing separately
+   from the terminal pass. Preserve the program, public inputs, parameter
+   vector and verifier result needed to replay that boundary. Use public
+   fixtures only. Avoid double-counting a shared Hop 3 or Hop 4a when
+   both terminal modes are emitted.
+4. Return one row per stage using the worksheet below. Mark unavailable
+   quantities as unknown. The 0.7 session owns the outer prover, measurement
+   of the new AIR and the new proof and artifact pins.
+
+| Stage and input ID | Prove / verify ms | Peak RAM | Inner / final bytes | Verifier BLAKE2b blocks | CPU / hash / memory / lookup rows | Width, padded rows, fits? |
+| --- | --- | --- | --- | --- | --- | --- |
+| Raw v7 root | | | | | | |
+| Hop 2.5 | | | | | | |
+| First WHIR | | | | | | |
+| Each terminal or bridge | | | | | | |
+| Outer witness and proof at each viable boundary | | | | | | |
+
+Count Merkle, transcript and other BLAKE2b work separately, including
+actual path sharing. Separate verifier work inside the next AIR from
+hashes executed by the inner prover. Record CPU, thread count, build
+revision, repetitions, setup and I/O consistently. For each eligible
+route compare **retained stage time + outer witness time + outer proof
+time**, measured from the same starting point. For example, keep Hop
+2.5 if `T25 + Touter(narrow) < Touter(raw)` or if it is needed to fit.
+Report verifier time separately. A smaller first LDE or fewer hashes
+alone cannot decide the winner.
+
+## One-hop privacy and M22 feasibility
+
+The new blinder would prove the bound aggregation relation directly.
+The current Hop 4 verifier checks an earlier WHIR proof. Changing its
+preset to M22 would still leave the earlier proof to produce. The
+[existing Hop 4 projections](certiakita-ix-0.7.md#measured-baseline-and-gap)
+answer a different sizing question.
+
+* Check capacity **before allocating an LDE**. In the present four-bank,
+  20-column layout, M22 leaves `2^(22−2) − 4,096 = 1,044,480` compute
+  macro-rows. The direct fixed-C run below took 234,899,821. Its
+  218,282 runtime BLAKE2b compressions alone require
+  `218,282 × (104 + 4) = 23,574,456` hash and message macro-rows,
+  **22.6 times the budget**, even before ROM hashes and CPU work.
+  These costs belong to this layout. Widening addresses or reducing
+  blowup does not fix the row count.
+* Measure the narrow boundary separately. If neither fits, cost a
+  dedicated or wider verifier AIR with its own lookup, memory and
+  padding costs. In parallel compare a single bound v7-zk `F9 02` proof
+  with its own key, statement check and privacy argument. Select a
+  route publicly in advance. Never fall back to a transparent proof
+  based on a private failure.
+* For an input that fits, start with **m = 22, b0 = 4, qpow = 28**.
+  The [revised queries](certiakita-qrom.md#independent-privacy-gate-for-the-blinded-route)
+  are `[123,80,60,48,40]`, 351 total and 7,920 unshared path positions.
+  Compare b0 = 5 at the same qpow, `[99,69,53,44,38]`. The original
+  b0 = 3 grid exceeds the per-round proof limit. The blinded first
+  domain is `2^(m+1+b0)`, so M22 b0 = 4 gives 2²⁷ points versus 2³¹ at
+  M22 b0 = 8 or 2³² at M23 b0 = 8. This measures domain size only.
+* Give the internal proof its own profile and bounds. Preserve v2
+  rejection of retired M22 shapes. The isolated wrapper receives only
+  the public statement, the bound blinded proof and independent fresh
+  randomness. Keep the original witness, transparent proofs and masking
+  state out. The [weighted M22 results](certiakita-weighted-m22.md)
+  leave a separate joint privacy proof over bytes, metadata, retries,
+  aborts, oracle access and quantum side information. A secret claim
+  itself needs a hiding public statement.
+
+## Evidence required to call a route compressed
+
+The recipient must verify **one** proof with the expected statement
+and reviewed pins, without the inner envelope, disclosed columns or
+a second replay. Count all framing, setup openings and proof-specific
+data toward **< 100,000 decimal bytes**. Report the transport size too.
+The [CPU results](certiakita-cpu-route.md) so far are a 74,153-byte
+tape packet for fixed-C and a 123,548-byte AIR packet for a smaller
+fixture. Both require the original v7 body. Packing Goldilocks values
+into fp128 does not prove their extension-field arithmetic. The stock
+k = 1 timings establish no 128-bit QROM result. The production schedule,
+full bound and Route D artifact remain separate gates in the
+[0.7 integration plan](certiakita-ix-0.7.md).
+
+## 0.6 regression and proof reuse
+
+The comparison used Ix 0.6 `4f92d630bcdb`, Ix 0.7 base `47439ccd93c7`,
+Cryptix 0.6 `f33fb4081290` and Cryptix 0.7 `a47f37e`. The shared
+inputs were compared before adding the 0.7 Rust diagnostics. Both
+pairs use Lean 4.37.1. The 0.6 worktrees were left untouched.
+
+### A real fixed-C root exceeds the direct Hop 3 profile
 
 The public Mathlib one-shard fixture has a 963,730-byte verifying key,
 a 160-byte original claim and a 22,458,305-byte transparent envelope.
@@ -65,7 +200,7 @@ cargo run --release --locked --manifest-path whir-prover/Cargo.toml --bin akita-
   "$VK" "$ENVELOPE" "$CLAIMS"
 ```
 
-## Proofs worth porting
+### Proofs worth porting
 
 * The compared revisions have identical `Ix/Cert/MultiStark`,
   `Cryptix/CertiFRI`, `Cryptix/CertiBlake2b`, and
@@ -90,9 +225,12 @@ cargo run --release --locked --manifest-path whir-prover/Cargo.toml --bin akita-
   prices all tensor and fold tests and the final queries, with the
   row-authentication term visible. It uses one shard, the checked
   system, a sufficient physical message span and 187 queries.
-  Its numerical dynamic-key corollary does not cover the fixed-C
-  fixture above. The APQ2, matrix and two-body admission conclusions
-  concern 0.7. Rebuild any imported proof closure with 0.6’s verifier.
+  The dynamic-key specialization does not apply to this fixture.
+  The [recorded numerical theorem](../scripts/akita-ixcc/CheckV7RecordedBounds.lean)
+  uses the executable field numerator and accepts either profile's
+  arithmetic. It still requires row and matrix bounds. The APQ2, matrix
+  and two-body admission conclusions concern 0.7. Rebuild any imported
+  proof closure with 0.6’s verifier.
 
 The M22 weighted results apply to that blinding profile. A deployed
 M23 hop needs its own instantiation and privacy argument. The

@@ -1,4 +1,4 @@
-import Cryptix.CertiAkita.PairedPublicCert
+import Cryptix.CertiAkita.PairedCheckedBytes
 import Lean
 
 /-!
@@ -31,10 +31,13 @@ run_cmd do
     | throwError "missing fixture directory"
   let bs ← IO.FS.readBinFile (dir / "vectors" / "paired_public.bin")
   unless checked bs do throwError "APQ2 setup pin or verifier failed"
+  unless Bytes.verify bs do throwError "APQ2 byte-specialized client failed"
   for i in [0,4,68] do
-    if checked (bs.set! i (bs[i]! ^^^ 1)) then
+    let changed := bs.set! i (bs[i]! ^^^ 1)
+    if checked changed || Bytes.verify changed then
       throwError "APQ2 certificate accepted a changed public input"
-  if checked (bs ++ ByteArray.mk (Array.replicate (100000-bs.size) 0)) then
+  let large := bs ++ ByteArray.mk (Array.replicate (100000-bs.size) 0)
+  if checked large || Bytes.verify large then
     throwError "APQ2 certificate accepted the exclusive cap"
 
 end CryptixTest.CertiAkita.PairedPublicCert

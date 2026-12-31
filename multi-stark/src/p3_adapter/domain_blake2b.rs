@@ -78,14 +78,13 @@ pub const V7_INNER_COMMIT_PARAMS: CommitmentParameters = CommitmentParameters {
     cap_height: 0,
 };
 
-/// Canonical Protocol `v7` inner-layer FRI parameters (128-bit QROM-Q1 even at
-/// conservative CMS19 `C1 = 32, C2 = 128`): binary folding (`max_log_arity = 1`),
-/// constant final polynomial (`log_final_poly_len = 0`), `num_queries = 174`,
-/// `query_proof_of_work_bits = 28`.
+/// Canonical Protocol `v7` inner-layer FRI parameters (128-bit QROM-Q1 under
+/// `CDHZ25` up to `4,096` shards): contractive 16-ary folding (`max_log_arity = 4`),
+/// `log_final_poly_len = 8`, `num_queries = 187`, `query_proof_of_work_bits = 28`.
 pub const V7_INNER_FRI_PARAMS: FriParameters = FriParameters {
-    log_final_poly_len: 0,
-    max_log_arity: 1,
-    num_queries: 185,
+    log_final_poly_len: 8,
+    max_log_arity: 4,
+    num_queries: 187,
     commit_proof_of_work_bits: 0,
     query_proof_of_work_bits: 28,
 };
@@ -97,11 +96,12 @@ pub const V7_INNER_LB4_COMMIT_PARAMS: CommitmentParameters = CommitmentParameter
 };
 
 /// Canonical Protocol `v7` inner-layer `log_blowup = 4` CDHZ25 FRI parameters:
-/// binary folding (`max_log_arity = 1`), constant final polynomial, `num_queries = 140`, `qpow = 28`.
+/// contractive 16-ary folding (`max_log_arity = 4`), `log_final_poly_len = 8`,
+/// `num_queries = 142`, `query_proof_of_work_bits = 28`.
 pub const V7_INNER_LB4_FRI_PARAMS: FriParameters = FriParameters {
-    log_final_poly_len: 0,
-    max_log_arity: 1,
-    num_queries: 140,
+    log_final_poly_len: 8,
+    max_log_arity: 4,
+    num_queries: 142,
     commit_proof_of_work_bits: 0,
     query_proof_of_work_bits: 28,
 };
@@ -125,7 +125,7 @@ pub const V7_EP1_FRI_PARAMS: FriParameters = FriParameters {
 };
 
 /// Maximum number of batch shards permitted by Protocol `v7` / `v7-zk` on `Fp^5` (`CDHZ25`).
-pub const V7_MAX_BATCH_SHARDS_FP5: usize = 1_000;
+pub const V7_MAX_BATCH_SHARDS_FP5: usize = 4_096;
 
 /// Maximum number of batch shards permitted by Protocol `v7` / `v7-zk` on `Fp^6` (`CDHZ25`).
 pub const V7_MAX_BATCH_SHARDS_FP6: usize = 4_096;
@@ -1787,19 +1787,23 @@ mod tests {
     fn v7_cdhz25_params_budget_and_fp6_roundtrip() {
         use crate::p3_adapter::fp6::ExtVal6;
         assert_eq!(V7_INNER_COMMIT_PARAMS.log_blowup, 3);
-        assert_eq!(V7_INNER_FRI_PARAMS.num_queries, 185);
+        assert_eq!(V7_INNER_FRI_PARAMS.num_queries, 187);
+        assert_eq!(V7_INNER_FRI_PARAMS.max_log_arity, 4);
+        assert_eq!(V7_INNER_FRI_PARAMS.log_final_poly_len, 8);
         assert_eq!(V7_INNER_LB4_COMMIT_PARAMS.log_blowup, 4);
-        assert_eq!(V7_INNER_LB4_FRI_PARAMS.num_queries, 140);
+        assert_eq!(V7_INNER_LB4_FRI_PARAMS.num_queries, 142);
+        assert_eq!(V7_INNER_LB4_FRI_PARAMS.max_log_arity, 4);
+        assert_eq!(V7_INNER_LB4_FRI_PARAMS.log_final_poly_len, 8);
         assert_eq!(V7_EP1_COMMIT_PARAMS.log_blowup, 4);
         assert_eq!(V7_EP1_FRI_PARAMS.num_queries, 136);
-        assert_eq!(V7_MAX_BATCH_SHARDS_FP5, 1_000);
+        assert_eq!(V7_MAX_BATCH_SHARDS_FP5, 4_096);
         assert_eq!(V7_MAX_BATCH_SHARDS_FP6, 4_096);
         let cfg = GoldilocksBlake2b512V7Fp6Config::inner_default();
         assert_eq!(cfg.commitment_params().log_blowup, 3);
-        assert_eq!(cfg.fri_params().num_queries, 185);
+        assert_eq!(cfg.fri_params().num_queries, 187);
         let cfg_lb4 = GoldilocksBlake2b512V7Config::inner_lb4_default();
         assert_eq!(cfg_lb4.commitment_params().log_blowup, 4);
-        assert_eq!(cfg_lb4.fri_params().num_queries, 140);
+        assert_eq!(cfg_lb4.fri_params().num_queries, 142);
 
         // Adaptive transcript vector for cross-checking Lean `Cryptix/CertiFRI/P3/V7Transcript.lean` & `Ix/Cert/V7/Transcript.lean`:
         let mut c = Blake2b512V7Challenger::<ExtVal6>::new(

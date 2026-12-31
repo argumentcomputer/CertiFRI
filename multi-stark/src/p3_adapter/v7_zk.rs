@@ -1561,7 +1561,7 @@ mod tests {
         assert_eq!(default_zk.fri_params.num_queries, 136);
         let lb4_zk = GoldilocksBlake2b512V7ZkConfig::inner_lb4_default();
         assert_eq!(lb4_zk.commitment_params.log_blowup, 4);
-        assert_eq!(lb4_zk.fri_params.num_queries, 140);
+        assert_eq!(lb4_zk.fri_params.num_queries, 142);
         let fp6_zk = GoldilocksBlake2b512V7ZkFp6Config::ep1_default();
         assert!(fp6_zk.fixed_outer_shape());
         let c0 = CircuitInputs {

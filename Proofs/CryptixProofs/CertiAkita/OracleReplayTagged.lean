@@ -7,7 +7,9 @@ import CryptixProofs.CertiAkita.NonVacuity
 Fix the setup, field and allowed number of terminal attempts before
 choosing an oracle. Each call has a stage-specific message, a position
 and the previous chaining value. Its 512-bit answer is split into a
-256-bit linking value and a separate 256-bit coin source. Field draws
+256-bit linking value and a separate 256-bit coin source. The final
+reply has no outgoing edge, so a terminal wider than 128 blocks
+can use its other half for another 128 sign choices. Field draws
 discard the incomplete interval at the top by rejecting the whole frame.
 The root and terminal use the reference four signed monomials.
 
@@ -50,7 +52,7 @@ def origin : State := ⟨0, 0, true⟩
 def address (s : State) (msg : Message p tries) : Key p tries :=
   (⟨s.index % budget p, Nat.mod_lt _ (by unfold budget; omega)⟩, s.link, msg)
 
-def fits (p : Params q) : Bool := decide (p.count ≤ 128 ∧ 2^p.tail ≤ 128)
+def fits (p : Params q) : Bool := decide (p.count ≤ 128 ∧ 2^p.tail ≤ 256)
 
 /-- The accepted interval consists of whole blocks of size q^n.
 An oversized draw has an empty interval. -/
@@ -70,8 +72,18 @@ def rows (a : List (R q)) : Rows p :=
 def digit (q : ℕ) [NeZero q] (w : Word) (i : ℕ) : Fin q :=
   Fin.ofNat q (w.2.val / q^i)
 
+def signIndex (w : Word) (i : ℕ) : Fin 4 :=
+  if i < 128 then digit 4 w i else digit 4 (w.2,w.1) (i-128)
+
 def signs (q : ℕ) [NeZero q] (w : Word) (n : ℕ) (i : ℕ) : R q :=
-  if i < n then (FoldExtract.Sign.ofFin (digit 4 w i)).val q else 0
+  if i < n then (FoldExtract.Sign.ofFin (signIndex w i)).val q else 0
+
+/-- Root draws and all previously admitted terminal widths are unchanged. -/
+theorem signs_short (w : Word) {n : ℕ} (hn : n ≤ 128) (i : ℕ) :
+    signs q w n i = if i < n then (FoldExtract.Sign.ofFin (digit 4 w i)).val q else 0 := by
+  by_cases hi : i < n
+  · simp only [signs,signIndex,hi,lt_of_lt_of_le hi hn,↓reduceIte]
+  · simp only [signs,hi,↓reduceIte]
 
 def plan : Plan q State (Key p tries) Word where
   start cm r v op :=

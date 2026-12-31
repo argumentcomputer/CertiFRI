@@ -7,6 +7,11 @@ coordinate at any site. A production multi-fold opening must also bind
 the sites and the polynomials they refer to, recover a compatible set of
 blocks and prove the claimed evaluation.
 
+The [public path proof](certiakita-shell-path.md) checks comparisons
+at message-derived addresses across all levels. It uses actual balanced
+repacking and one terminal comparison. The extraction experiments below
+cover a selected coordinate and ask a different question about recovery.
+
 ## What the sampler guarantees
 
 A site identifies a level and a 64-byte link. Every lane at that site

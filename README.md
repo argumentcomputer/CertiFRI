@@ -119,6 +119,9 @@ block from two measurements and accounts for repeated challenges. It
 uses a different challenge schedule. The full Ix relation and production
 extraction proof remain open.
 
+The [public path](docs/certiakita-shell-path.md) checks ordered frames,
+balanced repacking and a terminal equality in one QROM experiment.
+
 The [weighted M22 WHIR proof](docs/certiakita-weighted-m22.md)
 covers all five rounds and the eight terminal sum-check steps. It allows
 adaptive points and targets, with a separate error for sparse weights

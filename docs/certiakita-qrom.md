@@ -47,6 +47,11 @@ charges a readout gap for unknown blocks. With an authenticated table
 it charges an explicit matrix script and proves recovery of the selected
 block. The APQ2 executable still uses its earlier opening schedule.
 
+The [multi-level public table comparison](certiakita-shell-path.md)
+binds every fold to its full preceding message and proves one bound
+for the whole path. The table resolver is fixed. Connecting it to
+unknown PCS openings requires a separate extraction argument.
+
 The route letters in the [Ix plan](certiakita-ix-0.7.md) describe what
 is being proved. The tiers here describe the assurance for the PCS used
 in that route. For example, blinding Route B does not imply Tier B security.

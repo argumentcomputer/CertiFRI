@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Check the v7 byte, eligibility and typed-oracle equivalences against the selected Ix checkout.
 set -euo pipefail
-if [[ $# != 1 ]]; then
-  printf 'usage: %s IX_ROOT\n' "$0" >&2
+if [[ $# != 1 && ! ( $# == 3 && ( $2 == --export-theorem || $2 == --export-base ) ) ]]; then
+  printf 'usage: %s IX_ROOT [--export-theorem NEW_DIRECTORY | --export-base NEW_DIRECTORY]\n' "$0" >&2
   exit 2
 fi
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$src/../.." && pwd -P)
 ix=$(cd "$1" && pwd -P)
+if [[ $# == 3 ]]; then
+  mkdir -- "$3"
+  export_dir=$(cd "$3" && pwd -P)
+fi
 for path in Ix/Cert/Akita/Admission.lean Tests/Ix/Cert/AkitaAdmission.lean Scripts/KernelReplay.lean; do
   [[ -f "$ix/$path" ]] || { printf 'Missing Ix file %s\n' "$ix/$path" >&2; exit 2; }
 done
@@ -23,7 +27,8 @@ cmp "$root/Proofs/lean-toolchain" "$ix/lean-toolchain"
 )
 (
   cd "$root/Proofs"
-  lake build CryptixProofs.CertiAkita.V7Meter CryptixProofs.CertiAkita.V7DuplexBatch \
+  lake build CryptixProofs.CertiAkita.V7PortBound CryptixProofs.CertiAkita.V7DuplexReplay \
+    CryptixProofs.CertiAkita.V7DuplexBatch \
     CryptixProofs.CertiAkita.V7Prefix CryptixProofs.CertiAkita.V7Guard \
     CryptixProofs.CertiAkita.OuterHash CryptixProofs.CertiFRI.P3.WireRoundTrip \
     Cryptix.CertiAkita.V7Transport Cryptix.CertiBlake2b.P3Bridge
@@ -42,7 +47,10 @@ modules=(
   CheckV7OneOpening CheckV7Degree CheckV7Core CheckV7FixedDegree CheckV7Prefix CheckV7Envelope
   CheckV7EnvelopePolicy CheckV7HeaderGates CheckV7ActivityGates CheckV7ActivityGatesTest
   CheckV7Direct CheckV7Front CheckV7Profile CheckV7Admission CheckV7Execution CheckV7Game
-  CheckV7Certificate CheckV7Audit
+  CheckV7Certificate CheckV7Audit CheckDeploymentLayout CheckDeployment CheckDeploymentTest
+  CheckWorkload CheckWorkloadMeter CheckWorkloadTest CheckWorkloadCertificate CheckWorkloadAudit
+  CheckV7Port CheckV7PortAudit
+  CheckV7Packed CheckV7PackedJoint CheckV7PackedMeter CheckV7PackedCertificate CheckV7PackedAudit
 )
 cd "$ix"
 for mod in "${modules[@]}"; do
@@ -52,3 +60,6 @@ for mod in "${modules[@]}"; do
 done
 lean --run Scripts/KernelReplay.lean --worker-strict "${modules[@]}"
 printf 'Checked %s cross-package modules. Physical duplex alignment and the matrix bound remain open.\n' "${#modules[@]}"
+if [[ $# == 3 ]]; then
+  bash "$src/export-v7-theorem.sh" "$ix" "$work" "$export_dir" "$2"
+fi

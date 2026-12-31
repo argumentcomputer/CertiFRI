@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the two existing APQ2 consumers against a trusted local Ix checkout.
+"""Build the Akita proof and executable consumers against a trusted local Ix checkout.
 
 Use IXCC_HOST_LOADER for a host-specific ELF interpreter if required.
 The consumer binaries and source hashes are local build products. Callers
@@ -69,7 +69,8 @@ def check_runtime(build, ix, name):
 
 def build_checkers(ix, out):
     sources = {"VerifyRouteD": ix / "IxCC/tools/VerifyRouteD.lean",
-               "CheckPublic": HERE / "CheckPublic.lean"}
+               "CheckPublic": HERE / "CheckPublic.lean",
+               "CheckAdmission": HERE / "CheckAdmission.lean"}
     toolchain = (HERE.parents[1] / "lean-toolchain").read_bytes()
     for directory in (ix, ix / "IxCC"):
         require((directory / "lean-toolchain").read_bytes() == toolchain,
@@ -120,7 +121,7 @@ def build_checkers(ix, out):
         for name in sources:
             (build / "bin" / name).replace(out / name)
         (out / "native-checkers.json").write_text(json.dumps(info, indent=2) + "\n")
-        print(f"Built VerifyRouteD and CheckPublic in {out}")
+        print(f"Built {', '.join(sources)} in {out}")
 
 
 if __name__ == "__main__":

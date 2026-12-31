@@ -106,6 +106,9 @@ import CryptixProofs.CertiAkita.V7DuplexAudit
 import CryptixProofs.CertiAkita.V7CleanAudit
 import CryptixProofs.CertiAkita.V7SpongeAudit
 import CryptixProofs.CertiAkita.V7CombinedAudit
+import CryptixProofs.CertiAkita.V7DuplexPackAudit
+import CryptixProofs.CertiAkita.V7BusAudit
+import CryptixProofs.CertiAkita.V7PortAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

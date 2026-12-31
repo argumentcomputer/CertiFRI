@@ -109,6 +109,19 @@ import CryptixProofs.CertiAkita.V7CombinedAudit
 import CryptixProofs.CertiAkita.V7DuplexPackAudit
 import CryptixProofs.CertiAkita.V7BusAudit
 import CryptixProofs.CertiAkita.V7PortAudit
+import CryptixProofs.CertiAkita.OracleRestrictionAudit
+import CryptixProofs.CertiAkita.InputEmbedAudit
+import CryptixProofs.CertiAkita.V7IndexAudit
+import CryptixProofs.CertiAkita.V7SupportAudit
+import CryptixProofs.CertiAkita.V7SupportBaseAudit
+import CryptixProofs.CertiAkita.V7NarrowAudit
+import CryptixProofs.CertiAkita.V7PhysicalAudit
+import CryptixProofs.CertiAkita.V7PhysicalWindowAudit
+import CryptixProofs.CertiAkita.V7WireKeyAudit
+import CryptixProofs.CertiAkita.V7WireGameAudit
+import CryptixProofs.CertiAkita.V7WireAbortAudit
+import CryptixProofs.CertiAkita.ShellJointAudit
+import CryptixProofs.CertiAkita.ShellJointSitesAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

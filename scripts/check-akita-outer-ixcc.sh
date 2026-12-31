@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Opt-in IxCC client for the public product, GKR or AIR example. The four pins used in
+# Opt-in IxCC client for the public product, GKR, AIR and paired examples. The four pins used in
 # verification must come from an independently authenticated source.
 set -euo pipefail
 usage() {
-  echo "usage: $0 IX_ROOT [--gkr-v2|--air] (--build | --derive-pins | (--closures-only | --route-d) TARGET ENV THM_B2M16 THEOREM)" >&2
+  echo "usage: $0 IX_ROOT [--gkr-v2|--air|--paired] (--build | --derive-pins | (--closures-only | --route-d) TARGET ENV THM_B2M16 THEOREM)" >&2
   exit 2
 }
 [[ $# -ge 2 ]] || usage
@@ -13,6 +13,7 @@ profile=product
 case "$1" in
   --gkr-v2) profile=gkr; shift ;;
   --air) profile=air; shift ;;
+  --paired) profile=paired; shift ;;
 esac
 [[ $# -ge 1 ]] || usage
 mode=$1
@@ -25,7 +26,12 @@ esac
 ulimit -s 262144
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 src=$root/scripts/akita-ixcc
-if [[ $profile == air ]]; then
+if [[ $profile == paired ]]; then
+  work=$root/.lake/akita-paired-ixcc
+  module=Cryptix.CertiAkita.PairedPinned
+  test_module=CryptixTest.CertiAkita.PairedFold
+  target=Cryptix.CertiAkita.OuterAir.Paired.Pinned
+elif [[ $profile == air ]]; then
   work=$root/.lake/akita-air-ixcc
   module=Cryptix.CertiAkita.AirExample
   test_module=CryptixTest.CertiAkita.Air
@@ -54,9 +60,9 @@ if [[ $mode == --route-d || $mode == --closures-only ]]; then
 fi
 cd "$root"
 lake build --wfail "$module" "$test_module"
-# Share the list equations and byte witness across all three profiles.
+# Share the list equations and byte witness across all profiles.
 sed "s/^import Cryptix\.CertiAkita\.OuterPinned$/import $module/" "$src/Export.lean" > "$work/Export.lean"
-if [[ $profile == air ]]; then
+if [[ $profile == air || $profile == paired ]]; then
   printf '\n-- Closed field witness for the public setup sampler.\ndef airBase : Cryptix.CertiAkita.Fp128.F := 0\n' >> "$work/Export.lean"
 fi
 cp "$src/ExportSound.lean" "$work/ExportSound.lean"
@@ -79,7 +85,7 @@ for name in toLimbs_zero toLimbs_succ ofLimbs_nil ofLimbs_cons; do
   seeds="$seeds,IxCC.NatRep.${name}_eqn"
 done
 seeds="$seeds,q2U8"
-if [[ $profile == air ]]; then seeds="$seeds,airBase"; fi
+if [[ $profile == air || $profile == paired ]]; then seeds="$seeds,airBase"; fi
 lean -DwarningAsError=true -R "$work" -o "$work/Export.olean" "$work/Export.lean"
 lean -DwarningAsError=true -R "$work" "$work/ExportSound.lean"
 "$ix" --no-build --consts "$verifier$seeds" --equations \

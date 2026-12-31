@@ -1,4 +1,4 @@
-"""Compare a verified sum-check, GKR or AIR ELF against the public fixture."""
+"""Check the stdin ABI of a verified CertiAkita example against public fixtures."""
 from pathlib import Path
 from subprocess import run
 import sys
@@ -6,13 +6,16 @@ import sys
 args = sys.argv[1:]
 gkr = args[:1] == ["--gkr-v2"]
 air = args[:1] == ["--air"]
-if gkr or air:
+paired = args[:1] == ["--paired"]
+if gkr or air or paired:
     args = args[1:]
 if len(args) != 1:
-    raise SystemExit("expected [--gkr-v2|--air] PATH_TO_VERIFIED_ELF")
+    raise SystemExit("expected [--gkr-v2|--air|--paired] PATH_TO_VERIFIED_ELF")
 exe = Path(args[0]).resolve(strict=True)
 vectors = Path(__file__).resolve().parents[2] / "CryptixTest/CertiAkita/vectors"
-if air:
+if paired:
+    proof = (vectors / "paired_fold.bin").read_bytes()
+elif air:
     proof = (vectors / "air_public.bin").read_bytes()
 elif gkr:
     proof = (6).to_bytes(32, "little") + (vectors / "gkr_v2.bin").read_bytes()
@@ -63,8 +66,39 @@ if air:
         "padding": flip(11340 + 30 * 1024),
         "disclosure": flip(11340),
     }
+if paired:
+    # AFQ2, four-byte work nonce, fixed AIR prefix, second response,
+    # then the D message, B images, compact partials and first response.
+    length = 8 + 11340
+    second = length + 2
+    msg = second + int.from_bytes(proof[length:second], "little")
+    images = msg + 512
+    tag = images + 65536
+    first = tag + 1 + 256
+    if proof[:4] != b"AFQ2" or len(proof) != 97215 or proof[tag] != 1:
+        raise SystemExit("expected the compact AFQ2 fixture")
+    cases = {
+        "honest": proof,
+        "wrong-stage": (vectors / "first_fold.bin").read_bytes(),
+        "bad-header": flip(0),
+        "truncated": proof[:-1],
+        "trailing": proof + b"\0",
+        "at-size-limit": proof.ljust(100000, b"\0"),
+        "work": flip(4),
+        "mix": flip(8 + 8832),
+        "batch": flip(8 + 11336),
+        "second-length": flip(length),
+        "message": flip(msg),
+        "b-input": flip(images),
+        "d-tag": proof[:tag] + b"\x02" + proof[tag+1:],
+        "partial": flip(tag + 1),
+        "noncanonical-partial": proof[:tag+1] + q.to_bytes(16, "little") + proof[tag+17:],
+        "first-response": flip(first + 1),
+        "second-response": flip(second + 1),
+        "swapped-responses": proof[:second] + proof[first:] + proof[msg:first] + proof[second:msg],
+    }
 for name, data in cases.items():
-    result = run([exe], input=data, capture_output=True, check=True, timeout=600 if air else 150)
+    result = run([exe], input=data, capture_output=True, check=True, timeout=600 if air or paired else 150)
     expected = b"#1\n" if name == "honest" else b"#0\n"
     if result.stdout != expected:
         raise SystemExit(f"{name} returned {result.stdout[:64]!r}, expected {expected!r}")

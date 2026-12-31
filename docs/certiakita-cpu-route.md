@@ -20,7 +20,7 @@ These times include neither CUDA nor an IxCC executable.
 | Verifier steps | 204,456,495 | 1,890,116 |
 | Compute macro-rows | 234,899,821 | 2,795,611 |
 | Allocated memory cells | 1,798,322 | 36,662 |
-| Row count at four rows per macro-row | 2³⁰ projected | 2²⁴ materialized |
+| Row count at four rows per macro-row | 2³⁰ in separate streaming replay | 2²⁴ materialized |
 | Akita source | Checked scalar and extension tapes | All 20 banked columns |
 | Packed Fp128 entries | 2,022,023 | 167,772,160 |
 | Padded polynomial variables | 24 | 28 |
@@ -46,7 +46,7 @@ prover and its own checks took 143.98 s, the Akita stage took 3.91 s,
 and independent full replay took 7.35 s. A changed AIR payload was
 rejected. The fixture uses the v7 floor with a small circuit and one
 FRI fold. It is not an aggregation deployment key. The larger fixed-C
-input is explicitly rejected by the current AIR mode.
+input is explicitly rejected by the original `prove-air` mode.
 
 The smaller fixture misses the strict packet limit by **23,549 B**.
 At this opening size only 23,839 B remain for the AIR section under
@@ -80,9 +80,71 @@ extension target against the disclosed columns. The Akita opening
 proves an Fp128 evaluation of packed data. A pairwise serialization
 cannot transfer the arithmetic of the Goldilocks quintic extension.
 Removing replay requires a proved relation between these evaluations,
-or a native Fp128 verifier AIR. The real fixed-C execution also needs
-segmentation or a smaller verifier with checked address and time
-domains. The stock PCS has its own challenge and setup assumptions.
+or a native Fp128 verifier AIR. The real fixed-C execution still needs a
+succinct prover for a feasible trace. The stock PCS has its own
+challenge and setup assumptions.
+
+## Streaming the wide AIR
+
+The [host checker](../whir-prover/src/akita_wide.rs) now evaluates
+the full fixed-C trace. It uses separate 24-bit addresses and 32-bit
+clocks, without changing the v2 layout or wire acceptance rules.
+The [streaming interpreter](../whir-prover/src/micro_vm.rs) first
+collects the ROM and memory multiplicities, then replays the CPU
+steps. A tile holds 32,768 macro-rows and the last four predecessor
+rows. The interpreter also retains RAM and coprocessor events.
+
+These are single release runs using 12 Rayon threads on the shared
+CPU host. The replay timer starts after key, claim, v7 verification and
+sizing. Peak RSS and wall time cover the whole profiler process.
+The pinned inputs are different jobs.
+
+| Input | Macro-rows checked including padding | Replay time | Wall time | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed-C Mathlib | 268,435,456 | 59.339 s | 62.64 s | 1,517,540 KiB |
+| Pinned Init A after Hop 2.5 | 33,554,432 | 7.492 s | 7.79 s | 404,304 KiB |
+| Generated one-circuit fixture | 4,194,304 | 1.009 s | 1.04 s | 269,712 KiB |
+
+A separate paired run on the archived 69-circuit Mathlib fixture took
+62.299 s for 268,435,456 macro-rows before Hop 2.5 and 8.283 s for
+33,554,432 after it. The [handoff](certiakita-ix-0.6-handoff.md)
+identifies the historical keys and the timing boundary. Both runs used
+the same original claim. They omit the production of the narrow proof.
+
+The host checks the emitted order, dimensions, zero padding and
+each active algebraic constraint separately. It evaluates all 16
+rational leaves per macro-row at a deterministic pair of Goldilocks
+challenges, rejects zero denominators, and compares the combined sum
+to the key, claim, program and memory boundary. This is one diagnostic
+point. Passing it gives no cryptographic assurance of exact multiset
+equality. The host reads the v7 proof again. It emits no proof packet
+and runs no PCS, WHIR, LDE or GKR prover.
+
+The [Lean high-byte proofs](../Proofs/CryptixProofs/CertiAkita/WideLimbBridge.lean)
+give exact address and timestamp ranges from the constituent byte
+lookups. Under prior-timestamp provenance they give strict memory
+ordering. [Extension-field checks](../Proofs/CryptixProofs/CertiAkita/WideLimbExt.lean)
+and [the audit](../Proofs/CryptixProofs/CertiAkita/WideLimbAudit.lean)
+cover the field operations and theorem statements. A full verifier
+proof must still establish selector validity, lookup membership and
+memory provenance, forbid an overflowing final timestamp, and tie
+the executable to this AIR. This changes the host capacity result.
+The standalone opening and Route D requirements are unchanged.
+
+Use the profiler on the CPU host with the release key manifest. For
+the narrow command set the original and derived paths to a matched
+pair. Use the A or C root VK and its own original claims file.
+
+```sh
+export RUSTUP_TOOLCHAIN=1.99.1 RAYON_NUM_THREADS=12
+export AKITA_EXPECT_AUTH=$(awk '$1 == "vk-b2m16" && $2 == "aggregation-v7-c-vk-auth64" {print $3}' "$IX_ROOT/tools/formal-aiur.keys")
+test "${#AKITA_EXPECT_AUTH}" = 128
+cargo run --release --locked --manifest-path whir-prover/Cargo.toml --bin akita-profile -- \
+  --check-wide "$VK" "$F900" "$CLAIMS"
+cargo run --release --locked --manifest-path whir-prover/Cargo.toml --bin akita-profile -- \
+  --check-wide --hop25 "$ROOT_VK" "$ROOT_CLAIMS" "$HOP25/hop25.vk.bin" \
+  "$HOP25/hop25_v7_envelope.bin" "$HOP25/hop25_claims.bin"
+```
 
 ## Reproduce on a CPU host
 

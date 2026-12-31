@@ -3,9 +3,9 @@
 **Please record stage timings for the current fixed-C claim and save
 its proofs before and after Hop 2.5.** Include the first WHIR proof
 if available. The 0.7 team can then measure which stages can disappear.
-Keep the 0.6 verifier, tags, keys, rejection
-tests and release pins intact. Run experiments separately on the CPU
-build server. GPU testing is on hold.
+Keep the 0.6 verifier, tags, keys, rejection tests and release pins
+intact. Run experiments separately on the CPU build server. GPU
+testing is on hold.
 
 Akita changes the objective. Today the last WHIR proof must be small
 enough to send. If Akita proves the inner verifier accepted, **only the
@@ -41,6 +41,14 @@ of Hop 2.5, an outer proof or an LDE. A move from log₂ rows 30 to 27
 reduces the padded trace by 8× at equal width. Proving time must be
 measured separately.
 
+The [wide AIR replay](certiakita-cpu-route.md#streaming-the-wide-air)
+checked every padded macro-row of both archived inputs in one CPU
+run. The direct replay took **62.299 s** and the narrow replay took
+**8.283 s**. This is a 54.016 s saving for the host check alone. Use
+actual outer prover times for the Hop 2.5 break-even test. Each replay
+still consumes its original proof and evaluates one diagnostic LogUp
+point. Neither produces a compressed proof.
+
 The pinned Init narrow proof is 3,755,292 bytes with 142 queries and
 28 grinding bits. Three runs gave identical counts. It has 5,487,198,208
 lookup rows in the **inner v7 statement**. The Hop 2.5 profiler uses
@@ -48,6 +56,15 @@ a separate 2³³ sizing budget, and checks the original and narrow VK
 authenticators as a pair. This leaves the direct verifier's budgets
 unchanged. Inner v7 lookups and the 4,096-row verifier XOR table count
 different things.
+
+The [pure Lean probe](../scripts/akita-ixcc/CheckHop25.lean) additionally
+checked the full pinned A root key, the manifest endorsement and
+authenticator of its narrow key, the 160 → 176 byte derivation and
+`verifyV7EnvelopeBytes false` on that exact proof. It took 34.664 s
+under `lean --run` and rejected changes to either claim. Its
+`check_iff` theorem passed strict kernel replay. It describes these
+checks and stops before the Ix execution relation. The 142-query
+profile needs its own bound before using any 187-query theorem.
 
 ## Experiments in priority order
 
@@ -250,11 +267,24 @@ cargo run --release --locked --manifest-path whir-prover/Cargo.toml --bin akita-
   "$HOP25/hop25_v7_envelope.bin" "$HOP25/hop25_claims.bin"
 ```
 
+To check the same input with the isolated Ix 0.7 worktree, choose
+`A` or `C` externally. Run from Cryptix with absolute file paths.
+
+```sh
+(cd "$IX_ROOT" && lake build +Ix.Cert.Akita.BindingPins)
+export LEAN_PATH="$(cd "$IX_ROOT" && lake env printenv LEAN_PATH)"
+lean --run scripts/akita-ixcc/CheckHop25.lean "$KIND" "$VK" "$CLAIMS" \
+  "$HOP25/hop25.vk.bin" "$HOP25/hop25_claims.bin" "$HOP25/hop25_v7_envelope.bin"
+```
+
 The optional external-fixture tests use `AKITA_69_ROOT` for the old
 69-circuit Mathlib root directory, `AKITA_69_HOP25` for its matching
 narrow proof and `AKITA_INIT_HOP25` for the pinned Init A directory.
 They check the recorded counts and reject changed keys, claims, headers
-and proof data. They need no GPU.
+and proof data. They need no GPU. Add `AKITA_REPLAY_CUTS=1` to also
+stream and check all the padded rows on the historical pair. See the
+[wide replay commands](certiakita-cpu-route.md#streaming-the-wide-air)
+for individual pinned jobs.
 
 ```sh
 cargo test --release --locked --manifest-path whir-prover/Cargo.toml \

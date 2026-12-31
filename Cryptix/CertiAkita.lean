@@ -20,6 +20,11 @@ import Cryptix.CertiAkita.OuterGoldilocks
 import Cryptix.CertiAkita.OuterGkrProver
 import Cryptix.CertiAkita.Shallow
 import Cryptix.CertiAkita.OuterHash
+import Cryptix.CertiAkita.OuterKeyCodec
+import Cryptix.CertiAkita.OuterV2Fast
+import Cryptix.CertiAkita.OuterV2Generate
+import Cryptix.CertiAkita.OuterV2Cost
+import Cryptix.CertiAkita.OuterV2Pinned
 
 /-!
 # CertiAkita
@@ -63,7 +68,11 @@ reduces the public LogUp boundary to leaf claims, and `OuterGoldilocks`
 checks one multiplication row. `OuterBlake.Hash` checks the sequence of
 G operations and chaining digests for a byte string.
 `OuterPinned` tests the chain on a fixed
-public polynomial. No Ix statement or production PCS is accepted here.
+public polynomial. The opt-in `OuterGkr.V2` verifier adds work to the mixing
+and folding draws. It supports direct public leaf evaluation and an
+incremental prover. `OuterGkr.V2.Pinned` checks a variable public
+claim on 32 fixed groups. No Ix statement or production PCS is
+accepted here.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,
 first opening, first challenge draw, fold algebra and full wire framing.

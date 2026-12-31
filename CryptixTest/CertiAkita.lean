@@ -25,6 +25,9 @@ import CryptixTest.CertiAkita.Shallow
 import CryptixTest.CertiAkita.OuterBlake
 import CryptixTest.CertiAkita.OuterCompression
 import CryptixTest.CertiAkita.OuterHash
+import CryptixTest.CertiAkita.OuterV2
+import CryptixTest.CertiAkita.OuterV2Table
+import CryptixTest.CertiAkita.OuterV2Cache
 
 /-!
 # CertiAkita transcript, retry and encoding checks

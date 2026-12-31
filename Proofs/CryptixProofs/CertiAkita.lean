@@ -3,6 +3,7 @@ import CryptixProofs.CertiAkita.HonestBound
 import CryptixProofs.CertiAkita.AuditQrom
 import CryptixProofs.CertiAkita.AuditBinding
 import CryptixProofs.CertiAkita.AuditTerminal
+import CryptixProofs.CertiAkita.AuditRoot
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -32,6 +33,12 @@ bytes at a unit determinant. `TerminalBatch.missing_bound_128` certifies
 only the missing-terminal event for the separate repeated profile.
 `TerminalBatch.repeated_successor_bound` keeps the earlier algebraic
 and image ambiguity costs visible in the joint oracle experiment.
+
+`OracleReplay.Tagged.source_bound` exposes the residuals at the original
+single root draw. For the separate public AKR1 format, `RootBatch.extraction_128`
+bounds failure of an executable weak source extractor on accepted bytes.
+`RootBatch.original_table` proves that an honest certificate with coverage
+discloses the original grid. No hiding or uniqueness claim follows.
 
 `ColumnBatch.column_qrom_128` is a numerical bound on a separate fp128
 column check with exact evaluation replies. `checkThree_reduction`

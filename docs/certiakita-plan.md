@@ -87,6 +87,13 @@ The [column experiment](certiakita-qrom.md#the-fp128-column-check)
 proves a numerical bound for three scalar requests. The production
 schedule, table binding and extractor still need a common theorem.
 
+The [public root certificate](certiakita-root.md) adds independent
+native responses on shared paths. Lean proves weak-opening existence
+and bounds failure of the executable pair search separately. This gives
+a public reference for testing extraction. Anyone can read the source
+from an honest covered packet. The original tagged verifier has its
+own bound with residual path and support terms.
+
 ### Recursion, general algebra and Rust replay
 
 The [public-coin recursion](../Cryptix/CertiAkita/Recursion.lean) commits

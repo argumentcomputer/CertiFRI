@@ -1,6 +1,9 @@
 # CertiAkita and the 128-bit QROM proof target
 
-**Full PCS certification remains open.** Lean now reduces failure of
+**Production PCS certification remains open.** Lean proves a 128-bit
+query curve for [weak source extraction from AKR1](certiakita-root.md),
+a separate public certificate that discloses the source grid on
+covered honest runs. Lean also reduces failure of
 the [one-fold tagged verifier](#the-linked-successor-theorem) to explicit
 terminal and algebraic events. A separate
 [repeated terminal profile](#adaptive-terminal-extraction) meets the
@@ -197,6 +200,12 @@ proof must obtain compatible branches at different root challenges
 with concrete costs. The production fp128 schedule and its BLAKE2b
 transcript have no such theorem yet.
 
+The [original root reduction](certiakita-root.md#original-single-root-verifier)
+now charges the possibility of incompatible paths explicitly. Its
+recording estimate at half support still exceeds one. AKR1 enforces
+common paths directly through new response checks. That changes both
+the acceptance predicate and the information available to the verifier.
+
 ### A numerical check of the reduction
 
 The [restricted setup](../Proofs/CryptixProofs/CertiAkita/ReferenceSetup.lean)
@@ -361,7 +370,8 @@ three Akita module trees. The
 dependencies of the main declarations. The
 [column and recording locks](../Proofs/CryptixProofs/CertiAkita/AuditQrom.lean),
 [binding locks](../Proofs/CryptixProofs/CertiAkita/AuditBinding.lean)
-and [terminal locks](../Proofs/CryptixProofs/CertiAkita/AuditTerminal.lean)
+[terminal locks](../Proofs/CryptixProofs/CertiAkita/AuditTerminal.lean)
+and [root locks](../Proofs/CryptixProofs/CertiAkita/AuditRoot.lean)
 pin the events and theorem types, including the residual terms.
 The shared FRI digest dependency
 still emits warnings under Lean 4.37.1. The full-library axiom audit is

@@ -76,6 +76,10 @@ an executable solver recovers a checked weak opening from the original
 disclosures on the unit branch. A separate packet with 264 extra response
 pairs meets a 128-bit QROM curve for missing terminal openings. Its
 successor theorem retains the algebraic and image ambiguity errors.
+The separate [AKR1 public certificate](docs/certiakita-root.md) proves
+a 128-bit query curve for executable recovery of a weak source opening
+with 273 slots at two blocks. **Covered honest packets disclose the
+entire source.** Neither the original PCS nor Ix uses this format.
 Run `scripts/check-akita-qrom.sh` to replay the component proofs.
 
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)

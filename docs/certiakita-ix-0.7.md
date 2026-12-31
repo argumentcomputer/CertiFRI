@@ -465,6 +465,12 @@ opening, bind the same claim and column order at all three points, and
 measure the full wire cost before proposing a schedule change. The
 current route tags and single-point GPU fixtures are unchanged.
 
+The [AKR1 certificate](certiakita-root.md) is a public extraction
+experiment. Its 32,735-byte example uses two source blocks with eight
+field entries. Its extra native responses reveal the grid. Keep it out
+of both Ix route decoders. The experiment supplies no proof-size or
+privacy evidence for the production wrapper.
+
 The [linked successor bound](certiakita-qrom.md#the-linked-successor-theorem)
 uses a finite tagged oracle for the dimension-two reference. Its
 256-bit links, challenge geometry and one-fold terminal are specific

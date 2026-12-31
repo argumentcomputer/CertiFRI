@@ -225,6 +225,7 @@ denominators must be nonzero even when their signed terms cancel. -/
 theorem publicRat_spec (es : List Entry) (r : Ext) :
     publicRat? alpha beta es = some r ↔
       PublicClear alpha beta es ∧ toK r = total alpha beta es := by
+  simp only [publicRat?, activeWeight_eq]
   let active := es.filter fun e => e.mult != 0
   let b := group alpha beta active
   have h : b.den ≠ 0 ↔ PublicClear alpha beta es :=

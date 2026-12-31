@@ -59,10 +59,22 @@ give the padding leaf. All supplied denominators enter the product. -/
 def group (alpha beta : Ext) (entries : List Entry) : Node :=
   entries.foldl (fun acc e => binary acc (leaf alpha beta e)) emptyLeaf
 
+/-- Pattern matching keeps the integer order instance and its indexed
+proof constructors outside the compiled verifier's closure. -/
+def activeWeight : Int → Bool
+  | .ofNat 0 => false
+  | _ => true
+
+theorem activeWeight_eq (m : Int) : activeWeight m = (m != 0) := by
+  apply Bool.eq_iff_iff.mpr
+  cases m with
+  | ofNat n => cases n <;> rw [activeWeight] <;> simp <;> omega
+  | negSucc n => simp [activeWeight]
+
 /-- Hop 4 omits public entries with zero integer multiplicity. Use
 one inversion after combining all remaining terms. -/
 def publicRat? (alpha beta : Ext) (entries : List Entry) : Option Ext :=
-  let r := group alpha beta (entries.filter (fun e => e.mult != 0))
+  let r := group alpha beta (entries.filter (fun e => activeWeight e.mult))
   if r.den = 0 then none else some (r.num / r.den)
 
 /-- The single root denominator is the claimed value. -/

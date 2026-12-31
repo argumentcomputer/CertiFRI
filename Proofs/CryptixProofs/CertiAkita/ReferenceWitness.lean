@@ -72,7 +72,7 @@ private theorem partials_null (pos : Fin q) (n : ℕ) :
   change ((List.range (2^n)).map fun _ => Terminal.project pos 0 0) = _
   simp [h]
 
-private theorem weighted_null (c : ℕ → R q) (n : ℕ) :
+theorem weighted_null (c : ℕ → R q) (n : ℕ) :
     Terminal.weighted c (List.replicate n 0) = 0 := by
   induction n generalizing c with
   | zero => rfl

@@ -26,7 +26,7 @@ theorem generate_value (gen : generate? n tries ctx cm t = some (proof,req)) :
   apply eval_congr
   intro j hj
   rw [powers_length] at hj
-  simp [Packet.val, targets, List.getElem?_range (show j < 32 from hj)]
+  simp [Packet.val, target_eq, targets, List.getElem?_range (show j < 32 from hj)]
 
 /-- The raw generator returns canonical bytes whose replay determines
 the correct point length and packed scalar. -/

@@ -4,7 +4,7 @@ import CryptixProofs.CertiAkita.AirSecurity
 /-!
 # Adaptive selection of the statement and committed grid
 
-Assign a reference context and trace to each anchor before the random
+Assign two bus challenges and a trace to each anchor before the random
 oracle is sampled. The measured prover may select the statement,
 commitment, prefix and opening together. Charge both a mismatch with
 that assignment and a false answer to the final opening request.
@@ -19,17 +19,30 @@ open Cryptix.CertiBlake2b (Digest64)
 open scoped Classical
 set_option exponentiation.threshold 512
 
-abbrev Reference := Digest64 → Context × Trace
+/-- The public bus itself may vary. Its entries affect the boundary, but
+the committed leaf table depends only on α, β and the trace. -/
+abbrev Reference := Digest64 → Fp128.Ext × Fp128.Ext × Trace
 
 def Aligned (ref : Reference) (n : ℕ) (ctx : Context) (cm : Commitment) (t : Trace) : Prop :=
   let st := bindTrace n ctx cm
-  ref st.anchor = (st,t)
+  ref st.anchor = (st.alpha,st.beta,t)
 
 def selectedMark {n : ℕ} (ref : Reference) (k : Key n) :=
-  mark (ref k.scope).1 (ref k.scope).2 k
+  let (a,b,t) := ref k.scope
+  mark ⟨.zero,a,b,[]⟩ t k
+
+theorem mark_uses_bus_coins {n : ℕ} (ctx : Context) (t : Trace) (k : Key n) :
+    mark ⟨.zero,ctx.alpha,ctx.beta,[]⟩ t k = mark ctx t k := by
+  cases k <;> rfl
 
 theorem selected_rate {n : ℕ} (ref : Reference) (k : Key n) :
     FractionLE (selectedMark ref k) (31 / 2^268) := mark_rate ..
+
+private theorem at_scope {n : ℕ} {ref : Reference} {st : Context} {t : Trace}
+    {k : Key n} (scope : k.scope = st.anchor) (fixed : ref st.anchor = (st.alpha,st.beta,t)) :
+    selectedMark ref k = mark st t k := by
+  rw [selectedMark, scope, fixed]
+  exact mark_uses_bus_coins st t k
 
 theorem selected_hit {n : ℕ} {ref : Reference} {ctx : Context} {cm : Commitment}
     {t : Trace} {b : ByteArray} {H : Oracle n}
@@ -37,9 +50,7 @@ theorem selected_hit {n : ℕ} {ref : Reference} {ctx : Context} {cm : Commitmen
     ∃ k d, (k,d) ∈ OracleReplay.trace H (program n ctx cm b) ∧ selectedMark ref k d := by
   obtain ⟨k,d,mem,m⟩ := miss_mark miss
   refine ⟨k,d,mem,?_⟩
-  unfold selectedMark
-  change ref (bindTrace n ctx cm).anchor = (bindTrace n ctx cm,t) at fixed
-  rw [program_scope H ctx cm b mem, fixed]
+  rw [at_scope (program_scope H ctx cm b mem) fixed]
   exact m
 
 variable {W : Type} [Fintype W] (n : ℕ) (ref : Reference) (ctx : W → Context)

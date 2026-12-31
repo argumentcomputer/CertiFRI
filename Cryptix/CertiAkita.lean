@@ -29,6 +29,7 @@ import Cryptix.CertiAkita.AirExample
 import Cryptix.CertiAkita.AirPublicProver
 import Cryptix.CertiAkita.AirCost
 import Cryptix.CertiAkita.AirRequest
+import Cryptix.CertiAkita.AirBinding
 
 /-!
 # CertiAkita

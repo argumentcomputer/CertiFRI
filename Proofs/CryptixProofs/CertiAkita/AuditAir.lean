@@ -1,3 +1,4 @@
+import Cryptix.CertiAkita.AirBinding
 import CryptixProofs.CertiAkita.AirAdaptive
 import Cryptix.CertiAkita.AirRequest
 import CryptixProofs.CertiAkita.AirExample
@@ -27,7 +28,7 @@ info: def Cryptix.CertiAkita.OuterAir.Aligned : Reference →
   ℕ → Cryptix.CertiAkita.OuterGkr.Context → Commitment → Trace → Prop :=
 fun ref n ctx cm t =>
   have st := bindTrace n ctx cm;
-  ref st.anchor = (st, t)
+  ref st.anchor = (st.alpha, st.beta, t)
 -/
 #guard_msgs (whitespace := lax) in
 #print Aligned
@@ -136,6 +137,26 @@ info: @request_length : ∀ {n : ℕ} {H : Oracle n} {ctx : Cryptix.CertiAkita.O
 -/
 #guard_msgs (whitespace := lax) in
 #check @request_length
+
+/--
+info: @binding_injective : ∀ {n m : ℕ} {x y : Cryptix.CertiAkita.OuterGkr.Context} {a b : Commitment},
+  n ≤ 252 →
+    m ≤ 252 → binding n x a = binding m y b → n = m ∧ x.anchor = y.anchor ∧ x.alpha = y.alpha ∧ x.beta = y.beta ∧ a = b
+-/
+#guard_msgs (whitespace := lax) in
+#check @binding_injective
+
+/--
+info: target_eq : ∀ (xs : List Cryptix.CertiAkita.Fp128.Ext) (j : ℕ), target xs j = xs[j]?.getD 0
+-/
+#guard_msgs (whitespace := lax) in
+#check @target_eq
+
+/--
+info: Disclosure.same_iff : ∀ (a b : Commitment), Disclosure.same a b = true ↔ a = b
+-/
+#guard_msgs (whitespace := lax) in
+#check @Disclosure.same_iff
 
 /--
 info: packed_eval : ∀ (xs ys : List Cryptix.CertiAkita.Fp128.Ext) (t : Trace),
@@ -506,6 +527,24 @@ info: 'Cryptix.CertiAkita.OuterAir.request_length' depends on axioms: [propext, 
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms request_length
+
+/--
+info: 'Cryptix.CertiAkita.OuterAir.binding_injective' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms binding_injective
+
+/--
+info: 'Cryptix.CertiAkita.OuterAir.target_eq' depends on axioms: [propext, Classical.choice]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms target_eq
+
+/--
+info: 'Cryptix.CertiAkita.OuterAir.Disclosure.same_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Disclosure.same_iff
 
 /--
 info: 'Cryptix.CertiAkita.OuterAir.packed_eval' depends on axioms: [propext, Classical.choice, Quot.sound]

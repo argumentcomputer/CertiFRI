@@ -42,7 +42,19 @@ structure Packet where
 def Packet.encode (p : Packet) :=
   p.tree ++ p.nonces ++ p.rounds ++ Ext.encodeList p.targets ++ p.nonce.val
 
-def Packet.val (p : Packet) : Values := fun j => p.targets[j]?.getD 0
+/-- Total list indexing avoids pulling the unused panic formatter of
+the partial indexing method into the IxCC executable. -/
+def target : List Ext → Nat → Ext
+  | [], _ => 0
+  | x :: _, 0 => x
+  | _ :: xs, j+1 => target xs j
+
+theorem target_eq (xs : List Ext) (j : Nat) : target xs j = xs[j]?.getD 0 := by
+  induction xs generalizing j with
+  | nil => simp [target]
+  | cons x xs ih => cases j <;> simp [target, ih]
+
+def Packet.val (p : Packet) : Values := target p.targets
 
 def parse? (n : Nat) (b : ByteArray) : Option Packet := do
   if n > 252 then return ← none

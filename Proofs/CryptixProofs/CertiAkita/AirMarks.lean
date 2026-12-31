@@ -30,7 +30,7 @@ def tree (n : ℕ) (ctx : Context) (t : Trace) :=
 def realLeaf (ctx : Context) (t : Trace) (h : Head n) :=
   evaluate h.state.point (tree n ctx t)
 
-def atColumn (xs : List Ext) : Values := fun i => xs[i]?.getD 0
+def atColumn (xs : List Ext) : Values := target xs
 
 def batchMark (p : List Ext) (t : Trace) (xs : List Ext) (d : Digest64) : Prop :=
   (∃ j < 32, atColumn xs j ≠ row p t j) ∧

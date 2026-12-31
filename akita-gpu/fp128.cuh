@@ -2,6 +2,12 @@
 
 #include <stdint.h>
 
+#ifdef AKITA_Q2_HOST_ONLY
+#define AKITA_FP128_FN inline
+#else
+#define AKITA_FP128_FN __device__ __forceinline__
+#endif
+
 // Little-endian field elements, p = 2^128 - c. The operations only accept
 // canonical inputs. Every reduction folds the high word using 2^128 = c.
 namespace akita_sc {
@@ -13,9 +19,9 @@ constexpr U gap = 0x6a23801f;
 struct alignas(16) F {
     U w[4];
 
-    __device__ __forceinline__ static F small(U x) { return {{x,0,0,0}}; }
+    AKITA_FP128_FN static F small(U x) { return {{x,0,0,0}}; }
 
-    __device__ __forceinline__ F canonical() const {
+    AKITA_FP128_FN F canonical() const {
         if ((w[1] & w[2] & w[3]) == UINT32_MAX && w[0] >= 0u - gap)
             return small(w[0]+gap);
         return *this;
@@ -23,7 +29,7 @@ struct alignas(16) F {
 
     // A product's first fold has carry <= c, so the next addition is
     // bounded by c^2. If it overflows, one more addition of c suffices.
-    __device__ __forceinline__ F finish(W high) const {
+    AKITA_FP128_FN F finish(W high) const {
         F r;
         W carry = high*gap;
         #pragma unroll
@@ -44,7 +50,7 @@ struct alignas(16) F {
         return r.canonical();
     }
 
-    __device__ __forceinline__ F operator+(F b) const {
+    AKITA_FP128_FN F operator+(F b) const {
         F r;
         W carry = 0;
         #pragma unroll
@@ -56,7 +62,7 @@ struct alignas(16) F {
         return r.finish(carry);
     }
 
-    __device__ __forceinline__ F operator-(F b) const {
+    AKITA_FP128_FN F operator-(F b) const {
         F r;
         W borrow = 0;
         #pragma unroll
@@ -75,7 +81,7 @@ struct alignas(16) F {
         return r;
     }
 
-    __device__ __forceinline__ F operator*(F b) const {
+    AKITA_FP128_FN F operator*(F b) const {
         U prod[8]{};
         #pragma unroll
         for (int i=0; i<4; ++i) {
@@ -103,6 +109,8 @@ struct alignas(16) F {
 
 static_assert(sizeof(F) == 16);
 
-__device__ __forceinline__ F fold(F a, F b, F r) { return a + (b-a)*r; }
+AKITA_FP128_FN F fold(F a, F b, F r) { return a + (b-a)*r; }
 
 } // namespace akita_sc
+
+#undef AKITA_FP128_FN

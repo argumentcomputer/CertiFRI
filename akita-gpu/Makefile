@@ -10,7 +10,7 @@ LIB := build/libakita_cuda.so
 CUDA := $(NVCC) --std=c++17 --expt-relaxed-constexpr -arch=$(ARCH) -lineinfo -O3 -Xcompiler=-Wall,-Wextra $(NVCCFLAGS)
 TEST_FLAGS := -std=c++17 -O2 -Wall -Wextra $(CXXFLAGS)
 
-.PHONY: cpu gpu corpus test-cpu scaled test-scaled
+.PHONY: cpu gpu corpus test-cpu scaled test-scaled q2 test-q2 test-q2-host
 
 cpu: $(CPU)
 gpu: $(GPU)
@@ -49,3 +49,18 @@ test-scaled: build/commitment_test build/fold_test
 test-cpu: cpu corpus build/arith_test
 	build/arith_test
 	$(CPU) $(CORPUS) 3 1
+
+# Independent opt-in quadratic primitives. The original prover links only $(LIB).
+q2: build/libakita_q2.so
+
+build/libakita_q2.so: q2.cu fp128.cuh | build
+	$(CUDA) -Xcompiler=-fPIC --shared q2.cu -o $@
+
+build/libakita_q2_host.so: q2.cu fp128.cuh | build
+	$(CXX) $(TEST_FLAGS) -Wno-unknown-pragmas -fPIC -shared -x c++ -DAKITA_Q2_HOST_ONLY q2.cu -o $@
+
+test-q2-host: build/libakita_q2_host.so
+	$(PYTHON) test_q2.py $<
+
+test-q2: build/libakita_q2.so
+	$(PYTHON) test_q2.py $<

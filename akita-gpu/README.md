@@ -181,6 +181,37 @@ compute-sanitizer --tool memcheck --error-exitcode 3 python3 test_sumcheck.py bu
 compute-sanitizer --tool racecheck --error-exitcode 3 python3 test_sumcheck.py build/libakita_cuda.so
 ```
 
+## Opt-in quadratic field and signed shell kernels
+
+[q2.cu](q2.cu) builds a separate library for the candidate arithmetic.
+The existing Rust prover and `libakita_cuda.so` keep their base-field
+transcript. The three synchronous calls operate on host buffers. Counts
+are in elements. An extension element stores two canonical 16-byte
+little-endian residues, real first, with `u² = 7`.
+
+* `akita_q2_fold(x,n,r,out,m)` interpolates adjacent extension elements
+  at one extension challenge. A missing last neighbor is zero and
+  `m = ceil(n/2)`.
+* `akita_q2_next(x,n,degree,out,m)` evaluates the compressed messages in
+  [OuterRound](../Cryptix/CertiAkita/OuterRound.lean) at supplied challenges.
+  Each record holds `claim,r,c0,c2,…,cd` for degree 2, 3 or 5.
+  The kernel restores the linear term. It requires `n = m*(degree+2)`.
+* `akita_q2_shell(x,n,d,out,m)` consumes `n` little-endian 64-byte digests.
+  It uses the four [shell profiles](../Cryptix/CertiAkita/ShellProfile.lean)
+  and writes `m = n*d` signed bytes, with −1 representing `p−1`.
+
+Use output only on status zero. Status 1 denotes bad geometry, 2 an
+invalid field element or rank, and 3 a runtime failure. These calls do
+not hash the transcript, check work nonces or construct an opening.
+The [Python oracle](test_q2.py) checks interpolation, explicit polynomial
+evaluation, colex ranks and high-bit boundaries using integer arithmetic.
+
+```sh
+make test-q2-host
+# On an idle CUDA device
+make test-q2 ARCH=sm_120
+```
+
 ## Original 14-variable commitment microbenchmark
 
 The separate [quickstart](quickstart.cu) computes the 256-byte commitment payload for

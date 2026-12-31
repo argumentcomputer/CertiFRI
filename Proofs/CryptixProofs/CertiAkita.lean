@@ -151,6 +151,10 @@ import CryptixProofs.CertiAkita.V7PinResidualAudit
 import CryptixProofs.CertiAkita.V7PinTestsAudit
 import CryptixProofs.CertiAkita.V7PcsPartAudit
 import CryptixProofs.CertiAkita.V7PcsStepAudit
+import CryptixProofs.CertiAkita.V7TailBalancedAudit
+import CryptixProofs.CertiAkita.V7TailReplayAudit
+import CryptixProofs.CertiAkita.V7TailSetAudit
+import CryptixProofs.CertiAkita.V7TailWordsAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

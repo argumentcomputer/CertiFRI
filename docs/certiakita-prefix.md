@@ -123,6 +123,40 @@ to row authentication, tensor and fold challenges, grinding and
 all the indices. An argument for independently supplied challenge
 banks cannot discharge those obligations by itself.
 
+### Evidence for the final query case
+
+The following Lean results build on the opening partition. They
+are checked separately from the exported admission theorem.
+
+* [Physical replay](../Proofs/CryptixProofs/CertiAkita/V7TailWordsProjection.lean)
+  uses a single final absorption and 24 squeeze calls. The low 28
+  bits of the first word check grinding. Each of 187 indices takes
+  the low bits of a separate 64-bit word, even at zero height.
+  Four words remain buffered. [The frame proof](../Proofs/CryptixProofs/CertiAkita/V7TailFrame.lean)
+  identifies this stream on the executed commitment and tensor state.
+* [Balanced projection](../Proofs/CryptixProofs/CertiAkita/V7TailBalancedCount.lean)
+  gives exactly `2^(12288 − 28 − 187h)` preimages per result at
+  height h at most 32. For a fixed accepting set of relative size
+  below θ, [the counting argument](../Proofs/CryptixProofs/CertiAkita/V7TailSetWords.lean)
+  gives at most `θ^187 / 2^28` for a uniform row of 24 digests.
+  [The sampled event](../Proofs/CryptixProofs/CertiAkita/V7TailSampled.lean)
+  hits this rare test on the actual row. The test ignores the
+  restored proof paths and the measured indices.
+* [The history bound](../Proofs/CryptixProofs/CertiAkita/V7TailPrice.lean)
+  gives at most `49 S / 256` for the query term if one fixed terminal
+  round and chain length suffice, with at most 100 recording reads.
+  [History.covers](../Proofs/CryptixProofs/CertiAkita/V7TailReplay.lean)
+  requires reconstruction of the terminal address and the entire
+  predicate on **every** possible counter row. The decoder can use
+  the recorded absorb inputs and the fixed complement. It cannot
+  choose the predicate after reading the target row.
+
+Reconstruction through the opening values, tensor draws and
+commitment loop remains open. Different possible history lengths
+also require a simultaneous proof or a summed budget. The single
+history estimate alone cannot be deducted from the full opening
+allowance.
+
 ## Address sizes and the processor
 
 With 62 circuits, width bound 1,264 and maximum log arity at most

@@ -554,7 +554,8 @@ pub fn send_sumcheck_poly(
     let next = eval_poly_coeffs(coeffs, alpha);
     debug_assert_eq!(
         coeffs[0] + coeffs.iter().copied().fold(Ext5::ZERO, |a, b| a + b),
-        claim
+        claim,
+        "inconsistent sumcheck claim"
     );
     (alpha, next)
 }

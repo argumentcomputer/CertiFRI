@@ -1329,7 +1329,7 @@ where
         }
     }
 
-    /// Canonical Protocol `v7-zk` inner-layer preset: `(lb=3, q=174, qpow=28)`.
+    /// Canonical Protocol `v7-zk` inner-layer preset: `(lb=3, q=187, qpow=28)`.
     pub fn inner_default() -> Self {
         Self::new(V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS)
     }
@@ -1349,7 +1349,7 @@ where
         self
     }
 
-    /// Canonical Protocol `v7-zk` Endpoint 1 preset: `(lb=4, q=130, qpow=28, 8-ary, lfp=8)`.
+    /// Canonical Protocol `v7-zk` Endpoint 1 preset: `(lb=4, q=136, qpow=28, 8-ary, lfp=8)`.
     pub fn ep1_default() -> Self {
         Self::new(V7_EP1_COMMIT_PARAMS, V7_EP1_FRI_PARAMS)
     }
@@ -1559,9 +1559,15 @@ mod tests {
         let default_zk = GoldilocksBlake2b512V7ZkConfig::ep1_default();
         assert!(default_zk.fixed_outer_shape());
         assert_eq!(default_zk.fri_params.num_queries, 136);
+        let inner = GoldilocksBlake2b512V7ZkConfig::inner_default();
+        assert_eq!(inner.fri_params.num_queries, 187);
+        assert_eq!(inner.fri_params.max_log_arity, 4);
+        assert_eq!(inner.fri_params.log_final_poly_len, 8);
         let lb4_zk = GoldilocksBlake2b512V7ZkConfig::inner_lb4_default();
+        assert_eq!(lb4_zk.fri_params.max_log_arity, 4);
+        assert_eq!(lb4_zk.fri_params.log_final_poly_len, 8);
         assert_eq!(lb4_zk.commitment_params.log_blowup, 4);
-        assert_eq!(lb4_zk.fri_params.num_queries, 140);
+        assert_eq!(lb4_zk.fri_params.num_queries, 142);
         let fp6_zk = GoldilocksBlake2b512V7ZkFp6Config::ep1_default();
         assert!(fp6_zk.fixed_outer_shape());
         let c0 = CircuitInputs {

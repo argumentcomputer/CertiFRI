@@ -2779,9 +2779,8 @@ mod tests {
         validate_air_zk_layout(&WhirParams::hop4_cdhz25_zk(34)).unwrap();
     }
 
-    #[test]
-    fn toy_banked_4ary_gkr_transparent_and_zk_seeded_roundtrip() {
-        let params = WhirParams {
+    fn toy_banked_params() -> WhirParams {
+        WhirParams {
             log_n: 11,
             num_cols: 20,
             initial_log_inv_rate: 3,
@@ -2791,7 +2790,12 @@ mod tests {
             ood_samples: 2,
             query_pow_bits: 4,
             queries: vec![12, 8, 6],
-        };
+        }
+    }
+
+    #[test]
+    fn toy_banked_4ary_gkr_transparent_and_zk_seeded_roundtrip() {
+        let params = toy_banked_params();
         let air = ToyBankedAir;
         let cols = ToyBankedAir::generate_valid_cols(11, 42);
 
@@ -2807,17 +2811,38 @@ mod tests {
         assert_eq!(zp1, zp2, "seeded ZK proof must be 100% bit-identical");
         assert_eq!(verify_air_zk(&air, &params, &zp1).unwrap().0, zr1);
 
-        // Negative control: corrupt AIR gate and LogUp multiset!
-        let mut bad_cols = cols.clone();
-        bad_cols[8][5] += Val::ONE;
-        let (bp, _, _) = prove_air_zk_seeded(&air, &params, &bad_cols, WhirBackend::Cpu, None, Some(&seed));
-        assert!(verify_air_zk(&air, &params, &bp).is_err());
+        // The verifier must reject a malformed proof in both build profiles.
+        let mut truncated = zp1;
+        assert!(truncated.pop().is_some());
+        assert!(verify_air_zk(&air, &params, &truncated).is_err());
+    }
 
-        let mut bad_lu = cols;
-        bad_lu[17][0] += Val::ONE;
-        bad_lu[17][4] -= Val::ONE;
-        let (blp, _, _) = prove_air_zk_seeded(&air, &params, &bad_lu, WhirBackend::Cpu, None, Some(&seed));
-        assert!(verify_air_zk(&air, &params, &blp).is_err());
+    // For invalid columns, a debug prover can stop at its internal sumcheck
+    // invariant before producing any bytes. The release prover reaches the
+    // verifier, which must independently reject the resulting proof.
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "inconsistent sumcheck claim"))]
+    fn toy_banked_4ary_gkr_bad_gate() {
+        let params = toy_banked_params();
+        let mut cols = ToyBankedAir::generate_valid_cols(11, 42);
+        cols[8][5] += Val::ONE;
+        let (proof, _, _) = prove_air_zk_seeded(
+            &ToyBankedAir, &params, &cols, WhirBackend::Cpu, None, Some(&[0x5A; 32]),
+        );
+        assert!(verify_air_zk(&ToyBankedAir, &params, &proof).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "inconsistent sumcheck claim"))]
+    fn toy_banked_4ary_gkr_bad_logup() {
+        let params = toy_banked_params();
+        let mut cols = ToyBankedAir::generate_valid_cols(11, 42);
+        cols[17][0] += Val::ONE;
+        cols[17][4] -= Val::ONE;
+        let (proof, _, _) = prove_air_zk_seeded(
+            &ToyBankedAir, &params, &cols, WhirBackend::Cpu, None, Some(&[0x5A; 32]),
+        );
+        assert!(verify_air_zk(&ToyBankedAir, &params, &proof).is_err());
     }
 
     #[test]

@@ -5,7 +5,9 @@ import Cryptix.CertiAkita.OuterDense
 # Small-table prover for the outer LogUp reduction
 
 For each layer the child columns use the same parent coordinates.
-The dense prover enumerates the remaining Boolean cube on each round.
+The prover enumerates the remaining Boolean cube on each round. Each
+suffix selects one subtree, so evaluating a column at one interpolation
+node across all suffixes visits at most the original column width.
 After reproducing the chain challenges, it appends the actual child
 evaluations and folds them at the verifier's new low-bit challenges.
 -/
@@ -30,6 +32,75 @@ theorem atChildren_fan (fan : Fan) (u : List Ext) (f : Nat → Node) :
 def summand (fan : Fan) (r : List Ext) (lam : Ext) (f : Nat → Node) (u : List Ext) :=
   equality r u * (atChildren fan u f).gate lam
 
+/-! ## Select the subtree determined by the Boolean suffix -/
+
+/-- Visit high bits first. A zero or one determines the next address
+bit before either subtree is evaluated. At a non-Boolean coordinate,
+both children are needed for the usual interpolation. -/
+def subtree : List Ext → (Nat → Node) → Nat → Node
+  | [], f, i => f i
+  | x :: xs, f, i =>
+    if x = 0 then subtree xs f (2*i)
+    else if x = 1 then subtree xs f (2*i+1)
+    else foldPair x (subtree xs f (2*i)) (subtree xs f (2*i+1))
+
+private theorem select_zero (a b : Node) : foldPair 0 a b = a := by
+  have e (x y : Ext) : (1-0)*x + 0*y = x := by
+    apply Ext.ext <;> simp <;> grind only
+  simp only [foldPair, e]
+
+private theorem select_one (a b : Node) : foldPair 1 a b = b := by
+  have e (x y : Ext) : (1-1)*x + 1*y = y := by
+    apply Ext.ext <;> simp <;> grind only
+  simp only [foldPair, e]
+
+private theorem subtree_cons (x : Ext) (xs : List Ext) (f : Nat → Node) (i : Nat) :
+    subtree (x :: xs) f i = foldPair x (subtree xs f (2*i)) (subtree xs f (2*i+1)) := by
+  rw [subtree]
+  split
+  · subst x; rw [select_zero]
+  · split
+    · subst x; rw [select_one]
+    · rfl
+
+private theorem subtree_snoc (xs : List Ext) (r : Ext) (f : Nat → Node) (i : Nat) :
+    subtree (xs ++ [r]) f i =
+      subtree xs (fun j => foldPair r (f (2*j)) (f (2*j+1))) i := by
+  induction xs generalizing i with
+  | nil => exact subtree_cons _ _ _ _
+  | cons x xs ih =>
+    rw [List.cons_append, subtree_cons, subtree_cons x xs, ih, ih]
+
+/-- In particular the index used at a leaf has the same low-bit-first
+interpretation as the original evaluation function. -/
+theorem subtree_eq (u : List Ext) (f : Nat → Node) :
+    subtree u.reverse f 0 = evaluate u f := by
+  induction u generalizing f with
+  | nil => rfl
+  | cons x xs ih => rw [List.reverse_cons, subtree_snoc, ih, evaluate]
+
+def fastChildren (fan : Fan) (u : List Ext) (f : Nat → Node) : Children :=
+  let xs := u.reverse
+  match fan with
+  | .two => .two (subtree xs (fun i => f (2*i)) 0) (subtree xs (fun i => f (2*i+1)) 0)
+  | .four => .four (subtree xs (fun i => f (4*i)) 0) (subtree xs (fun i => f (4*i+1)) 0)
+      (subtree xs (fun i => f (4*i+2)) 0) (subtree xs (fun i => f (4*i+3)) 0)
+
+theorem fastChildren_eq (fan : Fan) (u : List Ext) (f : Nat → Node) :
+    fastChildren fan u f = atChildren fan u f := by
+  cases fan <;> simp only [fastChildren, subtree_eq, atChildren]
+
+def fastMessage (fan : Fan) (n : Nat) (r : List Ext) (lam : Ext) (f : Nat → Node) :=
+  OuterRound.denseMessage fan.stage n fun u =>
+    equality r u * (fastChildren fan u f).gate lam
+
+/-- The entire callback is unchanged for every partial point and
+every incoming claim, including Boolean challenges at earlier rounds. -/
+theorem fastMessage_eq (fan : Fan) (n : Nat) (r : List Ext) (lam : Ext) (f : Nat → Node) :
+    fastMessage fan n r lam f = OuterRound.denseMessage fan.stage n (summand fan r lam f) := by
+  simp only [fastMessage, fastChildren_eq]
+  rfl
+
 def lookup (table : Array Node) (i : Nat) := table.getD i emptyLeaf
 
 /-- Reconstruct the final partial point from the actual serialized
@@ -48,9 +119,8 @@ def proveLayer? (fan : Fan) (n tries : Nat) (s : State) (table : Array Node) :
   if n < 256 ∧ s.point.length = n ∧ table.size = 2^(n+fan.bits) then do
     let link := mixLink fan s
     let lam ← draw? link
-    let f := summand fan s.point lam (lookup table)
     let (rounds,_) ← OuterRound.prove? fan.stage n tries link (mix lam s.node)
-      (OuterRound.denseMessage fan.stage n f)
+      (fastMessage fan n s.point lam (lookup table))
     finishLayer? fan n s table lam rounds.proof
   else none
 

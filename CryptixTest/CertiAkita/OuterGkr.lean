@@ -68,6 +68,33 @@ private def expected : State :=
 #guard OuterGkr.verify ctx 3 fixture (checkLeaf groups)
 #guard !OuterGkr.verify ctx 3 fixture (checkLeaf (groups.set! 0 []))
 
+-- Recompute the entire saved degree-five message with its original
+-- nonce, without repeating the search during every build.
+private def sameRound : Bool := Id.run do
+  let some start := start? ctx 3 ⟨36,396⟩ | return false
+  let some s := layer? .two 0 start (fixture.extract 32 160) | return false
+  let some lam := draw? (mixLink .four s) | return false
+  let f := lookup (groups.map (group ctx.alpha ctx.beta))
+  let msg := fastMessage .four 1 s.point lam f [] (mix lam s.node)
+  return msg.encode (le 4 339) == fixture.extract 160 324
+
+#guard sameRound
+
+-- Exercise every partial length, with zero/one and non-Boolean inputs
+-- on both sides of the interpolation node.
+private def sameMessages (fan : Fan) : Bool :=
+  let point : List Ext := [Ext.u,⟨3,1⟩,0,1]
+  let table := Array.ofFn (n := 2^(point.length+fan.bits)) fun i =>
+    (⟨⟨Fin.ofNat q (7*i.val+1),1⟩,⟨3,Fin.ofNat q i.val⟩⟩ : Node)
+  let f := lookup table
+  let fast := fastMessage fan point.length point Ext.u f
+  let dense := OuterRound.denseMessage fan.stage point.length (summand fan point Ext.u f)
+  [[], [Ext.u], [1,0], [0,1,Ext.u], [⟨4,5⟩,⟨2,1⟩,⟨0,7⟩]].all fun pre =>
+    decide (fast pre 1 = dense pre 1)
+
+#guard sameMessages .two
+#guard sameMessages .four
+
 private def rejects (bs : ByteArray) : Bool := (replay? ctx 3 bs).isNone
 private def flip (i : Nat) := fixture.set! i (fixture[i]! ^^^ 1)
 

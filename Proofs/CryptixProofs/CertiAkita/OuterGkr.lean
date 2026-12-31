@@ -335,4 +335,70 @@ theorem advance (fan : Fan) (r : List Ext) (lam : Ext) (f : ℕ → Node)
       OuterRound.cube g j (past ++ [x]) :=
   OuterRound.denseMessage_next fan.stage r.length _ past j h (lowDegree fan r lam f) x
 
+/-- The optimized callback has the same honest polynomial recurrence. -/
+theorem fast_advance (fan : Fan) (r : List Ext) (lam : Ext) (f : ℕ → Node)
+    (past : List Ext) (j : ℕ) (h : past.length + (j+1) = r.length) (x : Ext) :
+    let g := summand fan r lam f
+    let current := OuterRound.cube g (j+1) past
+    (fastMessage fan r.length r lam f past current).next current x =
+      OuterRound.cube g j (past ++ [x]) := by
+  rw [fastMessage_eq]
+  exact advance fan r lam f past j h x
+
+/-! ## Child-column lookups by the optimized evaluator -/
+
+namespace Cost
+
+/-- High bits select the base index of the remaining subtree before
+any arithmetic on children. The suffix here is given high bit first. -/
+theorem skip_suffix (suffix : List Bool) (u : List Ext) (f : ℕ → Node) (i : ℕ) :
+    subtree (suffix.map (fun b => if b then (1 : Ext) else 0) ++ u) f i =
+      subtree u f (suffix.foldl (fun j b => 2*j + b.toNat) i) := by
+  induction suffix generalizing i with
+  | nil => rfl
+  | cons b bs ih =>
+    cases b <;> simp [subtree, ih]
+
+/-- Count calls to the column function in `subtree`, with the same
+zero and one branches as the executable evaluator. -/
+def reads : List Ext → ℕ
+  | [] => 1
+  | x :: xs => if x = 0 then reads xs else if x = 1 then reads xs else 2 * reads xs
+
+/-- Add the column reads over the Boolean suffixes visited by `cube`. -/
+def cubeReads : ℕ → List Ext → ℕ
+  | 0, xs => reads xs.reverse
+  | j+1, xs => cubeReads j (xs ++ [0]) + cubeReads j (xs ++ [1])
+
+theorem reads_le (xs : List Ext) : reads xs ≤ 2^xs.length := by
+  induction xs with
+  | nil => exact le_rfl
+  | cons x xs ih =>
+    rw [reads, List.length_cons, pow_succ']
+    split <;> [skip; split] <;> omega
+
+theorem cubeReads_eq (j : ℕ) (xs : List Ext) :
+    cubeReads j xs = 2^j * reads xs.reverse := by
+  induction j generalizing xs with
+  | zero => simp [cubeReads]
+  | succ j ih =>
+    rw [cubeReads, ih, ih, pow_succ', mul_assoc, two_mul]
+    simp [reads]
+
+/-- One interpolation node per round on one child column costs at
+most n times the column width in leaf lookups. The number of nodes
+and columns is bounded by constants for both supported gate arities.
+This counts lookups only, excluding nonce search and hashing. -/
+theorem layer_reads (n : ℕ) (past : Fin n → List Ext)
+    (lengths : ∀ i, (past i).length = i.val) (sample : Fin n → Ext) :
+    (∑ i : Fin n, cubeReads (n-i.val-1) (past i ++ [sample i])) ≤ n * 2^n := by
+  refine (Finset.sum_le_sum (g := fun _ => 2^n) ?_).trans_eq (by simp)
+  intro i _
+  rw [cubeReads_eq]
+  refine (Nat.mul_le_mul_left _ (reads_le _)).trans_eq ?_
+  rw [← pow_add, List.length_reverse, List.length_append, lengths, List.length_singleton,
+    show n-i.val-1+(i.val+1) = n by omega]
+
+end Cost
+
 end Cryptix.CertiAkita.OuterGkr

@@ -34,3 +34,9 @@ root = "CryptixTest.CertiFRI.BenchFixedKeygen"
 name = "akita-outer-check"
 srcDir = "scripts"
 root = "CheckAkitaOuter"
+
+# Public Goldilocks multiplication and 16-bit range-bus integration test.
+[[lean_exe]]
+name = "akita-gkr-check"
+srcDir = "scripts"
+root = "CheckAkitaGkr"

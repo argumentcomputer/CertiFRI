@@ -7,8 +7,8 @@ use whir_prover::field_ext5::{
     val_from_le_bytes, val_to_le_bytes,
 };
 use whir_prover::gadgets::{
-    CoreChipAir, DOM_V7_VK, DOM_WHIR_TX_INIT, XOR_LUT_MACRO_ROWS, blake2b_compress_ref,
-    blake2b_domain_h0, digest64_to_pub_io_tuples, micro_vm_boundary_tuples,
+    CoreChipAir, DOM_V7_CLAIM, DOM_V7_VK, DOM_WHIR_TX_INIT, XOR_LUT_MACRO_ROWS,
+    blake2b_compress_ref, blake2b_domain_h0, digest64_to_pub_io_tuples, micro_vm_boundary_tuples,
     verify_air_trace_locally,
 };
 use whir_prover::hop3_v7_aggr_air::{
@@ -93,7 +93,7 @@ fn sample_point(len: usize, seed: u64) -> Vec<Ext5> {
 
 #[test]
 fn domain_tags_pairwise_distinct_and_disjoint_from_v7() {
-    let existing_v7: [&[u8; 16]; 15] = [
+    let existing_v7: [&[u8; 16]; 16] = [
         b"ix/v7/merkle/lf\0",
         b"ix/v7/merkle/nd\0",
         b"ix/v7/fs/abs/sg\0",
@@ -109,15 +109,20 @@ fn domain_tags_pairwise_distinct_and_disjoint_from_v7() {
         b"ix/v7zk/sqz/bt\0\0",
         b"ix/v7zk/vk/digs\0",
         b"ix/v7/vk/auth\0\0\0",
+        b"ix/v7/claim/dig\0",
     ];
     let mut seen: HashSet<[u8; 16]> = existing_v7.into_iter().copied().collect();
-    assert_eq!(seen.len(), 15);
+    assert_eq!(seen.len(), 16);
     for d in WhirDomain::ALL {
         let p = d.personal();
         assert!(seen.insert(p), "duplicate domain tag {:?}", p);
     }
-    assert_eq!(seen.len(), 25);
-    assert_eq!(whir_prover::gadgets::NUM_BLAKE2B_DOMAINS, 25);
+    assert_eq!(seen.len(), 26);
+    assert_eq!(whir_prover::gadgets::NUM_BLAKE2B_DOMAINS, 26);
+    assert_eq!(
+        whir_prover::gadgets::blake2b_domain_personal(DOM_V7_CLAIM),
+        *b"ix/v7/claim/dig\0"
+    );
 }
 
 #[test]
@@ -1130,7 +1135,7 @@ fn option_d2_shift_routing_and_eq_succ_identities() {
 #[test]
 fn whir_envelope_header_v2_codec_and_strict_512k_cap() {
     let vk = digest64_from_hex(AGGREGATION_V7_A_VK64_HEX);
-    let claim = hash_v7_domain(DOM_V7_VK, b"test-claims");
+    let claim = hash_v7_domain(DOM_V7_CLAIM, b"test-claims");
     let hdr = WhirEnvelopeHeaderV2::new(
         true,
         WhirEnvelopePreset::V7J,
@@ -3512,5 +3517,149 @@ fn p1_hop3_degree_wraparound_quotient_and_prep_bounds_rejected() {
         err_c3.contains("witness scalar tape exhausted")
             || err_c3.contains("witness Ext5 tape exhausted"),
         "Positive control prep_h = 4 must clear Phase 1 & Phase 2 cleanly: {err_c3}"
+    );
+}
+
+/// Red-Team A3 Soundness Regression Test:
+/// Verifies that framed `v7ClaimDigest64` under `DOM_V7_CLAIM` (`"ix/v7/claim/dig\0"`)
+/// distinguishes row-split collisions (`[[1,2],[3]]` vs `[[1],[2,3]]` vs `[[1,2,3]]`) and
+/// empty-row collisions (`[]` vs `[[]]`) BOTH in Rust `v7_claim_digest_64_from_claims` AND
+/// inside the `PROG_VERIFY_BATCH_V7` Phase 2 Micro-VM ROM!
+#[test]
+fn red_team_a3_hop3_framed_claim_digest_rejects_row_split_collision() {
+    use whir_prover::v7_wire::{
+        compute_v7_vk_digest_64, v7_claim_digest_64_from_claims, v7_claim_digest_64_from_row,
+    };
+
+    let compiled = build_prog_verify_batch_v7(false);
+    let c = V7KeyCircuit {
+        main_width: 1,
+        preprocessed_width: 0,
+        preprocessed_height: 0,
+        max_constraint_degree: 1,
+        lookup_group_size: 1,
+        lookup_prefix_len: 1,
+        nodes: vec![V7Node::Const(Val::ZERO)],
+        zeros: vec![0],
+        lookups: vec![],
+    };
+    assert_eq!(validate_v7_circuit(3, &c).unwrap(), 0);
+    let vk_digest_64 = compute_v7_vk_digest_64(&[c.clone()], &[0]);
+    let sys = DecodedV7System {
+        params: V7FriParams {
+            log_blowup: 3,
+            cap_height: 0,
+            log_final_poly_len: 2,
+            max_log_arity: 2,
+            num_queries: 2,
+            commit_pow_bits: 0,
+            query_pow_bits: 0,
+            stage_1_pinning: true,
+        },
+        vk_digest_64,
+        circuits: vec![c],
+        user_max_degrees: vec![0],
+        preprocessed_commit: None,
+        preprocessed_indices: vec![None],
+    };
+
+    let claims_a = vec![vec![Val::new(1), Val::new(2)], vec![Val::new(3)]];
+    let claims_b = vec![vec![Val::new(1)], vec![Val::new(2), Val::new(3)]];
+    let claims_c = vec![vec![Val::new(1), Val::new(2), Val::new(3)]];
+    let dig_a = v7_claim_digest_64_from_claims(&claims_a);
+    let dig_b = v7_claim_digest_64_from_claims(&claims_b);
+    let dig_c = v7_claim_digest_64_from_claims(&claims_c);
+    assert_ne!(dig_a, dig_b);
+    assert_ne!(dig_a, dig_c);
+    assert_ne!(dig_b, dig_c);
+    assert_eq!(
+        v7_claim_digest_64_from_row(&[Val::new(1), Val::new(2), Val::new(3)]),
+        dig_c
+    );
+    let dig_empty = v7_claim_digest_64_from_claims(&[]);
+    let dig_one_empty = v7_claim_digest_64_from_claims(&[vec![]]);
+    assert_ne!(dig_empty, dig_one_empty);
+
+    // Helper building Phase 1 + Phase 2 witness tape for a single shard carrying `wit_claims`,
+    // with `pub_io(4..7)` pinned to `pub_claim_dig`.
+    let build_prefix_with_claims =
+        |wit_claims: &[Vec<Val>], pub_claim_dig: &whir_prover::field_ext5::Digest64| {
+            let (mut pub_io, mut wit_s) =
+                build_hop3_p1_p2_prefix(&sys, &[true], &[Val::from_u64(2)]);
+            // Strip trailing `n_claims = 0, n_msgs = 0` from helper and append `wit_claims`, `n_msgs = 0`:
+            wit_s.truncate(wit_s.len() - 2);
+            wit_s.push(Val::from_u64(wit_claims.len() as u64));
+            for row in wit_claims {
+                wit_s.push(Val::from_u64(row.len() as u64));
+                wit_s.extend_from_slice(row);
+            }
+            wit_s.push(Val::ZERO); // n_msgs = 0
+            for k in 0..4u64 {
+                let w0 = pub_claim_dig[2 * k as usize];
+                let w1 = pub_claim_dig[2 * k as usize + 1];
+                pub_io.insert(
+                    4 + k,
+                    [w0 as u32, (w0 >> 32) as u32, w1 as u32, (w1 >> 32) as u32],
+                );
+            }
+            (pub_io, wit_s)
+        };
+
+    // Positive control 1: honest `claims_a = [[1,2],[3]]` pinned to `dig_a` clears Phase 2!
+    let (pub_ok_a, wit_ok_a) = build_prefix_with_claims(&claims_a, &dig_a);
+    let err_ok_a =
+        run_micro_vm(&compiled.prog, &pub_ok_a, &wit_ok_a, &[], compiled.mem_size, 1 << 19)
+            .expect_err("truncated Phase 3/4 witness tape should exhaust later");
+    assert!(
+        err_ok_a.contains("witness scalar tape exhausted")
+            || err_ok_a.contains("witness Ext5 tape exhausted"),
+        "Honest framed claims [[1,2],[3]] MUST clear Phase 2 cleanly: {err_ok_a}"
+    );
+
+    // Positive control 2: honest `claims_b = [[1],[2,3]]` pinned to `dig_b` clears Phase 2!
+    let (pub_ok_b, wit_ok_b) = build_prefix_with_claims(&claims_b, &dig_b);
+    let err_ok_b =
+        run_micro_vm(&compiled.prog, &pub_ok_b, &wit_ok_b, &[], compiled.mem_size, 1 << 19)
+            .expect_err("truncated Phase 3/4 witness tape should exhaust later");
+    assert!(
+        err_ok_b.contains("witness scalar tape exhausted")
+            || err_ok_b.contains("witness Ext5 tape exhausted"),
+        "Honest framed claims [[1],[2,3]] MUST clear Phase 2 cleanly: {err_ok_b}"
+    );
+
+    // Negative control 1 (A3 row-split collision):
+    // `pub_io` commits to `[[1,2],[3]]`, witness supplies `[[1],[2,3]]` (identical flat `[1,2,3]`!).
+    let (pub_bad_split, wit_bad_split) = build_prefix_with_claims(&claims_b, &dig_a);
+    let err_bad_split = run_micro_vm(
+        &compiled.prog,
+        &pub_bad_split,
+        &wit_bad_split,
+        &[],
+        compiled.mem_size,
+        1 << 19,
+    )
+    .expect_err("A3: row-split [[1],[2,3]] vs [[1,2],[3]] MUST be rejected by Hop 3 ROM!");
+    assert!(
+        !err_bad_split.contains("witness scalar tape exhausted")
+            && !err_bad_split.contains("witness Ext5 tape exhausted"),
+        "A3 row-split collision MUST trap explicitly in Phase 2 claim auth, not witness exhaustion: {err_bad_split}"
+    );
+
+    // Negative control 2 (empty row vs no rows):
+    // `pub_io` commits to `[]`, witness supplies `[[]]`.
+    let (pub_bad_empty, wit_bad_empty) = build_prefix_with_claims(&[vec![]], &dig_empty);
+    let err_bad_empty = run_micro_vm(
+        &compiled.prog,
+        &pub_bad_empty,
+        &wit_bad_empty,
+        &[],
+        compiled.mem_size,
+        1 << 19,
+    )
+    .expect_err("A3: [[]] vs [] MUST be rejected by Hop 3 ROM!");
+    assert!(
+        !err_bad_empty.contains("witness scalar tape exhausted")
+            && !err_bad_empty.contains("witness Ext5 tape exhausted"),
+        "A3 empty-row collision MUST trap explicitly in Phase 2 claim auth: {err_bad_empty}"
     );
 }

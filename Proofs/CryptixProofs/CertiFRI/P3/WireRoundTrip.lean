@@ -169,6 +169,22 @@ theorem decodeClaims_encodeClaims (cs : Array (Array Goldilocks)) (h : ClaimsWir
     decodeClaims (encodeClaims cs) = some cs :=
   run_mk (claims_inverts cs h [])
 
+/-- **Injectivity of canonical framed `Wire.encodeClaims`:**
+Distinct `ClaimsWireOk` claim tables (including distinct row-splits or empty rows)
+always produce distinct canonical bincode byte arrays. -/
+theorem encodeClaims_injective {cs1 cs2 : Array (Array Goldilocks)}
+    (h1 : ClaimsWireOk cs1) (h2 : ClaimsWireOk cs2)
+    (heq : encodeClaims cs1 = encodeClaims cs2) : cs1 = cs2 := by
+  have h := congrArg decodeClaims heq
+  rw [decodeClaims_encodeClaims cs1 h1, decodeClaims_encodeClaims cs2 h2] at h
+  exact Option.some.inj h
+
+/-- List-level injectivity of `Wire.encClaims` on `ClaimsWireOk` claim tables. -/
+theorem encClaims_injective {cs1 cs2 : Array (Array Goldilocks)}
+    (h1 : ClaimsWireOk cs1) (h2 : ClaimsWireOk cs2)
+    (heq : encClaims cs1 = encClaims cs2) : cs1 = cs2 :=
+  encodeClaims_injective h1 h2 (by unfold encodeClaims; rw [heq])
+
 /-! ## Batch messages -/
 
 /-- A batch message fits the wire format: its number of arguments fits a

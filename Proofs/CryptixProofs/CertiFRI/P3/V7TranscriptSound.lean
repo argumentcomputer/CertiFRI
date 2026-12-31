@@ -9,10 +9,10 @@ Protocol `v7` / `v7-zk` (`Cryptix.CertiFRI.P3.V7Transcript` and `Cryptix.CertiFR
 1. **RFC 7693 `BLAKE2b-512` domain separation (`Blake2bDomain`):**
    * `blake2bDomain_personalBytes_size_le_16`: every tag fits in the 16-byte
      RFC 7693 §2.5 `personal` field (no silent truncation).
-   * `blake2bDomain_initState_injective`: all 25 `Blake2bDomain` variants
+   * `blake2bDomain_initState_injective`: all 27 `Blake2bDomain` variants
      produce pairwise-distinct `Digest64` initial chaining states (kernel-checked
      with pure `decide`, zero `native_decide`).
-   * `blake2bDomain_personalBytes_injective`: all 25 `personal` byte strings
+   * `blake2bDomain_personalBytes_injective`: all 27 `personal` byte strings
      are pairwise distinct.
    * `v7_absorb_squeeze_domains_disjoint` and `whir_domains_disjoint`: absorb
      domains are disjoint from squeeze, Merkle, and verifying-key domains; `v7`
@@ -48,13 +48,13 @@ theorem blake2bDomain_personalBytes_size_le_16 (d : Blake2bDomain) :
     d.personalBytes.size ≤ 16 := by
   cases d <;> decide
 
-/-- Enumeration of all 26 `Blake2bDomain` variants for fast `List.Nodup` checking. -/
+/-- Enumeration of all 27 `Blake2bDomain` variants for fast `List.Nodup` checking. -/
 def allBlake2bDomains : List Blake2bDomain :=
   [.plain,
    .v7MerkleLeaf, .v7MerkleCompress,
    .v7TranscriptAbsorbSingle, .v7TranscriptSqueezeSingle,
    .v7TranscriptAbsorbBatch, .v7TranscriptSqueezeBatch,
-   .v7VerifyingKey, .v7VkAuth,
+   .v7VerifyingKey, .v7VkAuth, .v7Claim,
    .v7ZkMerkleLeaf, .v7ZkMerkleCompress,
    .v7ZkTranscriptAbsorbSingle, .v7ZkTranscriptSqueezeSingle,
    .v7ZkTranscriptAbsorbBatch, .v7ZkTranscriptSqueezeBatch,
@@ -81,7 +81,7 @@ private theorem inj_of_nodup_map {α β : Type} {f : α → β} :
     · exact absurd (List.mem_map.mpr ⟨a, ha', heq⟩) hnd.1
     · exact inj_of_nodup_map hnd.2 ha' hb' heq
 
-/-- All 25 `Blake2bDomain` variants produce pairwise-distinct RFC 7693
+/-- All 27 `Blake2bDomain` variants produce pairwise-distinct RFC 7693
 `BLAKE2b-512` initial chaining states (`Digest64`). -/
 theorem blake2bDomain_initState_injective :
     Function.Injective Blake2bDomain.initState := by
@@ -89,7 +89,7 @@ theorem blake2bDomain_initState_injective :
   exact inj_of_nodup_map allBlake2bDomains_initState_nodup
     (mem_allBlake2bDomains d1) (mem_allBlake2bDomains d2) h
 
-/-- All 25 `Blake2bDomain` variants have pairwise-distinct `personalBytes`. -/
+/-- All 27 `Blake2bDomain` variants have pairwise-distinct `personalBytes`. -/
 theorem blake2bDomain_personalBytes_injective :
     Function.Injective Blake2bDomain.personalBytes := by
   intro d1 d2 h
@@ -168,7 +168,8 @@ def Blake2bDomain.isV7 : Blake2bDomain → Bool
   | .v7TranscriptAbsorbBatch
   | .v7TranscriptSqueezeBatch
   | .v7VerifyingKey
-  | .v7VkAuth => true
+  | .v7VkAuth
+  | .v7Claim => true
   | _ => false
 
 /-- Predicate for ZK Protocol `v7-zk` domains. -/

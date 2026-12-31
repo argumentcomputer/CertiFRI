@@ -17,8 +17,8 @@ use crate::field_ext5::{
     two_adic_root, val_from_le_bytes,
 };
 use crate::gadgets::{
-    DOM_V7_ABS_BATCH, DOM_V7_MERKLE_COMPRESS, DOM_V7_MERKLE_LEAF, DOM_V7_SQZ_BATCH, DOM_V7_VK,
-    DOM_V7_VK_AUTH, blake2b_domain_personal,
+    DOM_V7_ABS_BATCH, DOM_V7_CLAIM, DOM_V7_MERKLE_COMPRESS, DOM_V7_MERKLE_LEAF, DOM_V7_SQZ_BATCH,
+    DOM_V7_VK, DOM_V7_VK_AUTH, blake2b_domain_personal,
 };
 use crate::wire::WireError;
 
@@ -47,16 +47,39 @@ pub fn compress_v7_pair(left: &Digest64, right: &Digest64) -> Digest64 {
     hash_v7_domain(DOM_V7_MERKLE_COMPRESS, &buf)
 }
 
-/// Computes canonical `v7ClaimDigest64 = V7_VK.hash(flattened_claims_u64_le)` matching
-/// `MultiStark.V7.PureVerifierV7.v7ClaimDigest64`.
-pub fn v7_claim_digest_64_from_claims(claims: &[Vec<Val>]) -> Digest64 {
-    let mut flat = Vec::new();
+/// Encodes `claims` into canonical framed little-endian bytes (byte-identical to canonical
+/// bincode `Vec<Vec<Val>>` and `Cryptix.CertiFRI.P3.Wire.encodeClaims`):
+/// `u64le(claims.len()) || concat_{row in claims} (u64le(row.len()) || concat_{v in row} u64le(v))`.
+pub fn encode_v7_claims_bytes(claims: &[Vec<Val>]) -> Vec<u8> {
+    let total_vals: usize = claims.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(8 * (1 + claims.len() + total_vals));
+    out.extend_from_slice(&(claims.len() as u64).to_le_bytes());
     for row in claims {
+        out.extend_from_slice(&(row.len() as u64).to_le_bytes());
         for &v in row {
-            flat.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
+            out.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
         }
     }
-    hash_v7_domain(DOM_V7_VK, &flat)
+    out
+}
+
+/// Computes canonical framed `v7ClaimDigest64 = DOM_V7_CLAIM.hash(encode_v7_claims_bytes(claims))`
+/// under RFC 7693 `personal = b"ix/v7/claim/dig\0"`, matching
+/// `Cryptix.CertiWHIR.Hop3Air.v7ClaimDigest64` and `MultiStark.V7.PureVerifierV7.v7ClaimDigest64`.
+pub fn v7_claim_digest_64_from_claims(claims: &[Vec<Val>]) -> Digest64 {
+    hash_v7_domain(DOM_V7_CLAIM, &encode_v7_claims_bytes(claims))
+}
+
+/// Computes canonical framed `v7ClaimDigest64` for a single claim row `row`:
+/// `u64le(1) || u64le(row.len()) || concat_{v in row} u64le(v)` under `DOM_V7_CLAIM`.
+pub fn v7_claim_digest_64_from_row(row: &[Val]) -> Digest64 {
+    let mut out = Vec::with_capacity(8 * (2 + row.len()));
+    out.extend_from_slice(&1u64.to_le_bytes());
+    out.extend_from_slice(&(row.len() as u64).to_le_bytes());
+    for &v in row {
+        out.extend_from_slice(&v.as_canonical_u64().to_le_bytes());
+    }
+    hash_v7_domain(DOM_V7_CLAIM, &out)
 }
 
 /// Constraint-graph node in a Protocol `v7` `System` (`PureVerifierV7.lean` / `multi-stark`).
@@ -2056,4 +2079,44 @@ pub fn verify_v7_batch_ref(
         return Err(err());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v7_claim_digest_framed_rejects_row_split_and_empty_row_collisions() {
+        let a = vec![vec![Val::new(1), Val::new(2)], vec![Val::new(3)]];
+        let b = vec![vec![Val::new(1)], vec![Val::new(2), Val::new(3)]];
+        let c = vec![vec![Val::new(1), Val::new(2), Val::new(3)]];
+        let d_a = v7_claim_digest_64_from_claims(&a);
+        let d_b = v7_claim_digest_64_from_claims(&b);
+        let d_c = v7_claim_digest_64_from_claims(&c);
+        assert_ne!(d_a, d_b, "row-split [[1,2],[3]] vs [[1],[2,3]] MUST NOT collide");
+        assert_ne!(d_a, d_c, "row-split [[1,2],[3]] vs [[1,2,3]] MUST NOT collide");
+        assert_ne!(d_b, d_c, "row-split [[1],[2,3]] vs [[1,2,3]] MUST NOT collide");
+
+        let d_empty = v7_claim_digest_64_from_claims(&[]);
+        let d_one_empty = v7_claim_digest_64_from_claims(&[vec![]]);
+        assert_ne!(d_empty, d_one_empty, "[] vs [[]] MUST NOT collide");
+
+        // Single-row helper matches 1-row claims digest identically.
+        assert_eq!(
+            v7_claim_digest_64_from_row(&[Val::new(1), Val::new(2), Val::new(3)]),
+            d_c
+        );
+
+        // Domain separation from DOM_V7_VK on identical preimage bytes.
+        let bytes_a = encode_v7_claims_bytes(&a);
+        assert_eq!(blake2b_domain_personal(DOM_V7_CLAIM), *b"ix/v7/claim/dig\0");
+        assert_ne!(d_a, hash_v7_domain(DOM_V7_VK, &bytes_a));
+
+        // Exact bincode Vec<Vec<u64>> framing layout check.
+        let mut expected = Vec::new();
+        for w in [2u64, 2, 1, 2, 1, 3] {
+            expected.extend_from_slice(&w.to_le_bytes());
+        }
+        assert_eq!(bytes_a, expected);
+    }
 }

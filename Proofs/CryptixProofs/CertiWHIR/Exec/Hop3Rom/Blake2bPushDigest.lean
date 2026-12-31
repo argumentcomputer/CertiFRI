@@ -3,7 +3,7 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bPushWord
 /-!
 # Certified BLAKE2b-512 Digest-Limbs Push Streamer (`Blake2bPushDigest`)
 
-Certifies `sub_b2_push_digest_limbs` (`87` instrs, `23021..23108`), which reads a 16-limb
+Certifies `sub_b2_push_digest_limbs` (`87` instrs, `23121..23208`), which reads a 16-limb
 64-byte BLAKE2b-512 digest (`DigestLimbsAt mem base d`) and streams all 64 little-endian
 bytes (`d.toBytes.data.toList`) into `B2StreamInv`.
 

@@ -3,7 +3,7 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bPushByte
 /-!
 # Certified BLAKE2b-512 32-bit LE Push Streamer (`Blake2bPushU32`)
 
-Certifies `vm_stdlib::sub_b2_push_u32_le` (`423` instrs, exact `469e747` PC `22206..22629`)
+Certifies `vm_stdlib::sub_b2_push_u32_le` (`423` instrs, PC `22306..22729`)
 across ALL 8 byte alignments (`biw = 0..7`) plus the `widx ∈ {15, 16}` unaligned fallback:
 
 - `exec_subB2PushU32Le`: appends `Wire.encU32 v` (`v < 2^32`) to `B2StreamInv`, touching ONLY
@@ -400,7 +400,7 @@ def emitPu32Unaligned (pushBytePc : Nat) : List VmInstr :=
   emitSetReg 1 0 ++ [ insStoreMem StdRam.S12 ] ++
   emitPushS12FourBytes pushBytePc ++ emitPopRaAndRet
 
-/-- Exact `vm_stdlib::sub_b2_push_u32_le` (`423` instrs, PC `22206..22629`). -/
+/-- Exact `vm_stdlib::sub_b2_push_u32_le` (`423` instrs, PC `22306..22729`). -/
 def emitSubB2PushU32Le (e pushBytePc : Nat) : List VmInstr :=
   emitPu32Dispatch e ++ emitPu32Biw0 e ++ emitPu32Biw1 ++ emitPu32Biw2 ++
   emitPu32Biw3 ++ emitPu32Biw4 ++ emitPu32Biw5 e ++ emitPu32Biw6 e ++
@@ -1973,7 +1973,7 @@ private theorem exec_pu32_biw7 {pc retPc sp domId v : Nat} {bs : List UInt8}
 
 /-! ## 4. Main Certified `sub_b2_push_u32_le` & Macro Theorems -/
 
-/-- **Certified `sub_b2_push_u32_le` (`423` instrs, exact `469e747` PC `22206..22629`):**
+/-- **Certified `sub_b2_push_u32_le` (`423` instrs, PC `22306..22729`):**
 Appends `Wire.encU32 v` (`v < 2^32`, passed in `ARG0`) to `B2StreamInv` at ANY byte alignment `biw = 0..7`
 and ANY buffer occupancy `widx = 0..16`, preserving all RAM outside `B2PushWordFootprint sp` (`< 224`)! -/
 theorem exec_subB2PushU32Le {pc pushBytePc flushPc zeroPc feed8Pc feed5Pc retPc sp domId v : Nat}

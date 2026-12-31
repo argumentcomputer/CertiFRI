@@ -153,6 +153,8 @@ pub enum Blake2bDomain {
     V7TranscriptSqueezeBatch,
     /// Protocol `v7` canonical verifying-key / constraint-graph digest.
     V7VerifyingKey,
+    /// Protocol `v7` framed public-claims digest (`"ix/v7/claim/dig\0"`).
+    V7Claim,
     /// Protocol `v7-zk` salted Merkle leaf row hashing.
     V7ZkMerkleLeaf,
     /// Protocol `v7-zk` Merkle internal 2-to-1 node compression.
@@ -184,6 +186,7 @@ impl Blake2bDomain {
             Self::V7TranscriptAbsorbBatch => *b"ix/v7/fs/abs/bt\0",
             Self::V7TranscriptSqueezeBatch => *b"ix/v7/fs/sqz/bt\0",
             Self::V7VerifyingKey => *b"ix/v7/vk/digest\0",
+            Self::V7Claim => *b"ix/v7/claim/dig\0",
             Self::V7ZkMerkleLeaf => *b"ix/v7zk/mrk/lf\0\0",
             Self::V7ZkMerkleCompress => *b"ix/v7zk/mrk/nd\0\0",
             Self::V7ZkTranscriptAbsorbSingle => *b"ix/v7zk/abs/sg\0\0",
@@ -1389,6 +1392,194 @@ where
     fn batch_row_budget(&self) -> Option<BatchRowBudget> {
         self.batch_row_budget
     }
+
+    fn commit_preprocessed_root_only_shared(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                crate::config::Domain<Self>,
+                std::sync::Arc<RowMajorMatrix<Val>>,
+                bool,
+            ),
+        >,
+    ) -> Option<crate::config::Com<Self>> {
+        let items: Vec<(TwoAdicMultiplicativeCoset<Val>, std::sync::Arc<RowMajorMatrix<Val>>)> =
+            evaluations
+                .map(|(domain, mat, _)| (domain.into_inner(), mat))
+                .collect();
+        if items.is_empty() {
+            return None;
+        }
+        Some(v7_stream_commit_root_only_shared(
+            &items,
+            self.commitment_params.log_blowup,
+            self.commitment_params.cap_height,
+        ))
+    }
+}
+
+#[inline]
+fn reverse_bits_len_usize(x: usize, bits: usize) -> usize {
+    if bits == 0 {
+        0
+    } else {
+        x.reverse_bits() >> (usize::BITS as usize - bits)
+    }
+}
+
+/// Coset-by-coset streaming Merkle commitment for Protocol `v7` preprocessed
+/// matrices (deduplicating shared `Arc` matrices and evaluating only one
+/// `1 / 2^log_blowup` coset at a time so `2^25 × 105` `lb=4` `Hop 2.5` VK
+/// generation runs in `~57 GiB` instead of `1.68 TiB`).
+///
+/// Produces a 100% bit-for-bit identical [`Commitment64`] to
+/// `TwoAdicFriPcs::commit` over `V7FieldMmcs` (`Blake2bDomain::V7MerkleLeaf` +
+/// `Blake2bDomain::V7MerkleCompress`).
+fn v7_stream_commit_root_only_shared(
+    items: &[(TwoAdicMultiplicativeCoset<Val>, std::sync::Arc<RowMajorMatrix<Val>>)],
+    log_blowup: usize,
+    cap_height: usize,
+) -> Commitment64 {
+    assert!(!items.is_empty());
+    let dft = Radix2DitParallel::<Val>::default();
+    let num_cosets = 1usize << log_blowup;
+
+    // 1. Deduplicate unique `(domain.shift(), Arc::as_ptr)` matrices and run IFFT ONCE each.
+    let mut unique_keys: Vec<(Val, usize)> = Vec::new();
+    let mut unique_coeffs: Vec<(RowMajorMatrix<Val>, Val, usize)> = Vec::new();
+    let mut item_to_unique: Vec<usize> = Vec::with_capacity(items.len());
+    for (domain, mat) in items {
+        let h = mat.height();
+        assert!(h.is_power_of_two(), "preprocessed height {h} must be power of two");
+        let log_h = log2_strict_usize(h);
+        let shift = Val::GENERATOR / domain.shift();
+        let key = (shift, std::sync::Arc::as_ptr(mat) as usize);
+        if let Some(pos) = unique_keys.iter().position(|&k| k == key) {
+            item_to_unique.push(pos);
+        } else {
+            let coeffs = dft.idft_batch(mat.as_ref().clone());
+            let idx = unique_coeffs.len();
+            unique_keys.push(key);
+            unique_coeffs.push((coeffs, shift, log_h));
+            item_to_unique.push(idx);
+        }
+    }
+
+    // 2. Group items by height descending (stable sort preserves original input order within ties,
+    //    matching `p3_merkle_tree::MerkleTree::new`).
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| core::cmp::Reverse(items[i].1.height()));
+    let max_h = items[order[0]].1.height();
+    let log_max_h = log2_strict_usize(max_h);
+    let max_lde_log_h = log_max_h + log_blowup;
+    let eff_cap_height = cap_height.min(max_lde_log_h);
+
+    let hash_group_rows = |group: &[usize],
+                           unique_evals: &[(RowMajorMatrix<Val>, usize)],
+                           h: usize|
+     -> Vec<Digest64> {
+        (0..h)
+            .into_par_iter()
+            .map(|j| {
+                let mut st = Blake2bDomain::V7MerkleLeaf.state();
+                let mut buf = [0u8; 256];
+                let mut pos = 0usize;
+                for &item_idx in group {
+                    let u = item_to_unique[item_idx];
+                    let row = unique_evals[u].0.row_slice(j).expect("row in bounds");
+                    for v in row.iter() {
+                        let b = v.as_canonical_u64().to_le_bytes();
+                        buf[pos..pos + 8].copy_from_slice(&b);
+                        pos += 8;
+                        if pos == buf.len() {
+                            st.update(&buf);
+                            pos = 0;
+                        }
+                    }
+                }
+                if pos > 0 {
+                    st.update(&buf[..pos]);
+                }
+                let h_out = st.finalize();
+                let mut raw = [0u8; 64];
+                raw.copy_from_slice(h_out.as_bytes());
+                bytes_to_digest64(&raw)
+            })
+            .collect()
+    };
+
+    let subtree_stop_h = if eff_cap_height > log_blowup {
+        1usize << (eff_cap_height - log_blowup)
+    } else {
+        1usize
+    };
+
+    // 3. Stream one coset `c in 0..num_cosets` at a time (`rev_c = reverse_bits_len(c, lb)`).
+    let mut coset_caps: Vec<Digest64> = Vec::with_capacity(num_cosets * subtree_stop_h);
+    for c in 0..num_cosets {
+        let r = reverse_bits_len_usize(c, log_blowup);
+        let unique_evals: Vec<(RowMajorMatrix<Val>, usize)> = unique_coeffs
+            .iter()
+            .map(|(coeffs, shift, log_h)| {
+                let g_lde = Val::two_adic_generator(log_h + log_blowup);
+                let coset_shift = *shift * g_lde.exp_u64(r as u64);
+                let evals = dft.coset_dft_batch(coeffs.clone(), coset_shift).inner;
+                (evals, *log_h)
+            })
+            .collect();
+
+        let tallest_end = order
+            .iter()
+            .take_while(|&&idx| items[idx].1.height() == max_h)
+            .count();
+        let mut cursor = tallest_end;
+        let mut layer = hash_group_rows(&order[..tallest_end], &unique_evals, max_h);
+
+        while layer.len() > subtree_stop_h {
+            let next_h = layer.len() / 2;
+            let inject_start = cursor;
+            while cursor < order.len() && items[order[cursor]].1.height() == next_h {
+                cursor += 1;
+            }
+            let inject_group = &order[inject_start..cursor];
+            if inject_group.is_empty() {
+                layer = (0..next_h)
+                    .into_par_iter()
+                    .map(|k| {
+                        Blake2bDomain::V7MerkleCompress
+                            .compress_words(&layer[2 * k], &layer[2 * k + 1])
+                    })
+                    .collect();
+            } else {
+                let row_digests = hash_group_rows(inject_group, &unique_evals, next_h);
+                layer = (0..next_h)
+                    .into_par_iter()
+                    .map(|k| {
+                        let parent = Blake2bDomain::V7MerkleCompress
+                            .compress_words(&layer[2 * k], &layer[2 * k + 1]);
+                        Blake2bDomain::V7MerkleCompress
+                            .compress_words(&parent, &row_digests[k])
+                    })
+                    .collect();
+            }
+        }
+        coset_caps.extend_from_slice(&layer);
+        drop(unique_evals);
+    }
+
+    // 4. Fold the `num_cosets` subtree roots up to `1 << eff_cap_height`.
+    let mut cap_layer = coset_caps;
+    let target_roots = 1usize << eff_cap_height;
+    while cap_layer.len() > target_roots {
+        let next_len = cap_layer.len() / 2;
+        cap_layer = (0..next_len)
+            .map(|k| {
+                Blake2bDomain::V7MerkleCompress
+                    .compress_words(&cap_layer[2 * k], &cap_layer[2 * k + 1])
+            })
+            .collect();
+    }
+    MerkleCap::new(cap_layer)
 }
 
 #[cfg(test)]
@@ -1446,6 +1637,7 @@ mod tests {
             Blake2bDomain::V7TranscriptAbsorbBatch,
             Blake2bDomain::V7TranscriptSqueezeBatch,
             Blake2bDomain::V7VerifyingKey,
+            Blake2bDomain::V7Claim,
             Blake2bDomain::V7ZkMerkleLeaf,
             Blake2bDomain::V7ZkMerkleCompress,
             Blake2bDomain::V7ZkTranscriptAbsorbSingle,
@@ -1454,6 +1646,7 @@ mod tests {
             Blake2bDomain::V7ZkTranscriptSqueezeBatch,
             Blake2bDomain::V7ZkVerifyingKey,
         ];
+        assert_eq!(Blake2bDomain::V7Claim.personal(), *b"ix/v7/claim/dig\0");
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
                 assert_ne!(
@@ -1682,6 +1875,79 @@ mod tests {
         let s1_6 = sys6.prove_stage_1(w6);
         let p6 = sys6.prove_one_shard(&pk6, &[], s1_6).expect("v7 fp6 prove");
         sys6.verify_one_shard(&[], &p6).expect("v7 fp6 verify");
+    }
+
+    #[test]
+    fn v7_stream_commit_root_only_shared_matches_pcs_commit() {
+        use std::sync::Arc;
+        use crate::system::SharedCircuitInputs;
+
+        let mk_mat = |h: usize, w: usize, seed: u64| -> RowMajorMatrix<Val> {
+            let vals: Vec<Val> = (0..(h * w))
+                .map(|i| Val::from_u64((i as u64).wrapping_mul(seed).wrapping_add(17)))
+                .collect();
+            RowMajorMatrix::new(vals, w)
+        };
+        let shared_tall = Arc::new(mk_mat(256, 7, 13));
+        let mid_mat = Arc::new(mk_mat(128, 4, 29));
+        let short_mat = Arc::new(mk_mat(32, 5, 43));
+
+        let mk_inputs = || {
+            let ci = |_w: usize| CircuitInputs {
+                main_width: 2,
+                preprocessed: None,
+                constraints: vec![Expr::main(0) - Expr::preprocessed(0)],
+                ext_constraints: vec![],
+                lookups: vec![],
+                lookup_group_size: 2,
+            };
+            vec![
+                SharedCircuitInputs { inputs: ci(7), preprocessed: Some(Arc::clone(&shared_tall)) },
+                SharedCircuitInputs { inputs: ci(7), preprocessed: Some(Arc::clone(&shared_tall)) },
+                SharedCircuitInputs { inputs: ci(7), preprocessed: Some(Arc::clone(&shared_tall)) },
+                SharedCircuitInputs { inputs: ci(7), preprocessed: Some(Arc::clone(&shared_tall)) },
+                SharedCircuitInputs { inputs: ci(4), preprocessed: Some(Arc::clone(&mid_mat)) },
+                SharedCircuitInputs { inputs: ci(5), preprocessed: Some(Arc::clone(&short_mat)) },
+                SharedCircuitInputs {
+                    inputs: CircuitInputs {
+                        main_width: 2,
+                        preprocessed: None,
+                        constraints: vec![],
+                        ext_constraints: vec![],
+                        lookups: vec![],
+                        lookup_group_size: 2,
+                    },
+                    preprocessed: None,
+                },
+            ]
+        };
+
+        for log_blowup in [3usize, 4] {
+            for cap_height in [0usize, 1, 2, 5] {
+                let cp = CommitmentParameters { log_blowup, cap_height };
+                let fp = FriParameters {
+                    log_final_poly_len: 0,
+                    max_log_arity: 1,
+                    num_queries: 16,
+                    commit_proof_of_work_bits: 0,
+                    query_proof_of_work_bits: 8,
+                };
+                let (ref_sys, _pk) = System::new_shared(
+                    GoldilocksBlake2b512V7Config::new(cp, fp),
+                    mk_inputs(),
+                );
+                let vk_sys = System::new_vk_only_shared(
+                    GoldilocksBlake2b512V7Config::new(cp, fp),
+                    mk_inputs(),
+                );
+                assert_eq!(
+                    vk_sys.preprocessed_commit, ref_sys.preprocessed_commit,
+                    "preprocessed_commit mismatch at lb={log_blowup} cap={cap_height}"
+                );
+                assert_eq!(vk_sys.vk_digest_64, ref_sys.vk_digest_64);
+                assert_eq!(vk_sys.preprocessed_indices, ref_sys.preprocessed_indices);
+            }
+        }
     }
 
     fn hex(bytes: &[u8]) -> String {

@@ -55,10 +55,10 @@ def inv256Ext5 : GoldilocksExt5 := GoldilocksExt5.embed inv256Base
 /-- `(2^32)^{-1}` embedded in `GoldilocksExt5`. -/
 def inv2_32Ext5 : GoldilocksExt5 := GoldilocksExt5.embed inv2_32Base
 
-/-- Number of frozen `BLAKE2b-512` 16-byte `personal` domains in `DomH0Lut(32)` (`0..24`). -/
-def numBlake2bDomains : Nat := 25
+/-- Number of frozen `BLAKE2b-512` 16-byte `personal` domains in `DomH0Lut(32)` (`0..25`). -/
+def numBlake2bDomains : Nat := 26
 
-/-- Map `DomH0Lut` domain ID (`0..24`, matching `gadgets.rs::DOM_*`) to `Blake2bDomain`. -/
+/-- Map `DomH0Lut` domain ID (`0..25`, matching `gadgets.rs::DOM_*`) to `Blake2bDomain`. -/
 def blake2bDomainOfId : Nat → Blake2bDomain
   | 0  => .whirTranscriptInit
   | 1  => .whirAbsorb
@@ -85,11 +85,20 @@ def blake2bDomainOfId : Nat → Blake2bDomain
   | 22 => .v7ZkTranscriptSqueezeBatch
   | 23 => .v7ZkVerifyingKey
   | 24 => .v7VkAuth
+  | 25 => .v7Claim
   | _  => .whirTranscriptInit
 
 /-- Exact RFC 7693 `BLAKE2b-512` initial chaining state `H0` (`8` `UInt64` words) for `domId`. -/
 def blake2bDomainH0 (domId : Nat) : Digest64 :=
   (blake2bDomainOfId domId).initState
+
+/-- Domain ID `25` (`DOM_V7_CLAIM`) maps to `Blake2bDomain.v7Claim`. -/
+theorem blake2bDomainOfId_v7Claim : blake2bDomainOfId 25 = .v7Claim := rfl
+
+/-- All `26` `DomH0Lut(32)` active domain IDs (`0..25`) map to pairwise-distinct `Blake2bDomain`s. -/
+theorem blake2bDomainOfId_table_nodup :
+    ((List.range numBlake2bDomains).map blake2bDomainOfId).Nodup := by
+  decide
 
 /-- RFC 7693 `BLAKE2b-512` base parameter word `IV[0] ^ 0x0101_0040`. -/
 def blake2bH0BaseW0 : UInt64 := iv.w0 ^^^ 0x01010040
@@ -769,7 +778,7 @@ def msgScheduleLeaves (q : Fin 4) (alphaLu betaBus : GoldilocksExt5)
 
 /-- Multilinear `DomH0Lut(32)` tuple `(dom_id, h6_lo, h6_hi, h7_lo, h7_hi)` evaluated from
 `xHi[0..4]` (`whir-d2-interface-spec.md` §7 + `#1242` fix).
-Every entry `d ∈ 0..31` maps `domD := if d < 24 then d else 0` to genuine
+Every entry `d ∈ 0..31` maps `domD := if d < numBlake2bDomains then d else 0` to genuine
 `(domD, lo32(H0[6]), hi32(H0[6]), lo32(H0[7]), hi32(H0[7]))`, so ZERO forged `(0,0,0,0,0)`
 tuple can ever be supplied by `s_Lut`! -/
 def domH0LutTuple {EF : Type} [FieldOps EF] (xHi : Array EF) : EF × EF × EF × EF × EF :=

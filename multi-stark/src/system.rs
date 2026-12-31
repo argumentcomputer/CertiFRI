@@ -576,6 +576,97 @@ impl<SC: ProofConfig> System<SC> {
         Self::new_inner_shared(config, inputs, true)
     }
 
+    /// Verifier-only / VK-only variant of [`Self::new_shared`] that computes
+    /// the exact preprocessed Merkle commitment without constructing or
+    /// retaining a [`ProverKey`] or full blowup LDEs.
+    pub fn new_vk_only_shared(
+        config: SC,
+        inputs: impl IntoIterator<Item = SharedCircuitInputs<Val<SC>>>,
+    ) -> Self {
+        let _timer = crate::prover::PhaseTimer::start("system_setup_vk_only");
+        let (is_zk, max_quotient_degree, min_zk_height) = validate_config_for_setup(&config);
+        let pcs = config.pcs();
+        let params = extension_params::<SC>();
+
+        let mut circuits = vec![];
+        let mut preprocessed_indices = vec![];
+        let mut next_preprocessed_index = 0usize;
+        let mut shared_prep = vec![];
+
+        let mut prep_iter = inputs.into_iter().enumerate().filter_map(|(i, input)| {
+            let SharedCircuitInputs {
+                inputs: input,
+                preprocessed: shared,
+            } = input;
+            let (circuit, preprocessed) = match shared {
+                Some(shared) => {
+                    assert!(
+                        input.preprocessed.is_none(),
+                        "circuit {i}: both an owned and a shared preprocessed matrix"
+                    );
+                    let circuit = compile_circuit_spec(
+                        i,
+                        input,
+                        (shared.width(), shared.height()),
+                        &params,
+                        is_zk,
+                        max_quotient_degree,
+                        min_zk_height,
+                    );
+                    (
+                        circuit,
+                        Some(share_preprocessed_arc(&mut shared_prep, shared)),
+                    )
+                }
+                None => {
+                    let (circuit, preprocessed) = compile_circuit_input(
+                        i,
+                        input,
+                        &params,
+                        is_zk,
+                        max_quotient_degree,
+                        min_zk_height,
+                    );
+                    let preprocessed = preprocessed
+                        .map(|matrix| share_preprocessed_matrix(&mut shared_prep, matrix));
+                    (circuit, preprocessed)
+                }
+            };
+
+            let item = if let Some(preprocessed) = preprocessed {
+                preprocessed_indices.push(Some(next_preprocessed_index));
+                next_preprocessed_index += 1;
+                let domain = pcs.natural_domain_for_degree(preprocessed.height());
+                Some((domain, preprocessed, false))
+            } else {
+                preprocessed_indices.push(None);
+                None
+            };
+            circuits.push(circuit);
+            item
+        });
+
+        let preprocessed_commit = {
+            let _timer = crate::prover::PhaseTimer::start("system_preprocessed_commit_vk_only");
+            config.commit_preprocessed_root_only_shared(&mut prep_iter)
+        };
+        for _ in prep_iter {}
+        drop(shared_prep);
+
+        let (vk_digest, vk_digest_64) = compute_vk_digests_for_version::<Val<SC>, SC::Challenge>(
+            &circuits,
+            config.protocol_version(),
+        );
+        Self {
+            config,
+            circuits,
+            preprocessed_commit,
+            preprocessed_indices,
+            vk_digest,
+            vk_digest_64,
+        }
+    }
+
     fn new_with_optional_env_cache(
         config: SC,
         inputs: impl IntoIterator<Item: Into<CircuitInputs<Val<SC>>>>,

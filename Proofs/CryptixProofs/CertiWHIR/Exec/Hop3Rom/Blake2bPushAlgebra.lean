@@ -6,10 +6,10 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bCore
 Certifies the core byte/word/field/digest streaming push subroutines of `vm_stdlib.rs`
 (exact `469e747` bytecode) under `B2StreamInv`:
 
-1. `sub_b2_push_byte` (`104` instrs, `21866..21970`) → appends `[UInt8.ofNat b]`.
-2. `sub_b2_push_u32_word` (`223` instrs, `21970..22193`) → appends `Wire.encU64 (lo + 2^32 * hi)`.
-3. `sub_b2_push_val` (`13` instrs, `22193..22206`) → appends `Wire.encFelt a`.
-4. `sub_b2_push_digest_limbs` (`87` instrs, `23021..23108`) → appends `d.toBytes.data.toList`.
+1. `sub_b2_push_byte` (`104` instrs, `21966..22070`) → appends `[UInt8.ofNat b]`.
+2. `sub_b2_push_u32_word` (`223` instrs, `22070..22293`) → appends `Wire.encU64 (lo + 2^32 * hi)`.
+3. `sub_b2_push_val` (`13` instrs, `22293..22306`) → appends `Wire.encFelt a`.
+4. `sub_b2_push_digest_limbs` (`87` instrs, `23121..23208`) → appends `d.toBytes.data.toList`.
 5. Macros `emitB2PushValImm` / `emitB2PushValAddr` / `emitB2PushByteImm`.
 
 All push subroutines touch ONLY `B2PushFootprint sp` (addresses `< 224`), so they preserve
@@ -469,7 +469,7 @@ theorem digest64_toBytes_eq_encU64s (d : Digest64) :
 
 /-! ## 3. Exact `469e747` Bytecode Emitters for Push Subroutines -/
 
-/-- Exact `vm_stdlib::sub_b2_push_byte` (`104` instrs, PC `21866..21970`). -/
+/-- Exact `vm_stdlib::sub_b2_push_byte` (`104` instrs, PC `21966..22070`). -/
 def emitSubB2PushByte (entryPc flushPc : Nat) : List VmInstr :=
   let noflushPc := entryPc + 41
   let resetMulPc := entryPc + 74
@@ -536,7 +536,7 @@ def emitPuwUnalignedLimb (limb pushBytePc : Nat) : List VmInstr :=
   simp only [List.length_append, emitSetReg_ne0_len (by decide : 1 ≠ 0), emitPushS12FourBytes_length]
   rfl
 
-/-- Exact `vm_stdlib::sub_b2_push_u32_word` (`223` instrs, PC `21970..22193`). -/
+/-- Exact `vm_stdlib::sub_b2_push_u32_word` (`223` instrs, PC `22070..22293`). -/
 def emitSubB2PushU32Word (entryPc flushPc pushBytePc : Nat) : List VmInstr :=
   let slowPc := entryPc + 21
   let align4Pc := entryPc + 65
@@ -593,7 +593,7 @@ def emitSubB2PushU32Word (entryPc flushPc pushBytePc : Nat) : List VmInstr :=
     emitPushRa_len, emitPopRaAndRet_len, emitPuwUnalignedLimb_length]
   rfl
 
-/-- Exact `vm_stdlib::sub_b2_push_val` (`13` instrs, PC `22193..22206`). -/
+/-- Exact `vm_stdlib::sub_b2_push_val` (`13` instrs, PC `22293..22306`). -/
 def emitSubB2PushVal (pushU32WordPc : Nat) : List VmInstr :=
   emitSetReg 1 0 ++
   [ insLoadMem Ram.ARG0, insSplitU64 splitModeU32, insMovFromR0 2,
@@ -603,7 +603,7 @@ def emitSubB2PushVal (pushU32WordPc : Nat) : List VmInstr :=
 @[simp] theorem emitSubB2PushVal_length (p : Nat) : (emitSubB2PushVal p).length = 13 := by
   unfold emitSubB2PushVal; simp only [List.length_append, emitSetReg_ne0_len (by decide : 1 ≠ 0)]; rfl
 
-/-- Exact `vm_stdlib::sub_b2_push_digest_limbs` (`87` instrs, PC `23021..23108`). -/
+/-- Exact `vm_stdlib::sub_b2_push_digest_limbs` (`87` instrs, PC `23121..23208`). -/
 def emitSubB2PushDigestLimbs (entryPc pushU32WordPc : Nat) : List VmInstr :=
   let loopPc := entryPc + 28
   let donePc := entryPc + 77

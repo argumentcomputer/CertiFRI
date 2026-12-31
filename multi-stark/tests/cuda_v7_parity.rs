@@ -44,16 +44,16 @@ fn words_to_ext5(w: [u64; 5]) -> ExtVal5 {
 
 #[test]
 fn v7_cuda_domain_tags_and_blake2b_init_states_match_spec() {
-    assert_eq!(V7CudaDomain::ALL.len(), 15);
+    assert_eq!(V7CudaDomain::ALL.len(), 16);
     assert_eq!(V7_DIGEST_WORDS, 8);
     assert_eq!(V7_DIGEST_BYTES, 64);
     assert_eq!(V7_CUDA_ZK_LEAF_SALT_BYTES, 64);
     assert_eq!(V7_CUDA_ZK_LEAF_SALT_BYTES, V7_ZK_LEAF_SALT_BYTES);
     assert_eq!(&V7_CUDA_ZK_SALT_PERSONAL, b"ix/v7zk/salt\0\0\0\0");
 
-    // Exact table of all 15 RFC 7693 personal tags pinned against
+    // Exact table of all 16 RFC 7693 personal tags pinned against
     // `domain_blake2b.rs` and `cuda/blake2b512.cuh`.
-    let expected: [(V7CudaDomain, Blake2bDomain, [u8; 16]); 15] = [
+    let expected: [(V7CudaDomain, Blake2bDomain, [u8; 16]); 16] = [
         (V7CudaDomain::Plain, Blake2bDomain::Plain, [0u8; 16]),
         (
             V7CudaDomain::V7MerkleLeaf,
@@ -124,6 +124,11 @@ fn v7_cuda_domain_tags_and_blake2b_init_states_match_spec() {
             V7CudaDomain::V7ZkVerifyingKey,
             Blake2bDomain::V7ZkVerifyingKey,
             *b"ix/v7zk/vk/digs\0",
+        ),
+        (
+            V7CudaDomain::V7Claim,
+            Blake2bDomain::V7Claim,
+            *b"ix/v7/claim/dig\0",
         ),
     ];
 

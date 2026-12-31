@@ -3,13 +3,10 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bCore
 /-!
 # Certified Fast-Path `Val`-Slice `BLAKE2b-512` Hasher (`sub_b2_hash_val_slice`)
 
-Certifies `vm_stdlib.rs::emit_sub_b2_hash_val_slice` (`295` instrs, exact `469e747` bytecode
-at PC `23184..23479`), proving that ANY accepting execution hashes `mem[base .. base + n - 1]`
+Certifies `vm_stdlib.rs::emit_sub_b2_hash_val_slice` (`295` instrs, exact bytecode
+at PC `23284..23579`), proving that ANY accepting execution hashes `mem[base .. base + n - 1]`
 under `blake2bDomainH0 domId` into `RET0` with exact RFC 7693 equality:
 `tape.b2Table (st1.mem Ram.RET0).c0.toNat = Blake2b.hashWithInit (blake2bDomainH0 domId) (pushValsBytes vals)`.
-
-Immediate corollary (`exec_subB2HashValSlice_v7ClaimDigest64`): when `domId = 16` (`DOM_V7_VK`)
-and `vals = claims.toList.flatMap Array.toList`, `RET0` equals `Hop3Air.v7ClaimDigest64 claims`!
 -/
 
 set_option autoImplicit false
@@ -1439,33 +1436,6 @@ theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldiloc
   · intro a ha
     have hne : a ≠ Ram.RET0 := fun h => ha (by simp [HvsFootprint, h])
     rw [hqd5, hsd4_eq.2, memWrite_ne hne, hEFr a ha]
-
-/-- **Phase 2 Direct Claim-Digest Corollary (`exec_subB2HashValSlice_v7ClaimDigest64`):**
-Calling `sub_b2_hash_val_slice` with `ARG0 = 16` (`DOM_V7_VK`) on flattened shard claims
-stored at `base` yields `tape.b2Table (st1.mem Ram.RET0).c0.toNat = v7ClaimDigest64 claims`! -/
-theorem exec_subB2HashValSlice_v7ClaimDigest64 {pc retPc base : Nat}
-    {claims : Array (Array Goldilocks)}
-    (hret : retPc < Goldilocks.order) (hpcOrd : pc + 295 < Goldilocks.order)
-    (hlen : 8 * (claims.toList.flatMap Array.toList).length < 2 ^ 32)
-    (hbaseOrd : base + (claims.toList.flatMap Array.toList).length + 16 < Goldilocks.order)
-    (hbaseDisj : ∀ i < (claims.toList.flatMap Array.toList).length, ¬ HvsFootprint (base + i))
-    (hcode : CodeAt prog pc (emitSubB2HashValSlice pc)) :
-    ExecLeadsP prog pubIo memSize tape pc retPc
-      (fun st => st.r3 = Goldilocks.ofNat retPc ∧
-        st.mem Ram.ARG0 = GoldilocksExt5.embed (Goldilocks.ofNat 16) ∧
-        st.mem Ram.ARG1 = GoldilocksExt5.embed (Goldilocks.ofNat base) ∧
-        st.mem Ram.ARG2 = GoldilocksExt5.embed (Goldilocks.ofNat (claims.toList.flatMap Array.toList).length) ∧
-        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 26 * ((claims.toList.flatMap Array.toList).length / 16 + 2)) + 8 < Goldilocks.order ∧
-        (∀ i (hi : i < (claims.toList.flatMap Array.toList).length),
-          (st.mem (base + i)).c0 = (claims.toList.flatMap Array.toList)[i]'hi))
-      (fun st0 st1 =>
-        tape.b2Table (st1.mem Ram.RET0).c0.toNat = v7ClaimDigest64 claims ∧
-        st1.r3 = st0.r3 ∧
-        MemAgreeOn (fun a => ¬ HvsFootprint a) st0.mem st1.mem) :=
-  execLeadsP_conseq
-    (exec_subB2HashValSlice (domId := 16) hret hpcOrd (by decide) hlen hbaseOrd hbaseDisj hcode)
-    (fun _ h => h)
-    (fun _ _ _ ⟨hDig, hr3, hFr⟩ => ⟨by rw [hDig, v7ClaimDigest64_eq_pushValsBytes], hr3, hFr⟩)
 
 end HashValSliceProof
 

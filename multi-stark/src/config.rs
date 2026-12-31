@@ -496,6 +496,30 @@ pub trait ProofConfig {
         }))
     }
 
+    /// Commitment-only variant of [`Self::commit_preprocessed_shared`] for
+    /// verifier-only / verifying-key setup (`keep_prover_key = false`).
+    ///
+    /// Backends that can stream coset evaluations (e.g. CPU Protocol `v7`
+    /// `GoldilocksV7Config`) override this to compute the exact bit-for-bit
+    /// identical Merkle cap without materializing full blowup LDEs or cloning
+    /// shared `Arc` matrices.
+    fn commit_preprocessed_root_only_shared(
+        &self,
+        evaluations: &mut dyn Iterator<
+            Item = (
+                Domain<Self>,
+                std::sync::Arc<p3_matrix::dense::RowMajorMatrix<Val<Self>>>,
+                bool,
+            ),
+        >,
+    ) -> Option<Com<Self>>
+    where
+        Self: Sized,
+    {
+        self.commit_preprocessed_shared(evaluations)
+            .map(|(commit, _data)| commit)
+    }
+
     /// Commit deterministic main-trace sources from a streaming iterator.
     ///
     /// Each item is `(domain, trace_source, retain_1x_for_lookups)`, where

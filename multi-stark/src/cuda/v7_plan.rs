@@ -85,11 +85,12 @@ pub enum V7CudaDomain {
     V7ZkTranscriptAbsorbBatch = 12,
     V7ZkTranscriptSqueezeBatch = 13,
     V7ZkVerifyingKey = 14,
+    V7Claim = 15,
 }
 
 impl V7CudaDomain {
-    /// All 15 domain tags in exact C-ABI numeric order (`0..15`).
-    pub const ALL: [Self; 15] = [
+    /// All 16 domain tags in exact C-ABI numeric order (`0..16`).
+    pub const ALL: [Self; 16] = [
         Self::Plain,
         Self::V7MerkleLeaf,
         Self::V7MerkleCompress,
@@ -105,6 +106,7 @@ impl V7CudaDomain {
         Self::V7ZkTranscriptAbsorbBatch,
         Self::V7ZkTranscriptSqueezeBatch,
         Self::V7ZkVerifyingKey,
+        Self::V7Claim,
     ];
 
     /// Converts a canonical Rust [`Blake2bDomain`] to its C-ABI enum value.
@@ -127,6 +129,7 @@ impl V7CudaDomain {
             Blake2bDomain::V7ZkTranscriptAbsorbBatch => Self::V7ZkTranscriptAbsorbBatch,
             Blake2bDomain::V7ZkTranscriptSqueezeBatch => Self::V7ZkTranscriptSqueezeBatch,
             Blake2bDomain::V7ZkVerifyingKey => Self::V7ZkVerifyingKey,
+            Blake2bDomain::V7Claim => Self::V7Claim,
         }
     }
 
@@ -150,6 +153,7 @@ impl V7CudaDomain {
             Self::V7ZkTranscriptAbsorbBatch => Blake2bDomain::V7ZkTranscriptAbsorbBatch,
             Self::V7ZkTranscriptSqueezeBatch => Blake2bDomain::V7ZkTranscriptSqueezeBatch,
             Self::V7ZkVerifyingKey => Blake2bDomain::V7ZkVerifyingKey,
+            Self::V7Claim => Blake2bDomain::V7Claim,
         }
     }
 

@@ -28,6 +28,11 @@ import CryptixTest.CertiAkita.OuterHash
 import CryptixTest.CertiAkita.OuterV2
 import CryptixTest.CertiAkita.OuterV2Table
 import CryptixTest.CertiAkita.OuterV2Cache
+import CryptixTest.CertiAkita.Air
+import CryptixTest.CertiAkita.AirDisclosure
+import CryptixTest.CertiAkita.AirLeaf
+import CryptixTest.CertiAkita.AirGates
+import CryptixTest.CertiAkita.HashPrefix
 
 /-!
 # CertiAkita transcript, retry and encoding checks

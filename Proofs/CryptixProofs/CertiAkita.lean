@@ -10,6 +10,7 @@ import CryptixProofs.CertiAkita.OuterDense
 import CryptixProofs.CertiAkita.OuterPinned
 import CryptixProofs.CertiAkita.AuditOuter
 import CryptixProofs.CertiAkita.AuditGkrV2
+import CryptixProofs.CertiAkita.AuditAir
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -59,6 +60,10 @@ in one oracle game with a single residual for an incorrect leaf.
 `fixed_table_64` discharges that residual by direct evaluation.
 `Pinned.false_header_128` binds the claimed public value and root
 denominator in the 32-group verifier. See `AuditGkrV2`.
+`OuterAir.verify_reduction` carries that leaf and the row gates through
+the AIR and column challenges, retaining one packed-opening error.
+`OuterAir.Disclosure.public_bound` isolates acceptance of a second
+grid at the actual fp128 commitment. See `AuditAir` for statement locks.
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.
 -/

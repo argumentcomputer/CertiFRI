@@ -40,3 +40,9 @@ root = "CheckAkitaOuter"
 name = "akita-gkr-check"
 srcDir = "scripts"
 root = "CheckAkitaGkr"
+
+# Full public 512-row multiplication trace and commitment check.
+[[lean_exe]]
+name = "akita-air-check"
+srcDir = "scripts"
+root = "CheckAkitaAir"

@@ -25,6 +25,10 @@ import Cryptix.CertiAkita.OuterV2Fast
 import Cryptix.CertiAkita.OuterV2Generate
 import Cryptix.CertiAkita.OuterV2Cost
 import Cryptix.CertiAkita.OuterV2Pinned
+import Cryptix.CertiAkita.AirExample
+import Cryptix.CertiAkita.AirPublicProver
+import Cryptix.CertiAkita.AirCost
+import Cryptix.CertiAkita.AirRequest
 
 /-!
 # CertiAkita
@@ -71,8 +75,13 @@ G operations and chaining digests for a byte string.
 public polynomial. The opt-in `OuterGkr.V2` verifier adds work to the mixing
 and folding draws. It supports direct public leaf evaluation and an
 incremental prover. `OuterGkr.V2.Pinned` checks a variable public
-claim on 32 fixed groups. No Ix statement or production PCS is
-accepted here.
+claim on 32 fixed groups.
+
+`OuterAir` combines the GKR leaf and fourteen Goldilocks multiplication
+gates, then batches 32 column evaluations to one packed opening.
+`OuterAir.Disclosure` rechecks the 14-variable Akita commitment and
+evaluation using **all** 16,384 trace cells. Use this backend only for
+public inputs. The Ix application and a succinct PCS remain open.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,
 first opening, first challenge draw, fold algebra and full wire framing.

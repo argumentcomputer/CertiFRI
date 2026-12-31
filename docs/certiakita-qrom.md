@@ -1,8 +1,11 @@
 # CertiAkita and the 128-bit QROM proof target
 
-See the [fixed-key v7 comparison](certiakita-v7-route-a.md) for the
-latest conditional bound, the exact deployed schedule checks and the
-distinction between the physical verifier and the finite oracle model.
+See the [physical v7 theorem](certiakita-physical.md) for the exact
+byte-oracle reduction, the simultaneous sampler bound and the remaining
+live-batch premise. The [fixed-key comparison](certiakita-v7-route-a.md)
+details the independently addressed bank model. The
+[joint shell client](certiakita-shell.md#joint-coordinates-and-the-repetition-budget)
+identifies an explicit cost obstacle for coordinate-wise repetition.
 
 **Production PCS certification remains open.** Lean proves a 128-bit
 query curve for [weak source extraction from AKR1](certiakita-root.md),

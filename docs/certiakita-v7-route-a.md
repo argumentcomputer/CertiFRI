@@ -1,5 +1,10 @@
 # Public aggregation-v7 and APQ2 in one QROM experiment
 
+For the stronger statement about actual hash addresses, see the
+[physical byte-oracle proof](certiakita-physical.md). It derives
+the real execution, bounds sampler exhaustion and isolates the open
+live v7 term. The two independent-bank results below are retained.
+
 The [base theorem](../scripts/akita-ixcc/CheckV7Certificate.lean) is
 `Ix.Cert.Akita.Binding.Direct.Game.accepted`. Its premise is acceptance
 of the key, original claims, aggregation proof and APQ2 packet by
@@ -66,15 +71,15 @@ proof. This check supplies neither that proof nor a fixed-C key.
 
 ### Checking a theorem environment
 
-Use `--export-theorem` for the combined theorem or `--export-base` for
-the base theorem. Exit 5 after successful export signals that independent
+Use `--export-physical` for the physical theorem, `--export-theorem` for the
+combined theorem or `--export-base` for the base theorem. Exit 5 after successful export signals that independent
 pin review is pending. The default builds the compiler in the chosen
 Ix checkout. On a split host build, `AKITA_IX_COMPILE` may name the
 absolute path of a trusted compiler from the same Ix sources.
 
 ```sh
 rc=0
-scripts/akita-ixcc/check-v7-route-a.sh "$IX_ROOT" --export-theorem "$NEW_DIR" || rc=$?
+scripts/akita-ixcc/check-v7-route-a.sh "$IX_ROOT" --export-physical "$NEW_DIR" || rc=$?
 test "$rc" = 5 || exit 1
 python3 -B scripts/akita-ixcc/build-native-checkers.py "$IX_ROOT" "$CHECKERS"
 ulimit -s 262144
@@ -238,13 +243,11 @@ proof from that auxiliary description.
 
 ## Remaining release gates
 
-1. [Physical transcript alignment](../Proofs/CryptixProofs/CertiAkita/V7DuplexBatch.lean)
-   produces an explicit mismatch event or a successful typed replay.
-   It retains the physical Merkle and outer hashes. Even a pointwise
-   match needs a joint random-oracle model of all encoded messages,
-   states, rejection, buffering and counters to justify the modeled
-   bound for the protocol. The fresh game gives no posterior guarantee
-   for one observed proof.
+1. Prove [live physical batch soundness](certiakita-physical.md#the-conditional-numerical-implication)
+   for the actual full-message transcript. The pointwise alignment
+   alternative in the base certificate gives no bound on its mismatch
+   term. The new shared-byte reduction leaves only the live inner
+   witness probability alongside the accounted sampler and outer terms.
 2. Prove the complete inner verification in the outer relation, including
    the connection to the intended Ix statement. Exercise a positive
    deployment proof with authenticated keys.

@@ -124,8 +124,12 @@ balanced repacking and a terminal equality in one QROM experiment.
 
 The [Ix aggregation-v7 comparison](docs/certiakita-v7-route-a.md)
 binds the original claim and both proof bodies to a fixed-key reduction.
-It records the exact query ceilings, the outstanding matrix assumption
-and the remaining physical transcript and compression work.
+The [physical oracle certificate](docs/certiakita-physical.md) shares one
+byte table across both Merkle backends, the batch challenger and APQ2.
+It bounds sampler failures. The live v7 term, matrix assumption and
+single-proof compression remain open. The separate
+[joint extraction proof](docs/certiakita-shell.md#joint-coordinates-and-the-repetition-budget)
+quantifies the cost of recovering all blocks at a site.
 
 The [weighted M22 WHIR proof](docs/certiakita-weighted-m22.md)
 covers all five rounds and the eight terminal sum-check steps. It allows

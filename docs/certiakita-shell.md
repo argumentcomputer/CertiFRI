@@ -10,7 +10,9 @@ blocks and prove the claimed evaluation.
 The [public path proof](certiakita-shell-path.md) checks comparisons
 at message-derived addresses across all levels. It uses actual balanced
 repacking and one terminal comparison. The extraction experiments below
-cover a selected coordinate and ask a different question about recovery.
+start with a selected coordinate. The [joint result](#joint-coordinates-and-the-repetition-budget)
+combines the responses across a whole row at a fixed parent and also
+allows a finite choice of parents.
 
 ## What the sampler guarantees
 
@@ -210,6 +212,62 @@ The N ≤ 2⁶⁴ specialization gives w + (37/256) · 2⁻¹²⁸ or recovery a
 extractor, concrete hardness bound, joint multi-coordinate extraction
 or total Ix soundness bound by itself.
 
+## Joint coordinates and the repetition budget
+
+The [joint checker](../Proofs/CryptixProofs/CertiAkita/ShellJoint.lean)
+uses one common oracle window for the row. For each live coordinate it
+checks two replies with distinct slots at that coordinate and identical
+off-axis digests. The quotient vector opens all the supplied images.
+Every table explaining all the replies must equal that vector.
+
+There is no known source grid in this construction. Under the checked
+digit layout the [postprocessor](../Proofs/CryptixProofs/CertiAkita/ShellJointScript.lean)
+returns a compatible source, an index that fails canonical balanced
+recoding, or a signed difference that passes the matrix witness check.
+The [joint law](../Proofs/CryptixProofs/CertiAkita/ShellJointCover.lean)
+conditions on one common table before multiplying the trial masses.
+It uses fresh preparations of the measured experiment. The first
+successful trial at each coordinate can be retained for up to R trials.
+
+Let m be the number of live coordinates, `L = (2Q+1)^2` and
+`δ = 2^-265`. For positive η, `0 ≤ g ≤ 1` and `2m ≤ R g³`,
+[Machine.multiple](../Proofs/CryptixProofs/CertiAkita/ShellJointClient.lean)
+gives
+
+```text
+acceptance ≤ m L (δ + g + η) + evidence / η²
+             + 2 (sourceMass + badMass + witnessMass).
+```
+
+Evidence sums the measured conflict probabilities over the live
+coordinates. The three final terms count the actual processor outputs.
+For a packet-selected parent from a public eligible set of size t,
+[Family.finite](../Proofs/CryptixProofs/CertiAkita/ShellJointSites.lean)
+charges a factor t when guessing the parent. A restricted two-parent
+verifier has a checked factor of two. With at most k coordinates the
+call allowance per guess is `R k c (Q+Nv) + k` with c equal to 4 when
+restoring and 3 otherwise.
+
+**This repetition proof is too expensive for a concrete release.**
+The [downstream client](../scripts/CheckAkitaJoint.lean) proves two
+necessary sizes of R under the sufficient conditions of the bound.
+Even assigning the entire error allowance to just `k L (δ + g + η)`
+for `k ≥ 1` gives the following limits.
+
+| Sampling allowance | Required R for this argument |
+| --- | ---: |
+| `(N/2^128)^2` with `N ≤ 2^64` | At least `2^385` |
+| `((Q+1)/2^128)^2` | At least `2^769` |
+
+The first row forces `g ≤ 2^-128`, and the second forces
+`g ≤ 2^-256`. Substitute those into `2k ≤ R g³`. These limits apply
+to the stated cutoff and amplification proof. They provide no lower
+bound on other extraction methods or on the security of the PCS.
+A production proof must also control the eligible-parent factor,
+measured conflicts and invalid digits, and bind recovery through the
+actual folds to the claimed evaluation. These results are separate
+from the [physical v7 certificate](certiakita-physical.md).
+
 ## Recheck the proof
 
 ```sh
@@ -220,6 +278,7 @@ lake build CryptixProofs.CertiAkita
 lake env lean -DwarningAsError=true CryptixProofs/CertiAkita/ShellBudgetAudit.lean
 lake env lean -DwarningAsError=true ../scripts/CheckAkitaShell.lean
 lake env lean -DwarningAsError=true ../scripts/CheckAkitaSupport.lean
+lake env lean -DwarningAsError=true ../scripts/CheckAkitaJoint.lean
 lake env leanchecker --verbose CryptixProofs.CertiAkita
 ```
 

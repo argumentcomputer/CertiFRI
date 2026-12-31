@@ -13,15 +13,46 @@ namespace Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes
 
 open PublicFixture
 
+/-- Read without materializing Lean's default indexing dictionary.
+Its partial indexing method references the panic formatter. -/
+def cell : List Fp128.F → Nat → Fp128.F
+  | [], _ => 0
+  | x :: _, 0 => x
+  | _ :: xs, n+1 => cell xs n
+
+theorem cell_eq (xs : List Fp128.F) (i : Nat) :
+    cell xs i = (xs[i]?).getD 0 := by
+  induction xs generalizing i with
+  | nil => rfl
+  | cons a xs ih =>
+    cases i with
+    | zero => rfl
+    | succ n => rw [cell,ih,List.getElem?_cons_succ]
+
+def publicGrid : Grid := Vector.ofFn fun k =>
+  let r := Example.rows[k.val % 512]'(Nat.mod_lt _ (by decide))
+  cell (cells r) (k.val / 512)
+
+theorem publicGrid_eq : publicGrid = grid Example.rows := by
+  simp only [publicGrid,grid,cell_eq]
+
+def setup? : Option FirstFold.Setup :=
+  (Fp128.setup? Fp128.seed).bind fun s =>
+    if Disclosure.same (Fp128.commit s publicGrid) Example.commitment then some s else none
+
+theorem setup_eq : setup? = Example.pin? := by
+  rw [setup?,publicGrid_eq]
+  rfl
+
 def verify (bs : ByteArray) : Bool :=
   if bs.size ≥ 100000 then false else
-    Example.pin?.any fun s => Public.verifyBytes expected s context bs
+    setup?.any fun s => Public.verifyBytes expected s context bs
 
 attribute [local irreducible] Example.pin? Public.verifyFor Public.parse?
 
 theorem verify_eq (bs : ByteArray) : verify bs = checked bs := by
   apply Bool.eq_iff_iff.mpr
-  rw [verify]
+  rw [verify,setup_eq]
   split
   · next h => rw [oversize bs h]
   · simp only [Option.any_eq_true,Public.verifyBytes_eq,checked_pin]

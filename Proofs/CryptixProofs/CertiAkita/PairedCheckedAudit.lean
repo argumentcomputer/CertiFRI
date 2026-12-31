@@ -48,12 +48,41 @@ fun bs =>
 #print PublicFixture.Bytes.verify
 
 /--
+info: def Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.cell : List Cryptix.CertiAkita.Fp128.F →
+  ℕ → Cryptix.CertiAkita.Fp128.F :=
+fun x x_1 => List.brecOn (motive := fun x => ℕ → Cryptix.CertiAkita.Fp128.F) x PublicCert.Bytes.cell._f x_1
+-/
+#guard_msgs (whitespace := lax) in
+#print PublicCert.Bytes.cell
+
+/--
+info: def Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.publicGrid : Cryptix.CertiAkita.OuterAir.Grid :=
+Vector.ofFn fun k =>
+  have r := Cryptix.CertiAkita.OuterAir.Example.rows[↑k % 512];
+  PublicCert.Bytes.cell (Cryptix.CertiAkita.OuterAir.cells r) (↑k / 512)
+-/
+#guard_msgs (whitespace := lax) in
+#print PublicCert.Bytes.publicGrid
+
+/--
+info: def Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.setup? : Option Cryptix.CertiAkita.OuterAir.FirstFold.Setup :=
+(Cryptix.CertiAkita.Fp128.setup? Cryptix.CertiAkita.Fp128.seed).bind fun s =>
+  if
+      Cryptix.CertiAkita.OuterAir.Disclosure.same (Cryptix.CertiAkita.Fp128.commit s PublicCert.Bytes.publicGrid)
+          Cryptix.CertiAkita.OuterAir.Example.commitment =
+        true then
+    some s
+  else none
+-/
+#guard_msgs (whitespace := lax) in
+#print PublicCert.Bytes.setup?
+
+/--
 info: def Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.verify : ByteArray → Bool :=
 fun bs =>
   if bs.size ≥ 100000 then false
   else
-    Option.any (fun s => Public.verifyBytes PublicFixture.expected s PublicFixture.context bs)
-      Cryptix.CertiAkita.OuterAir.Example.pin?
+    Option.any (fun s => Public.verifyBytes PublicFixture.expected s PublicFixture.context bs) PublicCert.Bytes.setup?
 -/
 #guard_msgs (whitespace := lax) in
 #print PublicCert.Bytes.verify
@@ -97,6 +126,25 @@ info: PublicFixture.Bytes.accepts : ∀ (bs : ByteArray),
 -/
 #guard_msgs (whitespace := lax) in
 #check @PublicFixture.Bytes.accepts
+
+/--
+info: PublicCert.Bytes.cell_eq : ∀ (xs : List Cryptix.CertiAkita.Fp128.F) (i : ℕ), PublicCert.Bytes.cell xs i = xs[i]?.getD 0
+-/
+#guard_msgs (whitespace := lax) in
+#check @PublicCert.Bytes.cell_eq
+
+/--
+info: PublicCert.Bytes.publicGrid_eq : PublicCert.Bytes.publicGrid =
+  Cryptix.CertiAkita.OuterAir.grid Cryptix.CertiAkita.OuterAir.Example.rows
+-/
+#guard_msgs (whitespace := lax) in
+#check @PublicCert.Bytes.publicGrid_eq
+
+/--
+info: PublicCert.Bytes.setup_eq : PublicCert.Bytes.setup? = Cryptix.CertiAkita.OuterAir.Example.pin?
+-/
+#guard_msgs (whitespace := lax) in
+#check @PublicCert.Bytes.setup_eq
 
 /--
 info: PublicCert.Bytes.verify_eq : ∀ (bs : ByteArray), PublicCert.Bytes.verify bs = PublicCert.checked bs
@@ -176,6 +224,28 @@ info: 'Cryptix.CertiAkita.OuterAir.Paired.PublicFixture.Bytes.accepts' depends o
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms PublicFixture.Bytes.accepts
+
+/--
+info: 'Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.cell_eq' depends on axioms: [propext, Classical.choice]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms PublicCert.Bytes.cell_eq
+
+/--
+info: 'Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.publicGrid_eq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms PublicCert.Bytes.publicGrid_eq
+
+/--
+info: 'Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.setup_eq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms PublicCert.Bytes.setup_eq
 
 /--
 info: 'Cryptix.CertiAkita.OuterAir.Paired.PublicCert.Bytes.verify_eq' depends on axioms: [propext,

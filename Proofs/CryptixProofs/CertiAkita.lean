@@ -85,6 +85,9 @@ import CryptixProofs.CertiAkita.ShellMessageAudit
 import CryptixProofs.CertiAkita.ShellLinkAudit
 import CryptixProofs.CertiAkita.ShellMessageRowAudit
 import CryptixProofs.CertiAkita.ShellMatrixAudit
+import CryptixProofs.CertiAkita.ShellFramesAudit
+import CryptixProofs.CertiAkita.ShellRepackAudit
+import CryptixProofs.CertiAkita.ShellPathAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

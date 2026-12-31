@@ -49,6 +49,9 @@ import CryptixTest.CertiAkita.Coordinate
 import CryptixTest.CertiAkita.ShellRow
 import CryptixTest.CertiAkita.ShellMessage
 import CryptixTest.CertiAkita.ShellMatrixBytes
+import CryptixTest.CertiAkita.ShellFrames
+import CryptixTest.CertiAkita.ShellRepack
+import CryptixTest.CertiAkita.ShellPath
 
 /-!
 # CertiAkita transcript, retry and encoding checks

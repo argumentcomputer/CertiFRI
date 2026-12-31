@@ -46,6 +46,7 @@ import Cryptix.CertiAkita.ShellBind
 import Cryptix.CertiAkita.ShellBindDigits
 import Cryptix.CertiAkita.ShellMessageRowBytes
 import Cryptix.CertiAkita.ShellMatrixBytes
+import Cryptix.CertiAkita.ShellPathBytes
 
 /-!
 # CertiAkita

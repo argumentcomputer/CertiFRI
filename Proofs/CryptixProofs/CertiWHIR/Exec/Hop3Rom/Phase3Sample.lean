@@ -2,11 +2,11 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Payload
 
 /-! # First extension-field challenge
 
-The first instruction at PC 7163 calls the extension sampler. Its first
+The first instruction at PC 7263 calls the extension sampler. Its first
 base-field call needs a fresh word, so the VM enters the squeeze routine
 and finalizes the in-progress absorption. See `vm_stdlib.rs:2141–2275`.
 
-The ROM retries a noncanonical word by jumping back to PC 24547. The
+The ROM retries a noncanonical word by jumping back to PC 24647. The
 bounded Lean sampler can return `none`. Reaching the flush and proving
 its state transition does not assume success of the later sampler.
 -/
@@ -30,7 +30,7 @@ variable {prog : Array VmInstr} {pubIo : PubIoMap} {memSize : Nat} {tape : VmTap
 
 namespace Sample
 
-def main : List VmInstr := [insJal 24578] ++ (emitLoadAbs Ram.RET0 ++ emitStoreAbs Hop3ProdRam.z0)
+def main : List VmInstr := [insJal 24678] ++ (emitLoadAbs Ram.RET0 ++ emitStoreAbs Hop3ProdRam.z0)
 
 private def pushCall (target : Nat) := emitPushRa ++ [insJal target]
 private def read (a : Nat) := emitSetReg 1 0 ++ [insLoadMem a]
@@ -51,7 +51,7 @@ def readState := emitPushRa ++ ((read Ram.ARG0 ++
   [insStoreMem Ram.B2_S3,insLoadMem Ram.ARG1,insStoreMem Ram.B2_S2]) ++
   ((List.range 4).flatMap lane ++ emitPopRaAndRet))
 
-private def dirtyGuard := emitLoadAbs Ram.CH_DIRTY ++ emitBeqImm 0 24358
+private def dirtyGuard := emitLoadAbs Ram.CH_DIRTY ++ emitBeqImm 0 24458
 
 private def finish := [insJal b2.finPc] ++ (copy Ram.RET0 Ram.CH_STATE_H ++
   (set 0 Ram.CH_DIRTY ++ (emitStoreR0Abs Ram.CH_SQZ_CTR ++ set 8 Ram.CH_OUT_POS)))
@@ -63,7 +63,7 @@ private def blockWord (src i : Nat) :=
     insExt5MulXAddR0] ++ emitStoreAbs (Ram.BLK_W+i))
 
 private def readTo (src dst : Nat) := read src ++
-  [insStoreMem Ram.ARG0,insMoviNat dst,insExt5FromR0,insStoreMem Ram.ARG1,insJal 21461]
+  [insStoreMem Ram.ARG0,insMoviNat dst,insExt5FromR0,insStoreMem Ram.ARG1,insJal 21561]
 
 private def alloc := emitAllocB2H ++ (emitStoreR0Abs Ram.CH_TMP0 ++
   ([insScaleR0 8 0] ++ (emitStoreR0Abs Ram.B2_S1 ++ [insJal b2.feed5Pc])))
@@ -83,33 +83,33 @@ def blockBody := blockWord Ram.CH_ROUND_ID 0 ++ (readTo Ram.CH_STATE_H (Ram.BLK_
   (blockWord Ram.CH_SQZ_CTR 9 ++ (alloc ++ (zeros ++ (compress ++
     (readTo Ram.CH_TMP0 Ram.CH_WORDS ++ (advanceCounter ++ emitPopRaAndRet)))))))
 
-def squeeze := pushCall 24311 ++ blockBody
+def squeeze := pushCall 24411 ++ blockBody
 
-private def posGuard := read Ram.CH_OUT_POS ++ emitBneImmSkip 8 24512 24508
+private def posGuard := read Ram.CH_OUT_POS ++ emitBneImmSkip 8 24612 24608
 
 private def takeWord := [insMovFromR0 2,insAddi Ram.CH_WORDS,insMovFromR0 1,insLoadMem 0] ++
   (emitSetReg 1 0 ++ [insStoreMem Ram.RET0,insMovToR0 2,insAddi 1,insExt5FromR0,
     insStoreMem Ram.CH_OUT_POS])
 
-def sampleU64 := emitPushRa ++ (posGuard ++ ([insJal 24368] ++
+def sampleU64 := emitPushRa ++ (posGuard ++ ([insJal 24468] ++
   (read Ram.CH_OUT_POS ++ (takeWord ++ emitPopRaAndRet))))
 
 private def retry := read Ram.RET0 ++
-  ([insExt5GetLimb 1,insMovFromR0 3,insMoviNat 0xffffffff,insBne 3 24561,insExt5GetLimb 0] ++
-    emitBneImmSkip 0 24547 24561)
+  ([insExt5GetLimb 1,insMovFromR0 3,insMoviNat 0xffffffff,insBne 3 24661,insExt5GetLimb 0] ++
+    emitBneImmSkip 0 24647 24661)
 
 private def canonical := [insMoviNat (2^32),insMulR 3,insMovFromR0 2,insExt5GetLimb 0,
   insAddR 2,insExt5FromR0,insStoreMem Ram.RET0]
 
-def sampleBase := pushCall 24486 ++ (retry ++ (canonical ++ emitPopRaAndRet))
+def sampleBase := pushCall 24586 ++ (retry ++ (canonical ++ emitPopRaAndRet))
 
 private def storeLimb (k : Nat) := read Ram.RET0 ++ [insStoreMem (Ram.STD_S0+k)]
 
 private def packLimb (k : Nat) := [insLoadMem (Ram.STD_S0+k),insMovFromR0 2,
   insLoadMem Ram.RET0,insMovToR0 2,insExt5MulXAddR0,insStoreMem Ram.RET0]
 
-def sampleExt := pushCall 24533 ++ (storeLimb 0 ++
-  (([1,2,3,4].flatMap fun k => [insJal 24533] ++ storeLimb k) ++
+def sampleExt := pushCall 24633 ++ (storeLimb 0 ++
+  (([1,2,3,4].flatMap fun k => [insJal 24633] ++ storeLimb k) ++
     ([insLoadMem (Ram.STD_S0+4),insStoreMem Ram.RET0] ++
       ([3,2,1,0].flatMap packLimb ++ emitPopRaAndRet))))
 
@@ -123,13 +123,13 @@ end Sample
 including their shared state reader. -/
 def ProductionRom.checkSample (prog : Array VmInstr) : Bool :=
   ProductionRom.checkMessages prog &&
-  checkAt prog 7163 Sample.main &&
-  checkAt prog 21461 Sample.readState &&
-  checkAt prog 24311 Sample.flush &&
-  checkAt prog 24368 Sample.squeeze &&
-  checkAt prog 24486 Sample.sampleU64 &&
-  checkAt prog 24533 Sample.sampleBase &&
-  checkAt prog 24578 Sample.sampleExt
+  checkAt prog 7263 Sample.main &&
+  checkAt prog 21561 Sample.readState &&
+  checkAt prog 24411 Sample.flush &&
+  checkAt prog 24468 Sample.squeeze &&
+  checkAt prog 24586 Sample.sampleU64 &&
+  checkAt prog 24633 Sample.sampleBase &&
+  checkAt prog 24678 Sample.sampleExt
 
 namespace Sample
 
@@ -189,10 +189,10 @@ private theorem exec_read {a : Nat} (ord : a < Goldilocks.order)
   exact ⟨g,v,hg.trans hf,hu.trans hv,pv,by rw [ev,eu]; exact ⟨rfl,rfl,rfl,rfl,rfl⟩,rv⟩
 
 private theorem exec_first_word (lo : 10 ≤ sp) (hi : sp+1 < 42)
-    (code : CodeAt prog 24486 sampleU64) :
-    ExecLeadsP prog pubIo memSize tape 24486 24368
+    (code : CodeAt prog 24586 sampleU64) :
+    ExecLeadsP prog pubIo memSize tape 24586 24468
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ stack s.mem sp ∧ s.mem Ram.CH_OUT_POS = cell 8)
-      (fun s u => u.r3 = Goldilocks.ofNat 24509 ∧ u.mem = pushed s.mem sp ret) := by
+      (fun s u => u.r3 = Goldilocks.ofNat 24609 ∧ u.mem = pushed s.mem sp ret) := by
   unfold sampleU64 at code
   obtain ⟨push,c1⟩ := codeAt_split code (n := 14) rfl
   obtain ⟨test,c2⟩ := codeAt_split c1 (n := 8) rfl
@@ -203,10 +203,10 @@ private theorem exec_first_word (lo : 10 ≤ sp) (hi : sp+1 < 42)
   obtain ⟨g,v,hg,hv,pv,⟨mv,value,_⟩,rv⟩ :=
     exec_read (by decide) load f u pu trivial ru
   obtain ⟨j,w,hj,hw,rw',jump⟩ := exec_emitBneImmSkip_split
-    (target := 24512) (val := 8) (by decide) (by decide) branch pv rv
+    (target := 24612) (val := 8) (by decide) (by decide) branch pv rv
   rcases jump with ⟨_,ew⟩ | ⟨ne,_⟩
   · obtain ⟨k,x,hk,hx,px,ex,rx⟩ :=
-      exec_jal (target := 24368) (by decide) (codeAt_head c2) j w (by rw [ew]) trivial rw'
+      exec_jal (target := 24468) (by decide) (codeAt_head c2) j w (by rw [ew]) trivial rw'
     exact ⟨k,x,by omega,by omega,px,⟨by rw [ex],by rw [ex,ew]; exact mv.trans mu⟩,rx⟩
   · apply False.elim
     apply ne
@@ -246,8 +246,8 @@ private theorem stream_safe {a : Nat} (hi : sp ≤ 42)
 
 
 private theorem exec_finish (lo : 10 ≤ sp) (hi : sp+4 < 42)
-    (sub : Hop3B2SubsCode prog b2) (code : CodeAt prog 24332 finish) :
-    ExecLeadsP prog pubIo memSize tape 24332 24358
+    (sub : Hop3B2SubsCode prog b2) (code : CodeAt prog 24432 finish) :
+    ExecLeadsP prog pubIo memSize tape 24432 24458
       (fun s => stack s.mem sp ∧ Hop3Phase3Absorbing tape s.mem fri seen ∧
         8*handle s.mem+8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem = handle s.mem+26 ∧
@@ -262,7 +262,7 @@ private theorem exec_finish (lo : 10 ≤ sp) (hi : sp+4 < 42)
     exec_jal (target := b2.finPc) (by decide) (codeAt_head cj) fuel s hp trivial run
   have mu : u.mem = s.mem := by rw [eu]
   obtain ⟨g,v,hg,hv,pv,⟨dig,sv,cost,kept⟩,rv⟩ :=
-    exec_subB2Finalize (retPc := 24333) (domId := 14) (sp := sp)
+    exec_subB2Finalize (retPc := 24433) (domId := 14) (sp := sp)
       (bs := observationPrefix fri ++ seen)
       (by decide) sub.finOrd sub.flushOrd sub.feed5Ord sub.feed8Ord sub.zeroOrd lo hi
       sub.cFeed5 sub.cFeed8 sub.cZero sub.cFlush sub.cFin
@@ -306,8 +306,8 @@ private theorem exec_finish (lo : 10 ≤ sp) (hi : sp+4 < 42)
 counter is charged once, and the saved extension limbs survive. -/
 theorem exec_flush (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (retOrd : ret < Goldilocks.order) (sub : Hop3B2SubsCode prog b2)
-    (code : CodeAt prog 24311 flush) :
-    ExecLeadsP prog pubIo memSize tape 24311 ret
+    (code : CodeAt prog 24411 flush) :
+    ExecLeadsP prog pubIo memSize tape 24411 ret
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Hop3Phase3Absorbing tape s.mem fri seen ∧
         8*(s.mem Ram.B2_NEXT_H).c0.toNat+8 < Goldilocks.order)
@@ -324,7 +324,7 @@ theorem exec_flush (lo : 10 ≤ sp) (hi : sp+5 < 42)
       push fuel s hp ⟨ra,ss⟩ run
   change u.mem = pushed s.mem sp ret at mu
   obtain ⟨g,v,hg,hv,pv,⟨mv,_⟩,rv⟩ :=
-    Initialize.exec_test (a := Ram.CH_DIRTY) (n := 1) (v := 0) (dst := 24358)
+    Initialize.exec_test (a := Ram.CH_DIRTY) (n := 1) (v := 0) (dst := 24458)
       (by decide) (by decide) (by decide) (by decide) test f u pu
       (by dsimp only; rw [mu,push_preserved lo (by omega) (.inr (by decide)),state.dirty]) ru
   rw [mu] at mv
@@ -363,13 +363,13 @@ theorem exec_flush (lo : 10 ≤ sp) (hi : sp+5 < 42)
 /-- The stack during the first squeeze, after the flush call returns. -/
 structure Suspended (m : Nat → GoldilocksExt5) (sp : Nat) : Prop where
   pointer : m Ram.SP = cell (sp+4)
-  extension : m sp = cell 7164
-  base : m (sp+1) = cell 24593
-  word : m (sp+2) = cell 24548
-  block : m (sp+3) = cell 24509
+  extension : m sp = cell 7264
+  base : m (sp+1) = cell 24693
+  word : m (sp+2) = cell 24648
+  block : m (sp+3) = cell 24609
 
 private def callers (m : Mem) (sp : Nat) :=
-  pushed (pushed (pushed (pushed m sp 7164) (sp+1) 24593) (sp+2) 24548) (sp+3) 24509
+  pushed (pushed (pushed (pushed m sp 7264) (sp+1) 24693) (sp+2) 24648) (sp+3) 24609
 
 private theorem callers_saved (m : Mem) (lo : 10 ≤ sp) : Suspended (callers m sp) sp := by
   have ne (a : Nat) (h : sp ≤ a) : a ≠ Ram.SP := by unfold Ram.SP; omega
@@ -390,30 +390,30 @@ private theorem callers_keep {m : Mem} (hi : sp+4 < 42) (a : Nat)
     push_same (by omega) ne]
 
 private theorem exec_enter (lo : 10 ≤ sp) (hi : sp+4 < 42)
-    (caller : CodeAt prog 7163 main) (ext : CodeAt prog 24578 sampleExt)
-    (base : CodeAt prog 24533 sampleBase) (word : CodeAt prog 24486 sampleU64)
-    (sq : CodeAt prog 24368 squeeze) :
-    ExecLeadsP prog pubIo memSize tape 7163 24311
+    (caller : CodeAt prog 7263 main) (ext : CodeAt prog 24678 sampleExt)
+    (base : CodeAt prog 24633 sampleBase) (word : CodeAt prog 24586 sampleU64)
+    (sq : CodeAt prog 24468 squeeze) :
+    ExecLeadsP prog pubIo memSize tape 7263 24411
       (fun s => stack s.mem sp ∧ s.mem Ram.CH_OUT_POS = cell 8)
-      (fun s u => u.r3 = Goldilocks.ofNat 24383 ∧ u.mem = callers s.mem sp) := by
+      (fun s u => u.r3 = Goldilocks.ofNat 24483 ∧ u.mem = callers s.mem sp) := by
   intro fuel s hp ⟨ss,out⟩ run
-  obtain ⟨f,u,hf,hu,pu,eu,ru⟩ := exec_jal (target := 24578) (by decide)
+  obtain ⟨f,u,hf,hu,pu,eu,ru⟩ := exec_jal (target := 24678) (by decide)
     (codeAt_head caller) fuel s hp trivial run
   obtain ⟨g,v,hg,hv,pv,⟨rv3,mv⟩,rv⟩ :=
-    exec_push_call (ret := 7164) lo (by omega) (by decide) (codeAt_append_left ext)
+    exec_push_call (ret := 7264) lo (by omega) (by decide) (codeAt_append_left ext)
       f u pu ⟨by rw [eu],by rw [eu]; exact ss⟩ ru
   obtain ⟨j,w,hj,hw,pw,⟨rw3,mw⟩,rw'⟩ :=
-    exec_push_call (sp := sp+1) (ret := 24593) (by omega) (by omega) (by decide)
+    exec_push_call (sp := sp+1) (ret := 24693) (by omega) (by omega) (by decide)
       (codeAt_append_left base) g v pv ⟨rv3,by rw [mv]; exact push_sp lo⟩ rv
   have pos : w.mem Ram.CH_OUT_POS = cell 8 := by
     rw [mw,push_preserved (by omega) (by omega) (.inr (by decide)),mv,
         push_preserved lo (by omega) (.inr (by decide)),eu]
     exact out
   obtain ⟨k,x,hk,hx,px,⟨rx3,mx⟩,rx⟩ :=
-    exec_first_word (sp := sp+2) (ret := 24548) (by omega) (by omega) word
+    exec_first_word (sp := sp+2) (ret := 24648) (by omega) (by omega) word
       j w pw ⟨rw3,by rw [mw]; exact push_sp (by omega),pos⟩ rw'
   obtain ⟨n,z,hn,hz,pz,⟨rz3,mz⟩,rz⟩ :=
-    exec_push_call (sp := sp+3) (ret := 24509) (by omega) hi (by decide)
+    exec_push_call (sp := sp+3) (ret := 24609) (by omega) hi (by decide)
       (codeAt_append_left sq) k x px ⟨rx3,by rw [mx]; exact push_sp (by omega)⟩ rx
   exact ⟨n,z,by omega,by omega,pz,⟨rz3,by rw [mz,mx,mw,mv,eu]; rfl⟩,rz⟩
 
@@ -425,10 +425,10 @@ private theorem enter_preserves {m : Mem} (lo : 10 ≤ sp) (hi : sp+4 < 42)
 
 private theorem through_flush (lo : 10 ≤ sp) (hi : sp+9 < 42)
     (sub : Hop3B2SubsCode prog b2)
-    (caller : CodeAt prog 7163 main) (ext : CodeAt prog 24578 sampleExt)
-    (base : CodeAt prog 24533 sampleBase) (word : CodeAt prog 24486 sampleU64)
-    (sq : CodeAt prog 24368 squeeze) (code : CodeAt prog 24311 flush) :
-    ExecLeadsP prog pubIo memSize tape 7163 24383
+    (caller : CodeAt prog 7263 main) (ext : CodeAt prog 24678 sampleExt)
+    (base : CodeAt prog 24633 sampleBase) (word : CodeAt prog 24586 sampleU64)
+    (sq : CodeAt prog 24468 squeeze) (code : CodeAt prog 24411 flush) :
+    ExecLeadsP prog pubIo memSize tape 7263 24483
       (fun s => stack s.mem sp ∧ Hop3Phase3Absorbing tape s.mem fri seen ∧
         8*handle s.mem+8 < Goldilocks.order)
       (fun s u => Suspended u.mem sp ∧ handle u.mem = handle s.mem+26 ∧
@@ -441,7 +441,7 @@ private theorem through_flush (lo : 10 ≤ sp) (hi : sp+9 < 42)
     rw [mu,callers]
     iterate 4 rw [push_preserved (by omega) (by omega) (.inl (by decide))]
   obtain ⟨g,v,hg,hv,pv,⟨sv,cost,done,keep⟩,rv⟩ :=
-    exec_flush (ret := 24383) (sp := sp+4) (seen := seen) (fri := fri)
+    exec_flush (ret := 24483) (sp := sp+4) (seen := seen) (fri := fri)
       (by omega) hi (by decide) sub code f u pu
       ⟨ra,by rw [mu]; exact saved.pointer,by rw [mu]; exact enter_preserves lo (by omega) state,
         by rw [next]; exact budget⟩ ru
@@ -522,7 +522,7 @@ theorem ProductionRom.sample_flush {sys : System Goldilocks Digest64}
     {pre : BatchPreamble Goldilocks Digest64} {d : Digest64}
     (ok : ProductionRom.checkSample prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp+9 < Ram.CALL_STACK_BASE+32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7163 24383
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7263 24483
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Hop3Phase3Absorbing tape s.mem sys.fri (Sample.beforeSample sys pre d).inner.pending.data.toList ∧
         8*(s.mem Ram.B2_NEXT_H).c0.toNat+8 < Goldilocks.order)

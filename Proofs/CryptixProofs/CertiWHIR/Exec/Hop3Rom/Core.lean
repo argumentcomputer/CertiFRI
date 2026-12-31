@@ -4,7 +4,7 @@ import CryptixProofs.CertiWHIR.Exec.Hop3AirSound
 # Compositional Micro-VM Hoare Logic & `Hop 3` RAM/Emitter Core (`CoreChipAir` v2)
 
 Foundational Hoare-logic framework extending `Hop4AirSound.ExecLeads` / `CodeAt` for certifying
-the `CoreChipAir` v2 `PROG_VERIFY_BATCH_V7` ROM (`Hop 3`, `romLen = 24776`, `memSize = 36662`):
+the `CoreChipAir` v2 `PROG_VERIFY_BATCH_V7` ROM (`Hop 3`, `romLen = 24872`, `memSize = 36662`):
 
 1. **Step- and Fuel-Monotone Hoare Triples (`ExecLeadsS` / `ExecLeadsP`)** + `execLeadsS_while`.
 2. **Exact Goldilocks `u32` Wrap-Around Arithmetic (`gl_sub_div_two32_eq_zero_iff`)**.
@@ -1276,6 +1276,8 @@ def hasPrep         : Nat := 2681
 def nShards         : Nat := 2682
 def nMsgs           : Nat := 2683
 def totalClaimVals  : Nat := 2684
+/-- Alias for cell `2684`, which stores `total_claims` at `p2_sh_done` (unchanged RAM layout). -/
+abbrev totalClaims  : Nat := totalClaimVals
 def forkStateH      : Nat := 2685
 def forkRoundId     : Nat := 2686
 def z0              : Nat := 2687

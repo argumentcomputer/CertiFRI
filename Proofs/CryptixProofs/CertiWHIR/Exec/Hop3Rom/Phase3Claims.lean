@@ -3,11 +3,11 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase2Shards
 
 /-! # Hop 3 Phase 3 per-shard claim observations
 
-At PC 6917 the shard's claim count has already been observed. Each
+At PC 7017 the shard's claim count has already been observed. Each
 iteration reads a saved row length and offset, observes the length, and
 streams precisely the cells written by the corresponding Phase 2 read.
 The code advances the shard counter only after all rows, including empty
-ones, and jumps back to the shard guard at PC 6735.
+ones, and jumps back to the shard guard at PC 6835.
 -/
 
 set_option autoImplicit false
@@ -42,13 +42,13 @@ private def headCode := Messages.readTo Hop3ProdRam.claimArglen (t 5) (t 6) ++
   (emitB2PushValAddr (t 6) observePc ++
     (Messages.readTo Hop3ProdRam.claimArgoff (t 5) (t 7) ++ Messages.zero (t 8)))
 
-private def argsCode := Messages.sliceCode 6975 Hop3ProdRam.claimVals (t 6) (t 7) (t 8) (t 9)
+private def argsCode := Messages.sliceCode 7075 Hop3ProdRam.claimVals (t 6) (t 7) (t 8) (t 9)
 
-private def loop := Messages.test (t 2) (t 4) 7028 ++
+private def loop := Messages.test (t 2) (t 4) 7128 ++
   (Messages.sumTo (t 3) (t 4) (t 5) ++
-    (headCode ++ (argsCode ++ Messages.advance (t 4) 6917)))
+    (headCode ++ (argsCode ++ Messages.advance (t 4) 7017)))
 
-def main := loop ++ Messages.advance (t 0) 6735
+def main := loop ++ Messages.advance (t 0) 6835
 
 /-- Scratch space for a single claim. The shard index and claim table
 start and size are preserved across the loop. -/
@@ -60,7 +60,7 @@ theorem main_length : main.length = 121 := by rfl
 end ClaimRows
 
 def ProductionRom.checkClaimRows (prog : Array VmInstr) : Bool :=
-  ProductionRom.checkObserve prog && checkAt prog 6917 ClaimRows.main
+  ProductionRom.checkObserve prog && checkAt prog 7017 ClaimRows.main
 
 namespace ClaimRows
 
@@ -70,9 +70,9 @@ private abbrev headFrame (a : Nat) :=
 private theorem exec_head {n : Nat}
     (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 6938 headCode) (idx : i < Hop3ProdRam.maxClaims)
+    (code : CodeAt prog 7038 headCode) (idx : i < Hop3ProdRam.maxClaims)
     (size : n ≤ Hop3ProdRam.maxClaimVals) (len : 72+seen.length+8 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6938 6975
+    ExecLeadsP prog pubIo memSize tape 7038 7075
       (fun s => stack s.mem sp ∧ s.mem (t 5) = cell i ∧
         s.mem (Hop3ProdRam.claimArglen+i) = cell n ∧
         s.mem (Hop3ProdRam.claimArgoff+i) = cell off ∧
@@ -136,10 +136,10 @@ private theorem row_length (r : Array Goldilocks) : (row r).length = 8*(1+r.size
 private theorem exec_row {r : Array Goldilocks}
     (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 6917 loop) (idx : c+i < Hop3ProdRam.maxClaims)
+    (code : CodeAt prog 7017 loop) (idx : c+i < Hop3ProdRam.maxClaims)
     (span : off + r.size ≤ Hop3ProdRam.maxClaimVals)
     (len : 72+seen.length+8*(1+r.size) < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6925 6917
+    ExecLeadsP prog pubIo memSize tape 7025 7017
       (fun s => stack s.mem sp ∧ s.mem (t 3) = cell c ∧ s.mem (t 4) = cell i ∧
         s.mem (Hop3ProdRam.claimArgoff+c+i) = cell off ∧
         s.mem (Hop3ProdRam.claimArglen+c+i) = cell r.size ∧
@@ -238,12 +238,12 @@ private theorem keep_tables {m n : Mem} (app : MemAgreeOn frame m n)
 
 private theorem exec_rows (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 6917 loop)
+    (code : CodeAt prog 7017 loop)
     (cb : c + xs.size ≤ Hop3ProdRam.maxClaims)
     (vb : v + (xs.toList.flatMap Array.toList).length ≤ Hop3ProdRam.maxClaimVals)
     (remaining : Nat) (n : i + remaining = xs.size)
     (len : 72+seen.length+8*weight (xs.toList.drop i) < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6917 7028
+    ExecLeadsP prog pubIo memSize tape 7017 7128
       (fun s => stack s.mem sp ∧ s.mem (t 4) = cell i ∧ s.mem (t 2) = cell xs.size ∧
         s.mem (t 3) = cell c ∧ Hop3ClaimSlicesAt s.mem c v xs ∧
         Hop3Phase3Absorbing tape s.mem fri seen ∧
@@ -296,11 +296,11 @@ private theorem exec_rows (lo : 10 ≤ sp) (hi : sp+5 < 42)
 incremented exactly once, including for a shard with zero claims. -/
 theorem exec_all {j : Nat} (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 6917 main)
+    (code : CodeAt prog 7017 main)
     (cb : c + xs.size ≤ Hop3ProdRam.maxClaims)
     (vb : v + (xs.toList.flatMap Array.toList).length ≤ Hop3ProdRam.maxClaimVals)
     (len : 72+seen.length+8*words xs < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6917 6735
+    ExecLeadsP prog pubIo memSize tape 7017 6835
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧ s.mem (t 2) = cell xs.size ∧
         s.mem (t 3) = cell c ∧ s.mem (t 4) = cell 0 ∧ Hop3ClaimSlicesAt s.mem c v xs ∧
         Hop3Phase3Absorbing tape s.mem fri seen ∧
@@ -340,7 +340,7 @@ theorem ProductionRom.observe_claim_rows {j : Nat} (ok : ProductionRom.checkClai
     (cb : c + xs.size ≤ Hop3ProdRam.maxClaims)
     (vb : v + (xs.toList.flatMap Array.toList).length ≤ Hop3ProdRam.maxClaimVals)
     (len : 72+seen.length+8*ClaimRows.words xs < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6917 6735
+    ExecLeadsP prog pubIo memSize tape 7017 6835
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         s.mem (Hop3ProdRam.t 0) = GoldilocksExt5.embed (Goldilocks.ofNat j) ∧
         s.mem (Hop3ProdRam.t 2) = GoldilocksExt5.embed (Goldilocks.ofNat xs.size) ∧

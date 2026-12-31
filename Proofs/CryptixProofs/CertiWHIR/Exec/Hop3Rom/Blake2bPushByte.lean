@@ -3,7 +3,7 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bPushAlgebra
 /-!
 # Certified BLAKE2b-512 Byte Push Streamer (`Blake2bPushByte`)
 
-Certifies `sub_b2_push_byte` (`104` instrs, `21866..21970`), `emitPushS12FourBytes` (`28` instrs),
+Certifies `sub_b2_push_byte` (`104` instrs, `21966..22070`), `emitPushS12FourBytes` (`28` instrs),
 `emitPuwUnalignedLimb` (`46` instrs), and `emitB2PushByteImm` (`7` instrs) under `B2StreamInv`.
 -/
 

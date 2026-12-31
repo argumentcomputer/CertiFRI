@@ -573,20 +573,20 @@ equals `WhirVerTables.hop3Cdhz25ProgRomDigest64`! -/
 theorem pinned_section_8_7_digests_match_hex :
     Hop3Air.pinnedHop3Cdhz25RomDigest64 = WhirVerTables.hop3Cdhz25ProgRomDigest64 ∧
     WhirVerTables.hop3Cdhz25ProgRomDigest64 =
-      ⟨0x4cbc858e30a3a733, 0x29f6457b9f9ed9e2, 0xf14c6fce0ef64e1f, 0x0e1a844625b4e3c6,
-       0x62fd8a20f2268494, 0x37edec0bd2d3909f, 0x925cfc997483a8c6, 0xf97d6864c506359f⟩ ∧
+      ⟨0xb1939eafc72c3159, 0xb23fd315cb5ca901, 0x5b295bf3bf8e8f0e, 0xe6b31ea1e0be81b0,
+       0x877da4bb68cdfd5c, 0xe6b4d70e94b6375c, 0x95454fe4c06e1854, 0x9bdb5bc8b8e7eeaa⟩ ∧
     WhirVerTables.hop4DirectConfig_s1.innerDagDigest64 =
-      ⟨0x4db5a82e69c38451, 0x9166e1cfd00830df, 0x76c373cc453fe07e, 0x9f41fa30a313798a,
-       0x340532de111a4c7a, 0x7e3445228938ca4c, 0x9d0faad3b466d586, 0x8afbdf364b3a6586⟩ ∧
+      ⟨0x1b3facceb82236a7, 0xa8b5145fcf176654, 0x9f6183b010018852, 0xed961dd49cc27ed2,
+       0xf368b6d9edc02a98, 0x22ab268244ae494e, 0x4325df7ddc9a7c82, 0x6de146dad8ab9792⟩ ∧
     WhirVerTables.hop4DirectConfig_s5.innerDagDigest64 =
-      ⟨0x48079e647ef4a54c, 0xa82daf92457e72ae, 0x67360d9fcae70e5b, 0xbce34520dfaa5709,
-       0xb9b745ed8ef0c12a, 0x827ee0d443529671, 0x472f28de44707d28, 0xb0a17e30fe608f4e⟩ ∧
+      ⟨0x915bce19d9574593, 0xed446ba78f389130, 0xac687690dc6c09d5, 0x6716f70918840d57,
+       0x49aa76d485097ead, 0xcd5e0bce7a37039f, 0x5d47740cf606d108, 0x24c3104d3a6902d0⟩ ∧
     WhirVerTables.hop4DirectConfig_s8.innerDagDigest64 =
-      ⟨0x47b9b83085aa0b99, 0x8d596ccb3985029f, 0x59b9318f621d772c, 0x5e67b28678b5a0fa,
-       0xf80c114faff8ac69, 0x55e42cbd2ecb36b3, 0x6d742abc5ea5dfd8, 0x98bf82850697b28d⟩ ∧
+      ⟨0xbc8d9e2ee8b95bb7, 0x03bac66a5efe7377, 0x1e749b826913792f, 0xf45294393dc9ebf3,
+       0x35b8e1e3279daf73, 0x60ca175c92d3d730, 0xfe71d3afa1d875da, 0x0ae139a36acb9c6f⟩ ∧
     WhirVerTables.hop4BridgedConfig_s8_v7J.innerDagDigest64 =
-      ⟨0x9c455a843dc3f19f, 0x5273d5efbf74989d, 0xab4b81451a6edfd1, 0x7f751b621c3f8b45,
-       0xccff363d2558415a, 0x85874a4f9982d9ae, 0x5ea8e67946c77748, 0xd368f1a359dea6c5⟩ :=
+      ⟨0x852315f39ae8172b, 0x295dd5745c2225d5, 0x6a6f7245efd31eab, 0x679e453d2ebee0bb,
+       0xf9a5247e4a9229f1, 0xf70cae1e87fb8669, 0x454a0f6a6ec74e8d, 0xe9c8cb6cb36ba97d⟩ :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Exact Option A (`m_4 = 23`, `#1295` / `#1298`) `WhirVerAir` full-envelope soundness theorem:
@@ -1639,9 +1639,9 @@ theorem dPub_never_touches_statement_io (k : Fin 5) (stmtIdx : Nat) (hstmt : stm
   omega
 
 /-- **`DomH0Lut(32)` Soundness (`#1242`):**
-For EVERY Boolean macro-row index `g : Nat` (including `g % 32 ∈ 25..31`!), `domH0LutTuple`
+For EVERY Boolean macro-row index `g : Nat` (including `g % 32 ∈ 26..31`!), `domH0LutTuple`
 evaluates to a genuine valid `(domD, lo32(H0[6]), hi32(H0[6]), lo32(H0[7]), hi32(H0[7]))`
-tuple with `domD < numBlake2bDomains` (`25`) and `H0 = blake2bDomainH0 domD`!
+tuple with `domD < numBlake2bDomains` (`26`) and `H0 = blake2bDomainH0 domD`!
 Zero forged `(0, 0, 0, 0, 0)` tuple can EVER be supplied by `s_Lut`! -/
 theorem domH0LutTuple_valid_for_all_32 (g : Nat) (xHi : Array Goldilocks)
     (hx : ∀ i < 5, xHi.getD i 0 = if (g >>> i) % 2 == 1 then (1 : Goldilocks) else 0) :

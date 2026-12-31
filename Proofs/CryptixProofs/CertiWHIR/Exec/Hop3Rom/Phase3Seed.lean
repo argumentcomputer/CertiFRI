@@ -383,34 +383,28 @@ theorem phase3_frame_phase2 {m m' : Nat → GoldilocksExt5}
     (inv : Hop3Phase2MemInv m sys pre) :
     Hop3Phase2MemInv m' sys pre := by
   have high : ∀ a, Hop3ProdRam.constX ≤ a → m' a = m a := fun a ha => frame_from keep a ha 0
-  refine ⟨inv.shards_pos, inv.shards_le, inv.fixedActive_ok, (high _ (by decide)).trans inv.mem_nShards,
-    (high _ (by decide)).trans inv.mem_nMsgs, inv.msgs_le, inv.totalClaimVals_le,
-    (high _ (by decide)).trans inv.mem_totalClaimVals, ?_, ?_⟩
-  · intro s hs
-    have commit := frame_array keep Hop3ProdRam.hdrS1Com (by decide)
-    have count := frame_from keep Hop3ProdRam.hdrNAct (by decide)
-    have active := frame_array keep Hop3ProdRam.hdrActive (by decide)
-    have logDeg := frame_array keep Hop3ProdRam.hdrLogDeg (by decide)
-    simpa only [DigestLimbsAt, Nat.add_assoc (Hop3ProdRam.hdrS1Com + 16 * s),
-      commit, count, active, logDeg] using inv.shards_ok s hs
-  · intro j hj
-    rw [frame_from keep Hop3ProdRam.claimVals (by decide)]
-    exact inv.claimVals_ok j hj
+  apply inv.congr
+  intro a ha
+  apply high
+  unfold Hop3ProdRam.nShards Hop3ProdRam.nMsgs Hop3ProdRam.totalClaims
+    Hop3ProdRam.totalClaimVals Hop3ProdRam.hdrActive at ha
+  unfold Hop3ProdRam.constX
+  omega
 
 /-- Phase 2 and the first block of Phase 3 on contiguous code. The decoded
 system, authenticated claims, shard preamble and stack pointer all survive
 the seed writes. The saved return PC is the next observation instruction. -/
 theorem exec_emitPhase2ThroughSeed {pc sp initPc : Nat} {pcs : Hop3Phase2SubPcs}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta} {claimDig : Digest64}
-    (retOrd : pc + 1620 < Goldilocks.order) (targetOrd : initPc < Goldilocks.order)
+    (retOrd : pc + 1720 < Goldilocks.order) (targetOrd : initPc < Goldilocks.order)
     (memOrd : memSize + 40000 < Goldilocks.order)
-    (spLo : Ram.CALL_STACK_BASE ≤ sp) (spHi : sp + 1 < Ram.CALL_STACK_BASE + 32)
+    (spLo : Ram.CALL_STACK_BASE ≤ sp) (spHi : sp + 5 < Ram.CALL_STACK_BASE + 32)
     (subs : Hop3Phase2SubsCode prog pcs)
     (here : CodeAt prog pc (emitPhase2Claims pc pcs ++ emitPhase3Seed initPc)) :
     ExecLeadsP prog pubIo memSize tape pc initPc
       (fun st =>
         st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
-        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 1000) + 8 < Goldilocks.order ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 140000) + 8 < Goldilocks.order ∧
         Hop3Phase1MemInv st.mem sys vkMeta ∧ DigestLimbsAt st.mem Hop3ProdRam.pubClaimDig claimDig)
       (fun st out =>
         ∃ pre : BatchPreamble Goldilocks Digest64,
@@ -419,10 +413,10 @@ theorem exec_emitPhase2ThroughSeed {pc sp initPc : Nat} {pcs : Hop3Phase2SubPcs}
           v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
           out.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
           Hop3Phase3SeedArgs out.mem sys.fri ∧
-          out.r3 = Goldilocks.ofNat (pc + 1620) ∧ out.r3.toNat = pc + 1620 ∧
+          out.r3 = Goldilocks.ofNat (pc + 1720) ∧ out.r3.toNat = pc + 1720 ∧
           MemAgreeOn (fun a =>
             StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
   intro fuel st hpc start run

@@ -14,8 +14,11 @@ import CryptixProofs.CertiWHIR.Exec.TraceExtract.ProductionDag
 import CryptixProofs.CertiWHIR.Exec.ProductionTrace
 import CryptixProofs.CertiWHIR.Exec.BridgedTrace
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1ParseCore
+-- The framed claim path uses the streaming hash. Keep the independent slice proof in replay.
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bHashVal
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase2Claims
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Word
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3ExtObserve
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1System
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.QuintMulLogup

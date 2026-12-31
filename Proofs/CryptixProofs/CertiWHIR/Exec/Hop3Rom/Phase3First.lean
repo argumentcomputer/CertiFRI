@@ -75,20 +75,13 @@ private theorem table {m n : Mem} (app : MemAgreeOn frame m n) (base : Nat)
 
 private theorem keep_phase2 {m n : Mem} (app : MemAgreeOn frame m n)
     (p : Hop3Phase2MemInv m sys pre) : Hop3Phase2MemInv n sys pre := by
-  refine ⟨p.shards_pos,p.shards_le,p.fixedActive_ok,?_,?_,p.msgs_le,p.totalClaimVals_le,?_,?_,?_⟩
-  · rw [app _ (by unfold frame; decide), p.mem_nShards]
-  · rw [app _ (by unfold frame; decide), p.mem_nMsgs]
-  · rw [app _ (by unfold frame; decide), p.mem_totalClaimVals]
-  · intro i hi
-    have com := table app Hop3ProdRam.hdrS1Com (by decide)
-    have active := table app Hop3ProdRam.hdrActive (by decide)
-    have deg := table app Hop3ProdRam.hdrLogDeg (by decide)
-    have cnt := high app Hop3ProdRam.hdrNAct (by decide)
-    simpa only [DigestLimbsAt,Nat.add_assoc (Hop3ProdRam.hdrS1Com + 16*i),
-      com,active,deg,cnt] using p.shards_ok i hi
-  · intro i hi
-    rw [high app Hop3ProdRam.claimVals (by decide)]
-    exact p.claimVals_ok i hi
+  apply p.congr
+  intro a ha
+  apply app
+  unfold frame StdRam.APP_BASE Hop3ProdRam.tBase
+  unfold Hop3ProdRam.nShards Hop3ProdRam.nMsgs Hop3ProdRam.totalClaims
+    Hop3ProdRam.totalClaimVals Hop3ProdRam.hdrActive at ha
+  omega
 
 /-- All inputs refer to the same system and preamble. -/
 structure Tables (m : Mem) (sys : System Goldilocks Digest64) (vkMeta : V7VkDigestMeta)
@@ -140,7 +133,7 @@ private theorem limits {m : Mem} (input : Tables m sys vkMeta pre)
 private theorem step (ok : ProductionRom.checkFirst prog = true)
     (lo : 10 ≤ sp) (hi : sp+7 < 42) (hj : j < pre.headers.size)
     (len : 72+seen.length+maxBytes < 2^32) :
-    runTo prog pubIo tape 6735 6735
+    runTo prog pubIo tape 6835 6835
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧ Tables s.mem sys vkMeta pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧
         8*(handle s.mem + maxHandles)+8 < Goldilocks.order)
@@ -189,7 +182,7 @@ private theorem loop (ok : ProductionRom.checkFirst prog = true)
     (lo : 10 ≤ sp) (hi : sp+7 < 42)
     (remaining : Nat) (n : j + remaining = pre.headers.size)
     (len : 72+seen.length + maxBytes * remaining < 2^32) :
-    runTo prog pubIo tape 6735 7038
+    runTo prog pubIo tape 6835 7138
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧ Tables s.mem sys vkMeta pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧
         8*(handle s.mem + maxHandles * remaining)+8 < Goldilocks.order)
@@ -233,7 +226,7 @@ def headerBudget : Nat := 1872 + maxHandles * 8
 
 private theorem headers (ok : ProductionRom.checkFirst prog = true)
     (lo : 10 ≤ sp) (hi : sp+7 < 42) :
-    runTo prog pubIo tape 6706 7038
+    runTo prog pubIo tape 6806 7138
       (fun s => stack s.mem sp ∧ Tables s.mem sys vkMeta pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri (Shape.afterShape sys d).inner.pending.data.toList ∧
         8*(handle s.mem + headerBudget)+8 < Goldilocks.order)
@@ -275,7 +268,7 @@ def tailBudget : Nat := headerBudget + 208 * 385
 
 private theorem run_tail (ok : ProductionRom.checkFirst prog = true)
     (lo : 10 ≤ sp) (hi : sp+7 < 42) :
-    runTo prog pubIo tape 6706 7163
+    runTo prog pubIo tape 6806 7263
       (fun s => stack s.mem sp ∧ Tables s.mem sys vkMeta pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri (Shape.afterShape sys d).inner.pending.data.toList ∧
         8*(handle s.mem + tailBudget)+8 < Goldilocks.order)
@@ -321,7 +314,7 @@ All key and claim equations and the pending transcript refer to the same
 execution and decoded preamble. The PC is before rejection sampling. -/
 theorem ProductionRom.through_first (ok : ProductionRom.checkFirst prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 7163
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 7263
       (fun s =>
         s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + First.handleBudget sys.circuits.size) + 8 <
@@ -370,7 +363,7 @@ flush. This ends before squeeze compression and rejection sampling. -/
 theorem ProductionRom.through_first_flush (ok : ProductionRom.checkFirst prog = true)
     (sample : ProductionRom.checkSample prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 9 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 24383
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 24483
       (fun s =>
         s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + First.handleBudget sys.circuits.size) + 8 <

@@ -1,3 +1,4 @@
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3ExtObserve
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1System
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 
@@ -27,8 +28,8 @@ private def controls (prog : Array VmInstr) (bs : ByteArray) : IO Unit := do
   let mut bad := bs
   for j in [8:16] do bad := bad.set! j 255
   unless (decode bad).toOption.isNone do throw (IO.userError "noncanonical immediate accepted")
-  for pc in [start, start+1012, start+1013, start+1619, addresses.failPc, addresses.failPc+1,
-      addresses.assertU32LtPc, addresses.hashValSlicePc, addresses.readDig16Pc,
+  for pc in [start, start+1112, start+1113, start+1719, addresses.failPc, addresses.failPc+1,
+      addresses.assertU32LtPc, 5647, 5692, 5735, 5745, addresses.readDig16Pc,
       addresses.log2Pow2Pc] do
     let changed := prog.set! pc { prog[pc]! with a2 := prog[pc]!.a2 ^^^ 1 }
     if checkBlocks changed then throw (IO.userError s!"altered instruction accepted at {pc}")
@@ -36,14 +37,16 @@ private def controls (prog : Array VmInstr) (bs : ByteArray) : IO Unit := do
       b2.pushBytePc, b2.pushU32WPc, b2.pushValPc, b2.pushU32Pc, b2.pushDigPc, b2.finPc, b2.ltBoolPc] do
     let altered := prog.set! pc { prog[pc]! with a0 := prog[pc]!.a0 ^^^ 1 }
     if checkCalls altered then throw (IO.userError s!"altered subroutine accepted at {pc}")
-  for (pc, code) in [(6461, Observe.main), (Observe.observePc, Observe.observeVal),
+  for (pc, code) in [(19040, ExtSlice.main), (7270, Pins.main), (24330, ExtDispatch.main), (24335, Restart.slow),
+      (19074, ExtDispatch.step), (19710, ExtDispatch.step), (22729, ExtFast.main),
+      (22826, ExtSlow.main), (19101, ExtBulk.main), (6561, Observe.main), (Observe.observePc, Observe.observeVal),
       (Observe.beginPc, Observe.beginStream),
       (Observe.digestPc, emitSubB2PushDigestH b2.pushU32WPc),
       (1160, Entry.main), (1791, Nodes.main), (2359, Zeros.main),
       (2562, Lookups.main), (2847, Widths.main), (3022, Chunks.main),
-      (3588, Prep.main), (7163, Sample.main), (21461, Sample.readState), (24311, Sample.flush),
-      (24368, Sample.squeeze), (24486, Sample.sampleU64), (24533, Sample.sampleBase),
-      (24578, Sample.sampleExt), (6917, ClaimRows.main), (6706, Header.main), (7038, Messages.main), (6498, Shape.main), (6482, ObserveVk.main), (ObserveVk.digestObserverPc, ObserveVk.digestObserver),
+      (3588, Prep.main), (7263, Sample.main), (21561, Sample.readState), (24411, Sample.flush),
+      (24468, Sample.squeeze), (24586, Sample.sampleU64), (24633, Sample.sampleBase),
+      (24678, Sample.sampleExt), (7017, ClaimRows.main), (6806, Header.main), (7138, Messages.main), (6598, Shape.main), (6582, ObserveVk.main), (ObserveVk.digestObserverPc, ObserveVk.digestObserver),
       (3624, emitPhase1VkHash 3624 b2), (4463, emitPhase1VkAuth 4463 b2)] do
     for off in [0, code.length - 1] do
       let changed := prog.set! (pc + off) { prog[pc + off]! with a1 := prog[pc + off]!.a1 ^^^ 1 }
@@ -82,14 +85,20 @@ def main (args : List String) : IO Unit := do
           throw (IO.userError s!"circuit mismatch at {pc+i} expected {repr ins}, got {repr prog[pc+i]?}")
     throw (IO.userError "circuit decoder check failed")
   unless checkSample prog do
-    for (pc, code) in [(7163, Sample.main), (21461, Sample.readState), (24311, Sample.flush),
-        (24368, Sample.squeeze), (24486, Sample.sampleU64), (24533, Sample.sampleBase),
-        (24578, Sample.sampleExt)] do
+    for (pc, code) in [(7263, Sample.main), (21561, Sample.readState), (24411, Sample.flush),
+        (24468, Sample.squeeze), (24586, Sample.sampleU64), (24633, Sample.sampleBase),
+        (24678, Sample.sampleExt)] do
       for (ins,i) in code.zipIdx do
         if prog[pc+i]? != some ins then
           throw (IO.userError s!"sampling mismatch at {pc+i} expected {repr ins}, got {repr prog[pc+i]?}")
     throw (IO.userError "sample block mismatch")
+  unless checkPinnedMessage prog do throw (IO.userError "pinned observation block mismatch")
+  unless checkAt prog 19101 ExtBulk.main do throw (IO.userError "extension bulk mismatch")
+  for pc in [7270,7481,19040,19060,19074,19090,19101,19697,19706,19710,19726,19735,24330,24368] do
+    let altered := prog.set! pc { prog[pc]! with a1 := prog[pc]!.a1 ^^^ 1 }
+    if checkPinnedMessage altered then
+      throw (IO.userError s!"pinned observer accepted a change at {pc}")
   controls prog bs
   IO.println s!"OK Hop 3 production ROM, {prog.size} instructions, {bs.size} bytes, \
-    {mainCode.length} phase instructions, 165 initializer instructions, 631 header, 568 node, 203 zero, 285 lookup and 175 width instructions, VK authentication, \
-    first batch observations, challenge sampler blocks and all controls"
+    {mainCode.length} phase instructions, 165 initializer instructions, 2464 system decoder instructions, VK authentication, \
+    first batch observations, challenge sampler, pinned openings, extension observation blocks and all controls"

@@ -7,10 +7,10 @@ import Cryptix.CertiFRI.P3.GoldilocksExt5
 Pure-Lean specification matching Rust `multi_stark::p3_adapter::domain_blake2b`
 (`Blake2bDomain` and `Blake2b512V7Challenger`) bit-for-bit:
 
-* **25 pairwise-distinct RFC 7693 16-byte `personal` domain-separation tags**
+* **27 pairwise-distinct RFC 7693 16-byte `personal` domain-separation tags**
   covering plain KATs, `v7` and `v7-zk` Merkle leaf/compress, single/batch
-  transcript absorb/squeeze, verifying-key digests, and the 10 unified `ix/whir/*`
-  WHIR / WHIR-ZK domains.
+  transcript absorb/squeeze, verifying-key / VK-auth / framed claim digests,
+  and the 10 unified `ix/whir/*` WHIR / WHIR-ZK domains.
 * **Fixed-state chained-absorb / counter-mode-squeeze challenger:**
   - `state_0 = BLAKE2b-512(absorbDom, 0_u64_le || 0^64 || seed)`
   - On first squeeze after observations (`pending ≠ []`), advance `round := round + 1`,
@@ -38,6 +38,7 @@ inductive Blake2bDomain where
   | v7TranscriptSqueezeBatch
   | v7VerifyingKey
   | v7VkAuth
+  | v7Claim
   | v7ZkMerkleLeaf
   | v7ZkMerkleCompress
   | v7ZkTranscriptAbsorbSingle
@@ -69,6 +70,7 @@ def Blake2bDomain.personalBytes : Blake2bDomain → ByteArray
   | .v7TranscriptSqueezeBatch   => "ix/v7/fs/sqz/bt".toUTF8
   | .v7VerifyingKey             => "ix/v7/vk/digest".toUTF8
   | .v7VkAuth                   => "ix/v7/vk/auth".toUTF8
+  | .v7Claim                    => "ix/v7/claim/dig".toUTF8
   | .v7ZkMerkleLeaf             => "ix/v7zk/mrk/lf".toUTF8
   | .v7ZkMerkleCompress         => "ix/v7zk/mrk/nd".toUTF8
   | .v7ZkTranscriptAbsorbSingle  => "ix/v7zk/abs/sg".toUTF8
@@ -90,6 +92,22 @@ def Blake2bDomain.personalBytes : Blake2bDomain → ByteArray
 /-- Precomputed initial RFC 7693 `BLAKE2b-512` chaining state for `d`. -/
 def Blake2bDomain.initState (d : Blake2bDomain) : Digest64 :=
   initState512 d.personalBytes
+
+/-- Every `Blake2bDomain.personalBytes` tag fits within RFC 7693's 16-byte `personal` field. -/
+theorem Blake2bDomain.personalBytes_size_le_16 (d : Blake2bDomain) :
+    d.personalBytes.size ≤ 16 := by
+  cases d <;> decide
+
+/-- `Blake2bDomain.v7Claim` uses exact 15-byte ASCII `"ix/v7/claim/dig"` (NUL-padded to
+exact 16-byte RFC 7693 `personal` tag `"ix/v7/claim/dig\0"`). -/
+theorem Blake2bDomain.v7Claim_personalBytes_size :
+    Blake2bDomain.v7Claim.personalBytes.size = 15 := rfl
+
+/-- `Blake2bDomain.v7Claim` has a distinct RFC 7693 `BLAKE2b-512` initial chaining state
+from every other `Blake2bDomain` variant (kernel-checked pairwise disjointness). -/
+theorem Blake2bDomain.v7Claim_initState_disjoint (d : Blake2bDomain) (h : d ≠ .v7Claim) :
+    d.initState ≠ Blake2bDomain.v7Claim.initState := by
+  cases d <;> first | exact absurd rfl h | decide
 
 /-- Hash a `ByteArray` under domain `d`. -/
 def Blake2bDomain.hashBytes (d : Blake2bDomain) (msg : ByteArray) : Digest64 :=

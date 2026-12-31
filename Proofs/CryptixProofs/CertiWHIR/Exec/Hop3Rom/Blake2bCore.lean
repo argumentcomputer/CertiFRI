@@ -8,7 +8,7 @@ from `vm_stdlib.rs` (exact `469e747` bytecode parity):
 
 1. **Pure RFC 7693 Lazy-Flush Algebra:** `b2NumFull`, `blockWord`, `u64AsWordCell`,
    `chainBlocks` monotonicity/step lemmas, `hashWithInit_from_lazy`, and exact
-   `v7ClaimDigest64` / `Goldilocks.pushBytes` byte-packing bridge.
+   `v7ClaimDigest64` (`DOM_V7_CLAIM = 25`, `Wire.encodeClaims`) / `Goldilocks.pushBytes` bridges.
 2. **`B2StreamInv` RAM Invariant:** Exact correspondence between the Micro-VM's lazy-flush
    RAM cursors (`BLK_TOTAL_BYTES`, `BLK_IS_FIRST`, `BLK_DOM_OR_HPREV`, `BLK_WORD_IDX`,
    `BLK_BYTE_IN_WORD`, `BLK_TMP`, `BLK_BYTE_MUL`, `BLK_CUR_LO/HI`, `BLK_W[0..15]`) and
@@ -23,8 +23,7 @@ from `vm_stdlib.rs` (exact `469e747` bytecode parity):
    - `emitSubB2Finalize` (`76` instrs) → proves `tape.b2Table (mem RET0).c0.toNat =
      Blake2b.hashWithInit (blake2bDomainH0 domId) ⟨bs.toArray⟩`!
    - `emitSubB2HashValSlice` (`295` instrs) → proves exact equivalence to
-     `Blake2b.hashWithInit (blake2bDomainH0 domId) (vals.foldl Goldilocks.pushBytes .empty)`,
-     directly discharging `v7ClaimDigest64` in Phase 2!
+     `Blake2b.hashWithInit (blake2bDomainH0 domId) (vals.foldl Goldilocks.pushBytes .empty)`.
 -/
 
 set_option autoImplicit false
@@ -244,6 +243,9 @@ theorem blake2bDomainH0_v7Vk :
 
 theorem blake2bDomainH0_v7VkAuth :
     blake2bDomainH0 24 = Blake2bDomain.v7VkAuth.initState := rfl
+
+theorem blake2bDomainH0_v7Claim :
+    blake2bDomainH0 25 = Blake2bDomain.v7Claim.initState := rfl
 
 theorem blake2bDomain_hashBytes_eq (dom : Blake2bDomain) (bs : ByteArray) :
     dom.hashBytes bs = Blake2b.hashWithInit dom.initState bs := rfl
@@ -475,25 +477,19 @@ theorem blockWord_pushValsBytes (vals : List Goldilocks) (blkIdx w : Nat) (hw : 
   have hmul : 128 * blkIdx + 8 * w = 8 * (16 * blkIdx + w) := by omega
   rw [hmul, word64_pushValsBytes]
 
-/-- Exact connection to `Hop3Air.v7ClaimDigest64`! -/
-theorem v7ClaimDigest64_eq_pushValsBytes (claims : Array (Array Goldilocks)) :
+/-- Exact connection to framed `Hop3Air.v7ClaimDigest64` (`DOM_V7_CLAIM = 25`, `Wire.encodeClaims`). -/
+theorem v7ClaimDigest64_eq_hashWithInit (claims : Array (Array Goldilocks)) :
     v7ClaimDigest64 claims =
-      Blake2b.hashWithInit (blake2bDomainH0 16)
-        (pushValsBytes (claims.toList.flatMap Array.toList)) := by
-  unfold v7ClaimDigest64 pushValsBytes
-  rw [blake2bDomainH0_v7Vk, blake2bDomain_hashBytes_eq]
-  congr 1
-  have hflat : ∀ (acc : ByteArray) (rows : List (Array Goldilocks)),
-      rows.foldl (fun a row => row.foldl Goldilocks.pushBytes a) acc =
-        (rows.flatMap Array.toList).foldl Goldilocks.pushBytes acc := by
-    intro acc rows
-    induction rows generalizing acc with
-    | nil => rfl
-    | cons r rs ih =>
-      simp only [List.foldl_cons, List.flatMap_cons, List.foldl_append, Array.foldl_toList]
-      exact ih _
-  rw [← Array.foldl_toList]
-  exact hflat ByteArray.empty claims.toList
+      Blake2b.hashWithInit (blake2bDomainH0 25) (Wire.encodeClaims claims) := by
+  unfold v7ClaimDigest64
+  rw [blake2bDomainH0_v7Claim, blake2bDomain_hashBytes_eq]
+
+/-- Exact framed byte-list decomposition of `Wire.encClaims`:
+`u64le(claims.size) || concat_{row} (u64le(row.size) || concat_{v} u64le(v))`. -/
+theorem encClaims_eq_append (claims : Array (Array Goldilocks)) :
+    Wire.encClaims claims =
+      Wire.encU64 claims.size ++
+        claims.toList.flatMap (fun row => Wire.encU64 row.size ++ row.toList.flatMap Wire.encFelt) := rfl
 
 /-! ## 2. Exact `B2StreamInv` RAM Invariant -/
 

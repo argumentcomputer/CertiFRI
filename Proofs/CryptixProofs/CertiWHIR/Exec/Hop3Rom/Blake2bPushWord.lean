@@ -6,8 +6,8 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bPushByte
 Certifies the 64-bit word and field-element streaming push subroutines of `vm_stdlib.rs`
 (exact `469e747` bytecode) under `B2StreamInv`:
 
-1. `sub_b2_push_u32_word` (`223` instrs, `21970..22193`) → appends `Wire.encU64 (lo + 2^32 * hi)`.
-2. `sub_b2_push_val` (`13` instrs, `22193..22206`) → appends `Wire.encFelt a`.
+1. `sub_b2_push_u32_word` (`223` instrs, `22070..22293`) → appends `Wire.encU64 (lo + 2^32 * hi)`.
+2. `sub_b2_push_val` (`13` instrs, `22293..22306`) → appends `Wire.encFelt a`.
 3. Macros `emitB2PushValImm` / `emitB2PushValAddr`.
 -/
 

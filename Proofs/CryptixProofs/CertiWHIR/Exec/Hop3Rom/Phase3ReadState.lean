@@ -5,7 +5,7 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Sample
 The two squeeze calls read the same four interleaved tape lanes into
 different destination buffers. Each iteration writes the upper word first,
 reloads the packed lane, then writes the lower word. This proof follows
-the 226 production instructions at PCs 21461 through 21686.
+the 226 production instructions at PCs 21561 through 21786.
 -/
 
 set_option autoImplicit false
@@ -302,8 +302,8 @@ the two designated scratch cells, the two saved arguments, the return stack
 and the eight destination cells are excluded from the frame. -/
 theorem Sample.exec_readState (lo : 10 ≤ sp) (hi : sp+1 < 42)
     (retOrd : ret < Goldilocks.order) (dest : dst = Ram.BLK_W+1 ∨ dst = Ram.CH_WORDS)
-    (code : CodeAt prog 21461 Sample.readState) :
-    ExecLeadsP prog pubIo memSize tape 21461 ret
+    (code : CodeAt prog 21561 Sample.readState) :
+    ExecLeadsP prog pubIo memSize tape 21561 ret
       (fun s => s.r3 = Goldilocks.ofNat ret ∧
         s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         tape.b2Table (s.mem Ram.ARG0).c0.toNat = d ∧

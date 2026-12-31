@@ -84,18 +84,18 @@ private def liveV6NonPlainDomains : List Blake2b512Domain := [
 #guard liveV7Domains.map (fun d => pad16 d.personalBytes) == certifriV7PersonalLists
 #guard liveWhirDomains.map (fun d => pad16 d.personalBytes) == certiwhirPersonalLists
 
--- All 67 tags across `CertiBlake2b` (31) ∪ `CertiFRI v7` (15) ∪ `Hop 3 VK auth` (1)
+-- All 68 tags across `CertiBlake2b` (31) ∪ `CertiFRI v7` (15) ∪ `Hop 3 VK auth / Claim` (2)
 -- ∪ `CertiWHIR` (10) ∪ `CertiFRI v6/v6zk b2b` (10 non-plain) are exact 16 bytes and pairwise disjoint.
-private def all67LiveTags : List (List UInt8) :=
+private def all68LiveTags : List (List UInt8) :=
   DomainTag.all.map DomainTag.personalList ++
   liveV7Domains.map (fun d => pad16 d.personalBytes) ++
-  [pad16 Blake2bDomain.v7VkAuth.personalBytes] ++
+  [pad16 Blake2bDomain.v7VkAuth.personalBytes, pad16 Blake2bDomain.v7Claim.personalBytes] ++
   liveWhirDomains.map (fun d => pad16 d.personalBytes) ++
   liveV6NonPlainDomains.map (fun d => pad16 d.personalBytes)
 
-#guard all67LiveTags.length == 67
-#guard all67LiveTags.all (fun t => t.length == 16)
-#guard all67LiveTags.length == all67LiveTags.eraseDups.length
+#guard all68LiveTags.length == 68
+#guard all68LiveTags.all (fun t => t.length == 16)
+#guard all68LiveTags.length == all68LiveTags.eraseDups.length
 
 -- RFC 7693 `CertiBlake2b` KATs & fail-closed `hashChecked` bounds checks.
 #guard (Cryptix.CertiBlake2b.hash ByteArray.empty) == katDigestEmpty

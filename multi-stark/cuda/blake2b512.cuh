@@ -62,9 +62,10 @@ enum class V7Blake2bDomain : uint32_t {
     V7ZkTranscriptAbsorbBatch = 12,
     V7ZkTranscriptSqueezeBatch = 13,
     V7ZkVerifyingKey = 14,
+    V7Claim = 15,
 };
 
-constexpr uint32_t V7_BLAKE2B_DOMAIN_COUNT = 15U;
+constexpr uint32_t V7_BLAKE2B_DOMAIN_COUNT = 16U;
 
 // RFC 7693 §2.6 initialization vector IV[0..7] as scalar constexprs (usable in
 // both host and CUDA device code without ODR-using a host array) plus array
@@ -120,6 +121,7 @@ static __device__ __constant__ uint8_t V7_DOMAIN_PERSONAL_DEV[V7_BLAKE2B_DOMAIN_
     {'i','x','/','v','7','z','k','/','a','b','s','/','b','t',0,0},
     {'i','x','/','v','7','z','k','/','s','q','z','/','b','t',0,0},
     {'i','x','/','v','7','z','k','/','v','k','/','d','i','g','s',0},
+    {'i','x','/','v','7','/','c','l','a','i','m','/','d','i','g',0},
 };
 
 static __device__ __constant__ uint8_t V7_ZK_SALT_PERSONAL_DEV[16] = {
@@ -147,7 +149,7 @@ constexpr uint8_t BLAKE2B_SIGMA[12][16] = {
     {14, 10,  4,  8,  9, 15, 13,  6,  1, 12,  0,  2, 11,  7,  5,  3},
 };
 
-// Exact 16-byte RFC 7693 `personal` tags for all 15 `V7Blake2bDomain` values,
+// Exact 16-byte RFC 7693 `personal` tags for all 16 `V7Blake2bDomain` values,
 // matching `domain_blake2b.rs:Blake2bDomain::personal` byte-for-byte.
 constexpr uint8_t V7_DOMAIN_PERSONAL[V7_BLAKE2B_DOMAIN_COUNT][16] = {
     {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
@@ -165,6 +167,7 @@ constexpr uint8_t V7_DOMAIN_PERSONAL[V7_BLAKE2B_DOMAIN_COUNT][16] = {
     {'i','x','/','v','7','z','k','/','a','b','s','/','b','t',0,0},
     {'i','x','/','v','7','z','k','/','s','q','z','/','b','t',0,0},
     {'i','x','/','v','7','z','k','/','v','k','/','d','i','g','s',0},
+    {'i','x','/','v','7','/','c','l','a','i','m','/','d','i','g',0},
 };
 
 // Exact 16-byte RFC 7693 `personal` tag for keyed `v7-zk` leaf-salt derivation

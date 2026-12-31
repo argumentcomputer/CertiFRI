@@ -28,9 +28,9 @@ variable {prog : Array VmInstr} {pubIo : PubIoMap} {memSize : Nat} {tape : VmTap
 
 namespace Observe
 
-def beginPc : Nat := 24106
-def observePc : Nat := 24191
-def digestPc : Nat := 22789
+def beginPc : Nat := 24206
+def observePc : Nat := 24291
+def digestPc : Nat := 22889
 
 def main : List VmInstr :=
   emitB2PushValImm 5 observePc ++ (emitB2PushValImm 1 observePc ++ emitB2PushValImm 3 observePc)
@@ -71,7 +71,7 @@ end Observe
 /-- Check the three caller instruction sequences and both shared observation
 routines against the very instruction array used by the pinned ROM check. -/
 def ProductionRom.checkObserve (prog : Array VmInstr) : Bool :=
-  ProductionRom.check prog && checkAt prog 6461 Observe.main &&
+  ProductionRom.check prog && checkAt prog 6561 Observe.main &&
     checkAt prog Observe.observePc Observe.observeVal && checkAt prog Observe.beginPc Observe.beginStream &&
     checkAt prog Observe.digestPc (emitSubB2PushDigestH b2.pushU32WPc)
 
@@ -176,11 +176,11 @@ private theorem call_addr {src dst : Nat} (hs : src < Goldilocks.order) (hd : ds
 /-- The first observation saves its return address and the value 5 while
 the streaming prefix is built. -/
 private theorem start_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
-    (mainCode : CodeAt prog 6461 main) (subCode : CodeAt prog observePc observeVal) :
-    ExecLeadsP prog pubIo memSize tape 6461 beginPc
+    (mainCode : CodeAt prog 6561 main) (subCode : CodeAt prog observePc observeVal) :
+    ExecLeadsP prog pubIo memSize tape 6561 beginPc
       (fun s => stack s.mem sp ∧ s.mem Ram.CH_DIRTY = cell 0)
       (fun s u => u.r3 = Goldilocks.ofNat (observePc + 24) ∧
-        stack u.mem (sp+1) ∧ u.mem sp = cell 6468 ∧ u.mem Ram.CH_S0 = cell 5 ∧
+        stack u.mem (sp+1) ∧ u.mem sp = cell 6568 ∧ u.mem Ram.CH_S0 = cell 5 ∧
         handle u.mem = handle s.mem ∧
         MemAgreeOn (fun a => (76 ≤ a ∧ a ≤ 95) ∨ StdRam.APP_BASE ≤ a) s.mem u.mem) := by
   unfold observeVal at subCode
@@ -197,7 +197,7 @@ private theorem start_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     dirty_test (dirty := 0) (by decide) cd f t pt
       (by dsimp only; rw [mt, memWrite_ne (by decide), clean]) rt
   obtain ⟨i,v,hi',hv,pv,mv,rv⟩ :=
-    exec_emitPushRa_at (sp := sp) (retPc := 6468) lo (by unfold Ram.CALL_STACK_BASE; omega)
+    exec_emitPushRa_at (sp := sp) (retPc := 6568) lo (by unfold Ram.CALL_STACK_BASE; omega)
       cp g u pu ⟨ru3.trans ra, by rw [mu, mt, memWrite_ne (by decide)]; exact ss⟩ ru
   obtain ⟨j,w,hj,hw,pw,mw,rw'⟩ := move_arg (by decide) (by decide) cm i v pv trivial rv
   obtain ⟨k,x,hk,hx,px,ex,rx⟩ := exec_jal (target := beginPc) (by decide) (codeAt_head cj)
@@ -279,7 +279,7 @@ return PCs identify both suspended calls, and the pending first observation
 is still in its temporary cell. -/
 structure DigestArgs (tape : VmTape) (m : Nat → GoldilocksExt5) (sp : Nat) (fri : FriParams) : Prop where
   stack : m Ram.SP = cell (sp+2)
-  mainReturn : m sp = cell 6468
+  mainReturn : m sp = cell 6568
   nextReturn : m (sp+1) = cell (observePc+24)
   value : m Ram.CH_S0 = cell 5
   absorb : m Ram.CH_ABS_DOM = cell 14
@@ -333,9 +333,9 @@ private theorem begin_word (lo : 10 ≤ sp) (hi : sp + 8 < 42)
 /-- Unconditional prefix from the first observation to the digest-handle
 call, with the first eight stream bytes and both suspended return addresses. -/
 theorem exec_observe_to_digest (lo : 10 ≤ sp) (hi : sp + 8 < 42)
-    (sub : Hop3B2SubsCode prog b2) (mainCode : CodeAt prog 6461 main)
+    (sub : Hop3B2SubsCode prog b2) (mainCode : CodeAt prog 6561 main)
     (obs : CodeAt prog observePc observeVal) (beginCode : CodeAt prog beginPc beginStream) :
-    ExecLeadsP prog pubIo memSize tape 6461 digestPc
+    ExecLeadsP prog pubIo memSize tape 6561 digestPc
       (fun s => stack s.mem sp ∧ Hop3Phase3Initialized tape s.mem fri ∧
         8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => u.r3 = Goldilocks.ofNat (beginPc+57) ∧ DigestArgs tape u.mem sp fri ∧
@@ -414,7 +414,7 @@ private theorem finish_begin {original : Mem} (lo : 10 ≤ sp) (hi : sp + 8 < 42
     ExecLeadsP prog pubIo memSize tape (beginPc+57) (observePc+24)
       (fun s => stack s.mem (sp+2) ∧ B2StreamInv tape s.mem 14 (observationPrefix fri) ∧
         MemAgreeOn (kept (sp+2)) original s.mem)
-      (fun s u => stack u.mem (sp+1) ∧ u.mem sp = cell 6468 ∧ u.mem Ram.CH_S0 = cell 5 ∧
+      (fun s u => stack u.mem (sp+1) ∧ u.mem sp = cell 6568 ∧ u.mem Ram.CH_S0 = cell 5 ∧
         Hop3Phase3Absorbing tape u.mem fri [] ∧ handle u.mem = handle s.mem ∧
         MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
   have c := codeAt_append_right code
@@ -508,8 +508,8 @@ private theorem apply_value {m : Mem} {seen : List UInt8} {value : Nat}
 
 private theorem restore_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal) :
-    ExecLeadsP prog pubIo memSize tape (observePc+24) 6468
-      (fun s => stack s.mem (sp+1) ∧ s.mem sp = cell 6468 ∧ s.mem Ram.CH_S0 = cell 5 ∧
+    ExecLeadsP prog pubIo memSize tape (observePc+24) 6568
+      (fun s => stack s.mem (sp+1) ∧ s.mem sp = cell 6568 ∧ s.mem Ram.CH_S0 = cell 5 ∧
         Hop3Phase3Absorbing tape s.mem fri [] ∧ 8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208 ∧
         Hop3Phase3Absorbing tape u.mem fri (Wire.encU64 5) ∧
@@ -527,7 +527,7 @@ private theorem restore_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
       sub (by decide) (by decide) (by decide) state g u pu
       ⟨by rw [eu],by rw [eu,mt,value],ss,budget⟩ ru
   obtain ⟨j,w,hj,hw,pw,mw,rw'⟩ :=
-    exec_emitPopRaAndRet_at (sp := sp) (retPc := 6468) lo (by unfold Ram.CALL_STACK_BASE; omega)
+    exec_emitPopRaAndRet_at (sp := sp) (retPc := 6568) lo (by unfold Ram.CALL_STACK_BASE; omega)
       (by decide) pop i v pv ⟨sv,by rw [frame _ (.inl ⟨lo,by omega⟩), stored]; rfl⟩ rv
   have same (a : Nat) (ha : 46 ≤ a) : w.mem a = v.mem a := by
     rw [mw, memWrite_ne (by unfold Ram.SP; omega)]
@@ -588,9 +588,9 @@ private theorem pending_eq (fri : FriParams) :
   rfl
 
 private theorem continue_observations (lo : 10 ≤ sp) (hi : sp + 8 < 42)
-    (sub : Hop3B2SubsCode prog b2) (mainCode : CodeAt prog 6461 main)
+    (sub : Hop3B2SubsCode prog b2) (mainCode : CodeAt prog 6561 main)
     (obs : CodeAt prog observePc observeVal) :
-    ExecLeadsP prog pubIo memSize tape 6468 6482
+    ExecLeadsP prog pubIo memSize tape 6568 6582
       (fun s => stack s.mem sp ∧ Hop3Phase3Absorbing tape s.mem fri (Wire.encU64 5) ∧
         8 * (handle s.mem + 416) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 416 ∧
@@ -610,10 +610,10 @@ private theorem continue_observations (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     by rw [pending_eq]; exact last,memAgreeOn_trans ft fu⟩,ru⟩
 
 private theorem resume {m : Mem} (lo : 10 ≤ sp) (hi : sp + 8 < 42)
-    (sub : Hop3B2SubsCode prog b2) (mainCode : CodeAt prog 6461 main)
+    (sub : Hop3B2SubsCode prog b2) (mainCode : CodeAt prog 6561 main)
     (obs : CodeAt prog observePc observeVal) (beginCode : CodeAt prog beginPc beginStream)
     (args : DigestArgs tape m sp fri) :
-    ExecLeadsP prog pubIo memSize tape (beginPc+57) 6482
+    ExecLeadsP prog pubIo memSize tape (beginPc+57) 6582
       (fun s => stack s.mem (sp+2) ∧ B2StreamInv tape s.mem 14 (observationPrefix fri) ∧
         MemAgreeOn (kept (sp+2)) m s.mem ∧ 8 * (handle s.mem + 624) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 624 ∧
@@ -634,7 +634,7 @@ The 2496-handle allowance covers one round word, eight words of the
 digest at the saved handle, and the three observed values. -/
 theorem ProductionRom.observe_prefix (ok : ProductionRom.checkObserve prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 6461 6482
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 6561 6582
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Hop3Phase3Initialized tape s.mem fri ∧
         8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + 2496) + 8 < Goldilocks.order)
@@ -667,22 +667,22 @@ theorem ProductionRom.observe_prefix (ok : ProductionRom.checkObserve prog = tru
   intro a ha
   rw [fv _ ha, frame _ (.inr (.inr ha)), ft _ ha]
 
-private theorem room_init {x : Nat} (room : 8 * (x + 7540) + 8 < Goldilocks.order) :
-    8 * (x + 5018) + 8 < Goldilocks.order :=
+private theorem room_init {x : Nat} (room : 8 * (x + 140062) + 8 < Goldilocks.order) :
+    8 * (x + 137540) + 8 < Goldilocks.order :=
   Nat.lt_of_le_of_lt (Nat.add_le_add_right
-    (Nat.mul_le_mul_left 8 (Nat.add_le_add_left (by decide : 5018 ≤ 7540) x)) 8) room
+    (Nat.mul_le_mul_left 8 (Nat.add_le_add_left (by decide : 137540 ≤ 140062) x)) 8) room
 
-private theorem room_observe {x y : Nat} (room : 8 * (x + 7540) + 8 < Goldilocks.order)
-    (used : y ≤ x + 5044) : 8 * (y + 2496) + 8 < Goldilocks.order := by
-  have le : y + 2496 ≤ x + 7540 := calc
-    _ ≤ x + 5044 + 2496 := Nat.add_le_add_right used _
-    _ = _ := Nat.add_assoc x 5044 2496
+private theorem room_observe {x y : Nat} (room : 8 * (x + 140062) + 8 < Goldilocks.order)
+    (used : y ≤ x + 137566) : 8 * (y + 2496) + 8 < Goldilocks.order := by
+  have le : y + 2496 ≤ x + 140062 := calc
+    _ ≤ x + 137566 + 2496 := Nat.add_le_add_right used _
+    _ = _ := Nat.add_assoc x 137566 2496
   exact Nat.lt_of_le_of_lt (Nat.add_le_add_right (Nat.mul_le_mul_left 8 le) 8) room
 
-private theorem total_cost {x y z : Nat} (prev : y ≤ x + 5044) (last : z ≤ y + 2496) :
-    z ≤ x + 7540 := calc
-  _ ≤ x + 5044 + 2496 := last.trans (Nat.add_le_add_right prev _)
-  _ = _ := Nat.add_assoc x 5044 2496
+private theorem total_cost {x y z : Nat} (prev : y ≤ x + 137566) (last : z ≤ y + 2496) :
+    z ≤ x + 140062 := calc
+  _ ≤ x + 137566 + 2496 := last.trans (Nat.add_le_add_right prev _)
+  _ = _ := Nat.add_assoc x 137566 2496
 
 /-- The checked production run from Phase 2 to the instruction just before
 the verifying-key digest observation. The decoded system and preamble, the
@@ -690,10 +690,10 @@ public claim authentication and the earlier frame are all preserved. -/
 theorem ProductionRom.through_observations_with_tables {sys : System Goldilocks Digest64}
     {vkMeta : V7VkDigestMeta} {claimDig : Digest64} (ok : ProductionRom.checkObserve prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape ProductionRom.start 6482
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape ProductionRom.start 6582
       (fun s =>
         s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
-        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + 7540) + 8 < Goldilocks.order ∧
+        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + 140062) + 8 < Goldilocks.order ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧ DigestLimbsAt s.mem Hop3ProdRam.pubClaimDig claimDig)
       (fun s u =>
         ∃ pre : BatchPreamble Goldilocks Digest64,
@@ -704,10 +704,10 @@ theorem ProductionRom.through_observations_with_tables {sys : System Goldilocks 
           v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
           u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
           Hop3Phase3Absorbing tape u.mem sys.fri (batchPrefix sys.fri).inner.pending.data.toList ∧
-          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 7540 ∧
+          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 140062 ∧
           MemAgreeOn (fun a =>
             StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) s.mem u.mem) := by
   have base := ok
@@ -731,10 +731,10 @@ theorem ProductionRom.through_observations_with_tables {sys : System Goldilocks 
 theorem ProductionRom.through_observations {sys : System Goldilocks Digest64}
     {vkMeta : V7VkDigestMeta} {claimDig : Digest64} (ok : ProductionRom.checkObserve prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape ProductionRom.start 6482
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape ProductionRom.start 6582
       (fun s =>
         s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
-        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + 7540) + 8 < Goldilocks.order ∧
+        8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + 140062) + 8 < Goldilocks.order ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧ DigestLimbsAt s.mem Hop3ProdRam.pubClaimDig claimDig)
       (fun s u =>
         ∃ pre : BatchPreamble Goldilocks Digest64,
@@ -744,10 +744,10 @@ theorem ProductionRom.through_observations {sys : System Goldilocks Digest64}
           v7ClaimDigest64 (flattenShardClaims pre.headers) = claimDig ∧
           u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
           Hop3Phase3Absorbing tape u.mem sys.fri (batchPrefix sys.fri).inner.pending.data.toList ∧
-          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 7540 ∧
+          (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 140062 ∧
           MemAgreeOn (fun a =>
             StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) s.mem u.mem) := by
   intro fuel s hp init run

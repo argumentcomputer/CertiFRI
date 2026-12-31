@@ -38,11 +38,11 @@ open BaseCall
 /-- Select a refill only when the output cursor is exactly eight. The
 buffered branch restores the cursor in the register used by the word load. -/
 theorem Sample.exec_word_prefix (lo : 10 ≤ sp) (hi : sp+1 < 42)
-    (valid : pos ≤ 8) (code : CodeAt prog 24486 Sample.sampleU64) :
-    ExecLeadsP prog pubIo memSize tape 24486 (if pos = 8 then 24368 else 24512)
+    (valid : pos ≤ 8) (code : CodeAt prog 24586 Sample.sampleU64) :
+    ExecLeadsP prog pubIo memSize tape 24586 (if pos = 8 then 24468 else 24612)
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ stack s.mem sp ∧ s.mem Ram.CH_OUT_POS = cell pos)
       (fun s u => u.mem = memWrite (memWrite s.mem Ram.SP (cell (sp+1))) sp (cell ret) ∧
-        (if pos = 8 then u.r3 = Goldilocks.ofNat 24509 else u.r0 = Goldilocks.ofNat pos)) := by
+        (if pos = 8 then u.r3 = Goldilocks.ofNat 24609 else u.r0 = Goldilocks.ofNat pos)) := by
   obtain ⟨push,c1⟩ := codeAt_split code (n := 14) rfl
   obtain ⟨test,c2⟩ := codeAt_split c1 (n := 8) rfl
   obtain ⟨load,branch⟩ := codeAt_split test (n := 3) rfl
@@ -55,11 +55,11 @@ theorem Sample.exec_word_prefix (lo : 10 ≤ sp) (hi : sp+1 < 42)
     rw [value,mu,memWrite_ne (by unfold Ram.CH_OUT_POS; omega),memWrite_ne (by decide),cursor]
     rfl
   obtain ⟨j,z,hj,hz,rz,jump⟩ := exec_emitBneImmSkip_split
-    (target := 24512) (val := 8) (by decide) (by decide) branch pv rv
+    (target := 24612) (val := 8) (by decide) (by decide) branch pv rv
   rcases jump with ⟨eq,ez⟩ | ⟨ne,ez⟩
   · have maxed := gl_ofNat_inj_of_lt (valid.trans_lt (by decide)) (by decide) (read.symm.trans eq)
     obtain ⟨k,x,hk,hx,px,ex,rx⟩ :=
-      exec_jal (target := 24368) (by decide) (codeAt_head c2) j z (by rw [ez]) trivial rz
+      exec_jal (target := 24468) (by decide) (codeAt_head c2) j z (by rw [ez]) trivial rz
     exact ⟨k,x,by omega,by omega,by rw [ite_eq_left maxed]; exact px,
       ⟨by rw [ex,ez]; exact mv.trans mu,by rw [ite_eq_left maxed,ex]⟩,rx⟩
   · have buffered : pos ≠ 8 := fun h => ne (by rw [read,h])
@@ -68,8 +68,8 @@ theorem Sample.exec_word_prefix (lo : 10 ≤ sp) (hi : sp+1 < 42)
 
 namespace BaseCall
 
-private theorem take (valid : pos < 8) (code : CodeAt prog 24512 Sample.takeWord) :
-    ExecLeadsP prog pubIo memSize tape 24512 24523
+private theorem take (valid : pos < 8) (code : CodeAt prog 24612 Sample.takeWord) :
+    ExecLeadsP prog pubIo memSize tape 24612 24623
       (fun s => s.r0 = Goldilocks.ofNat pos ∧ s.mem (Ram.CH_WORDS + pos) = u64AsWordCell w)
       (fun s u => u.mem = memWrite (memWrite s.mem Ram.RET0 (u64AsWordCell w))
         Ram.CH_OUT_POS (cell (pos+1))) := by
@@ -115,8 +115,8 @@ end BaseCall
 /-- Consume one word from the output array and restore the word caller's
 stack. Both paths, buffered and newly refilled, join here. -/
 theorem Sample.exec_takeWord (lo : 10 ≤ sp) (hi : sp+1 < 42) (retOrd : ret < Goldilocks.order)
-    (valid : pos < 8) (code : CodeAt prog 24486 Sample.sampleU64) :
-    ExecLeadsP prog pubIo memSize tape 24512 ret
+    (valid : pos < 8) (code : CodeAt prog 24586 Sample.sampleU64) :
+    ExecLeadsP prog pubIo memSize tape 24612 ret
       (fun s => s.r0 = Goldilocks.ofNat pos ∧ s.mem (Ram.CH_WORDS+pos) = u64AsWordCell w ∧
         stack s.mem (sp+1) ∧ s.mem sp = cell ret)
       (fun s u => u.mem = memWrite (memWrite (memWrite s.mem Ram.RET0 (u64AsWordCell w))
@@ -147,7 +147,7 @@ def WordStep (prog : Array VmInstr) (pubIo : PubIoMap) (memSize : Nat) (tape : V
   ∀ {sp ret : Nat} {c next : V7Challenger} {w : UInt64}, 10 ≤ sp → sp+7 < 42 →
     ret < Goldilocks.order → c.squeezeCtr.toNat+1 < Goldilocks.order →
     c.sampleU64 = (next,w) →
-    ExecLeadsP prog pubIo memSize tape 24486 ret
+    ExecLeadsP prog pubIo memSize tape 24586 ret
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ stack s.mem sp ∧ Inv s.mem c ∧
         8*(handle s.mem+52)+8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ u.mem Ram.RET0 = u64AsWordCell w ∧ Inv u.mem next ∧
@@ -159,12 +159,12 @@ The saved return address stays on the stack in that case. -/
 def basePC (ret : Nat) (value : Option Goldilocks) : Nat :=
   match value with
   | some _ => ret
-  | none => 24486
+  | none => 24586
 
 def baseExit (sp ret : Nat) (value : Option Goldilocks) (u : VmState) : Prop :=
   match value with
   | some x => stack u.mem sp ∧ u.mem Ram.RET0 = GoldilocksExt5.embed x
-  | none => u.r3 = Goldilocks.ofNat 24548 ∧ stack u.mem (sp+1) ∧ u.mem sp = cell ret
+  | none => u.r3 = Goldilocks.ofNat 24648 ∧ stack u.mem (sp+1) ∧ u.mem sp = cell ret
 
 end Sample
 
@@ -195,11 +195,11 @@ private theorem restore {m m' : Mem} {x : Goldilocks}
 private theorem loop (stable : Sample.WordStable Inv)
     (word : Sample.WordStep prog pubIo memSize tape Inv)
     (lo : 10 ≤ sp) (hi : sp+8 < 42) (retOrd : ret < Goldilocks.order)
-    (code : CodeAt prog 24533 Sample.sampleBase)
+    (code : CodeAt prog 24633 Sample.sampleBase)
     (cap : c.squeezeCtr.toNat+n < Goldilocks.order)
     (sample : c.sampleBaseAux n = (next,value)) :
-    ExecLeadsS prog pubIo memSize tape 24486 (Sample.basePC ret value)
-      (fun s => s.r3 = Goldilocks.ofNat 24548 ∧ stack s.mem (sp+1) ∧ s.mem sp = cell ret ∧
+    ExecLeadsS prog pubIo memSize tape 24586 (Sample.basePC ret value)
+      (fun s => s.r3 = Goldilocks.ofNat 24648 ∧ stack s.mem (sp+1) ∧ s.mem sp = cell ret ∧
         Inv s.mem c ∧ 8*(handle s.mem+52*n)+8 < Goldilocks.order)
       (fun s u => Sample.baseExit sp ret value u ∧ Inv u.mem next ∧
         next.squeezeCtr.toNat ≤ c.squeezeCtr.toNat+n ∧ handle u.mem ≤ handle s.mem+52*n ∧
@@ -215,7 +215,7 @@ private theorem loop (stable : Sample.WordStable Inv)
     obtain ⟨after,w,draw⟩ : ∃ a b, c.sampleU64 = (a,b) :=
       ⟨c.sampleU64.1,c.sampleU64.2,rfl⟩
     obtain ⟨g,u,hg,hu,pu,⟨su,val,live,count,cost,keep⟩,ru⟩ :=
-      word (sp := sp+1) (ret := 24548) (by omega) hi (by decide) (by omega) draw
+      word (sp := sp+1) (ret := 24648) (by omega) hi (by decide) (by omega) draw
         f s hp ⟨ra,ss,state,by omega⟩ run
     have saved : u.mem sp = cell ret :=
       (keep _ (.inl ⟨lo,by omega⟩)).trans slot
@@ -245,14 +245,14 @@ private theorem loop (stable : Sample.WordStable Inv)
 end BaseCall
 
 /-- The full base subroutine, with the live word sampler as an explicit
-input. Exhaustion is represented by a suspended retry at PC 24486. -/
+input. Exhaustion is represented by a suspended retry at PC 24586. -/
 theorem Sample.exec_base_bounded (stable : Sample.WordStable Inv)
     (word : Sample.WordStep prog pubIo memSize tape Inv)
     (lo : 10 ≤ sp) (hi : sp+8 < 42) (retOrd : ret < Goldilocks.order)
-    (code : CodeAt prog 24533 Sample.sampleBase)
+    (code : CodeAt prog 24633 Sample.sampleBase)
     (cap : c.squeezeCtr.toNat+n < Goldilocks.order)
     (sample : c.sampleBaseAux n = (next,value)) :
-    ExecLeadsP prog pubIo memSize tape 24533 (Sample.basePC ret value)
+    ExecLeadsP prog pubIo memSize tape 24633 (Sample.basePC ret value)
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ stack s.mem sp ∧ Inv s.mem c ∧
         8*(handle s.mem+52*n)+8 < Goldilocks.order)
       (fun s u => Sample.baseExit sp ret value u ∧ Inv u.mem next ∧
@@ -283,10 +283,10 @@ by the number of permitted word draws. -/
 theorem Sample.exec_base {x : Goldilocks} (stable : Sample.WordStable Inv)
     (word : Sample.WordStep prog pubIo memSize tape Inv)
     (lo : 10 ≤ sp) (hi : sp+8 < 42) (retOrd : ret < Goldilocks.order)
-    (code : CodeAt prog 24533 Sample.sampleBase)
+    (code : CodeAt prog 24633 Sample.sampleBase)
     (cap : c.squeezeCtr.toNat+n < Goldilocks.order)
     (sample : c.sampleBaseAux n = (next,some x)) :
-    ExecLeadsP prog pubIo memSize tape 24533 ret
+    ExecLeadsP prog pubIo memSize tape 24633 ret
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Inv s.mem c ∧ 8*((s.mem Ram.B2_NEXT_H).c0.toNat+52*n)+8 < Goldilocks.order)
       (fun s u => u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧

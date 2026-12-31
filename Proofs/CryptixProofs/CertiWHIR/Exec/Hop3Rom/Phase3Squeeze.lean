@@ -2,7 +2,7 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3ReadState
 
 /-! # Hop 3 counter-mode squeeze
 
-At PC 24383 the flush has returned. The next 103 instructions encode
+At PC 24483 the flush has returned. The next 103 instructions encode
 the round, the eight state words and the squeeze counter, invoke the
 single-block compression under the batch squeeze domain, and fill the
 eight-word output buffer. See `vm_stdlib.rs:2168–2205`.
@@ -115,7 +115,7 @@ private def outside (sp dst a : Nat) : Prop :=
 private theorem exec_readTo {src dst : Nat} (lo : 10 ≤ sp) (hi : sp+1 < 42)
     (ord : pc+8 < Goldilocks.order) (small : src < Goldilocks.order)
     (dest : dst = Ram.BLK_W+1 ∨ dst = Ram.CH_WORDS)
-    (reader : CodeAt prog 21461 Sample.readState)
+    (reader : CodeAt prog 21561 Sample.readState)
     (code : CodeAt prog pc (Sample.readTo src dst)) :
     ExecLeadsP prog pubIo memSize tape pc (pc+8)
       (fun s => stack s.mem sp ∧ tape.b2Table (s.mem src).c0.toNat = d)
@@ -130,7 +130,7 @@ private theorem exec_readTo {src dst : Nat} (lo : 10 ≤ sp) (hi : sp+1 < 42)
   obtain ⟨f4,s4,hf4,hs4,p4,e4,r4⟩ := exec_ext5FromR0 (ops 2 (by simp)) f3 s3 p3 trivial r3
   obtain ⟨f5,s5,hf5,hs5,p5,⟨m5,_⟩,r5⟩ :=
     ReadState.put_zero (by decide) (ops 3 (by simp)) f4 s4 p4 (by rw [e4,e3]; exact z2) r4
-  obtain ⟨f6,s6,hf6,hs6,p6,e6,r6⟩ := exec_jal (target := 21461) (by decide)
+  obtain ⟨f6,s6,hf6,hs6,p6,e6,r6⟩ := exec_jal (target := 21561) (by decide)
     (ops 4 (by simp)) f5 s5 p5 trivial r5
   have mem : s6.mem = memWrite (memWrite s.mem Ram.ARG0 (s.mem src)) Ram.ARG1 (cell dst) := by
     rw [e6,m5,e4,e3]
@@ -201,8 +201,8 @@ private theorem data_cells {m : Mem}
 
 private theorem exec_prepare (lo : 10 ≤ sp) (hi : sp+1 < 42)
     (r : round < Goldilocks.order) (c : ctr < Goldilocks.order)
-    (reader : CodeAt prog 21461 Sample.readState) (code : CodeAt prog 24383 prepare) :
-    ExecLeadsP prog pubIo memSize tape 24383 24415
+    (reader : CodeAt prog 21561 Sample.readState) (code : CodeAt prog 24483 prepare) :
+    ExecLeadsP prog pubIo memSize tape 24483 24515
       (fun s => stack s.mem sp ∧ s.mem Ram.CH_ROUND_ID = cell round ∧
         s.mem Ram.CH_SQZ_CTR = cell ctr ∧ tape.b2Table (s.mem Ram.CH_STATE_H).c0.toNat = d)
       (fun s u => stack u.mem sp ∧ handle u.mem = handle s.mem ∧
@@ -240,9 +240,9 @@ private theorem exec_prepare (lo : 10 ≤ sp) (hi : sp+1 < 42)
     rw [mw,memWrite_ne (by unfold Ram.BLK_W; omega),same _ (safe_read lo (by omega) (.inl rfl) (.inl ha)),
         mu,memWrite_ne (by unfold Ram.BLK_W; omega)]
 
-private theorem exec_alloc (code : CodeAt prog 24415 Sample.alloc) :
-    ExecLeadsP prog pubIo memSize tape 24415 b2.feed5Pc (fun _ => True)
-      (fun s u => u.r3 = Goldilocks.ofNat 24435 ∧
+private theorem exec_alloc (code : CodeAt prog 24515 Sample.alloc) :
+    ExecLeadsP prog pubIo memSize tape 24515 b2.feed5Pc (fun _ => True)
+      (fun s u => u.r3 = Goldilocks.ofNat 24535 ∧
         u.mem = memWrite (memWrite (memWrite s.mem Ram.B2_NEXT_H (cell (handle s.mem+26)))
           Ram.CH_TMP0 (cell (handle s.mem))) Ram.B2_S1 (cell (8*handle s.mem))) := by
   unfold Sample.alloc at code
@@ -269,8 +269,8 @@ private def pairs (tape : VmTape) (h : Nat) (b : Block) : Prop :=
 private theorem exec_feed {b : Block}
     (lo : 10 ≤ sp) (hi : sp+1 < 42)
     (feed : CodeAt prog b2.feed5Pc emitSubB2Feed5Pairs)
-    (code : CodeAt prog 24415 Sample.alloc) :
-    ExecLeadsP prog pubIo memSize tape 24415 24435
+    (code : CodeAt prog 24515 Sample.alloc) :
+    ExecLeadsP prog pubIo memSize tape 24515 24535
       (fun s => stack s.mem sp ∧ 8*handle s.mem+8 < Goldilocks.order ∧ dataAt s.mem b)
       (fun s u => stack u.mem sp ∧ handle u.mem = handle s.mem+26 ∧
         u.mem Ram.CH_TMP0 = cell (handle s.mem) ∧ u.mem Ram.B2_S1 = cell (8*handle s.mem) ∧
@@ -285,7 +285,7 @@ private theorem exec_feed {b : Block}
     rw [mu,memWrite_ne (by decide),memWrite_ne (by decide),memWrite_ne (by decide)]
     exact ss
   obtain ⟨g,v,hg,hv,pv,⟨fed,sv,app⟩,rv⟩ :=
-    exec_subB2Feed5Pairs (retPc := 24435) (sp := sp) (by decide) lo hi feed
+    exec_subB2Feed5Pairs (retPc := 24535) (sp := sp) (by decide) lo hi feed
       f u pu ⟨ra,by rw [idx]; exact budget,su⟩ ru
   have safe (a : Nat) (ha : a = 0 ∨ a = 73 ∨ a = 83 ∨ persistent sp a) :
       v.mem a = u.mem a := by
@@ -342,8 +342,8 @@ private theorem exec_zero {h p : Nat} (limit : 8*h+p < Goldilocks.order)
     ⟨by rw [ew,ev,eu],by rw [ew]; exact v1,by rw [ew]; exact v2,fed⟩,rw'⟩
 
 private theorem exec_zeros {h : Nat} (budget : 8*h+8 < Goldilocks.order)
-    (code : CodeAt prog 24435 Sample.zeros) :
-    ExecLeadsP prog pubIo memSize tape 24435 24448
+    (code : CodeAt prog 24535 Sample.zeros) :
+    ExecLeadsP prog pubIo memSize tape 24535 24548
       (fun s => s.mem Ram.B2_S1 = cell (8*h))
       (fun s u => u.mem = s.mem ∧ tape.packTable (8*h+5) = (0,0) ∧
         tape.packTable (8*h+6) = (0,0) ∧ tape.packTable (8*h+7) = (0,0)) := by
@@ -366,8 +366,8 @@ private theorem exec_zeros {h : Nat} (budget : 8*h+8 < Goldilocks.order)
   exact ⟨n,z,by omega,by omega,pz,⟨by rw [mz,mx,mw,mv],f5,f6,f7⟩,rz⟩
 
 private theorem exec_compress {h : Nat} (ord : h < Goldilocks.order)
-    (code : CodeAt prog 24448 Sample.compress) :
-    ExecLeadsP prog pubIo memSize tape 24448 24459
+    (code : CodeAt prog 24548 Sample.compress) :
+    ExecLeadsP prog pubIo memSize tape 24548 24559
       (fun s => s.mem Ram.CH_TMP0 = cell h ∧ s.mem Ram.CH_SQZ_DOM = cell 15)
       (fun s u => u.mem = s.mem ∧ tape.b2Table h =
         Blake2b.compress (blake2bDomainH0 15) (packTableBlock tape.packTable h) 80 0 true) := by
@@ -402,8 +402,8 @@ private def mix := Sample.alloc ++ (Sample.zeros ++ Sample.compress)
 
 private theorem exec_mix (lo : 10 ≤ sp) (hi : sp+1 < 42)
     (feed : CodeAt prog b2.feed5Pc emitSubB2Feed5Pairs)
-    (code : CodeAt prog 24415 mix) :
-    ExecLeadsP prog pubIo memSize tape 24415 24459
+    (code : CodeAt prog 24515 mix) :
+    ExecLeadsP prog pubIo memSize tape 24515 24559
       (fun s => stack s.mem sp ∧ 8*handle s.mem+8 < Goldilocks.order ∧
         s.mem Ram.CH_SQZ_DOM = cell 15 ∧ dataAt s.mem (block round ctr d))
       (fun s u => stack u.mem sp ∧ handle u.mem = handle s.mem+26 ∧
@@ -437,8 +437,8 @@ private theorem exec_mix (lo : 10 ≤ sp) (hi : sp+1 < 42)
   rw [readHandle]
   exact ⟨su,cost,dig,stable⟩
 
-private theorem exec_counter (code : CodeAt prog 24467 Sample.advanceCounter) :
-    ExecLeadsP prog pubIo memSize tape 24467 24476
+private theorem exec_counter (code : CodeAt prog 24567 Sample.advanceCounter) :
+    ExecLeadsP prog pubIo memSize tape 24567 24576
       (fun s => s.mem Ram.CH_SQZ_CTR = cell ctr)
       (fun s u => u.mem = memWrite (memWrite s.mem Ram.CH_SQZ_CTR (cell (ctr+1))) Ram.CH_OUT_POS (cell 0)) := by
   unfold Sample.advanceCounter at code
@@ -463,10 +463,10 @@ private theorem exec_counter (code : CodeAt prog 24467 Sample.advanceCounter) :
 
 private theorem run_body (lo : 10 ≤ sp) (hi : sp+2 < 42)
     (retOrd : ret < Goldilocks.order) (r : round < Goldilocks.order)
-    (c : ctr < Goldilocks.order) (reader : CodeAt prog 21461 Sample.readState)
+    (c : ctr < Goldilocks.order) (reader : CodeAt prog 21561 Sample.readState)
     (feed : CodeAt prog b2.feed5Pc emitSubB2Feed5Pairs)
-    (code : CodeAt prog 24383 Sample.blockBody) :
-    ExecLeadsP prog pubIo memSize tape 24383 ret
+    (code : CodeAt prog 24483 Sample.blockBody) :
+    ExecLeadsP prog pubIo memSize tape 24483 ret
       (fun s => stack s.mem (sp+1) ∧ s.mem sp = cell ret ∧
         s.mem Ram.CH_ROUND_ID = cell round ∧ s.mem Ram.CH_SQZ_CTR = cell ctr ∧
         s.mem Ram.CH_SQZ_DOM = cell 15 ∧ tape.b2Table (s.mem Ram.CH_STATE_H).c0.toNat = d ∧
@@ -475,7 +475,7 @@ private theorem run_body (lo : 10 ≤ sp) (hi : sp+2 < 42)
         u.mem Ram.CH_SQZ_CTR = cell (ctr+1) ∧ u.mem Ram.CH_OUT_POS = cell 0 ∧
         words u.mem Ram.CH_WORDS (Sample.counterDigest round ctr d) ∧
         MemAgreeOn (Sample.refillFrame sp) s.mem u.mem) := by
-  have h : CodeAt prog 24383 (prepare ++ (mix ++
+  have h : CodeAt prog 24483 (prepare ++ (mix ++
       (Sample.readTo Ram.CH_TMP0 Ram.CH_WORDS ++ (Sample.advanceCounter ++ emitPopRaAndRet)))) := by
     simpa only [Sample.blockBody,prepare,mix,List.append_assoc] using code
   obtain ⟨ca,c1⟩ := codeAt_split h (n := 32) rfl
@@ -536,10 +536,10 @@ provides a field-representable round and squeeze counter. The counter
 increment is stored as a field value, exactly as in the VM. -/
 theorem Sample.exec_blockBody (lo : 10 ≤ sp) (hi : sp+2 < 42)
     (retOrd : ret < Goldilocks.order) (r : round < Goldilocks.order)
-    (c : ctr < Goldilocks.order) (reader : CodeAt prog 21461 Sample.readState)
+    (c : ctr < Goldilocks.order) (reader : CodeAt prog 21561 Sample.readState)
     (feed : CodeAt prog b2.feed5Pc emitSubB2Feed5Pairs)
-    (code : CodeAt prog 24383 Sample.blockBody) :
-    ExecLeadsP prog pubIo memSize tape 24383 ret
+    (code : CodeAt prog 24483 Sample.blockBody) :
+    ExecLeadsP prog pubIo memSize tape 24483 ret
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat (sp+1)) ∧
         s.mem sp = GoldilocksExt5.embed (Goldilocks.ofNat ret) ∧
         s.mem Ram.CH_ROUND_ID = GoldilocksExt5.embed (Goldilocks.ofNat round) ∧
@@ -559,9 +559,9 @@ theorem Sample.exec_blockBody (lo : 10 ≤ sp) (hi : sp+2 < 42)
 /-- The remaining return PCs after the squeeze block has been popped. -/
 structure Sample.WordCaller (m : Nat → GoldilocksExt5) (sp : Nat) : Prop where
   pointer : m Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat (sp+3))
-  extension : m sp = GoldilocksExt5.embed (Goldilocks.ofNat 7164)
-  base : m (sp+1) = GoldilocksExt5.embed (Goldilocks.ofNat 24593)
-  word : m (sp+2) = GoldilocksExt5.embed (Goldilocks.ofNat 24548)
+  extension : m sp = GoldilocksExt5.embed (Goldilocks.ofNat 7264)
+  base : m (sp+1) = GoldilocksExt5.embed (Goldilocks.ofNat 24693)
+  word : m (sp+2) = GoldilocksExt5.embed (Goldilocks.ofNat 24648)
 
 /-- A checked first squeeze returns to the word sampler before any
 canonicality test. No successful rejection-sampling outcome is assumed. -/
@@ -569,7 +569,7 @@ theorem ProductionRom.sample_block {sys : System Goldilocks Digest64}
     {pre : BatchPreamble Goldilocks Digest64}
     (ok : ProductionRom.checkSample prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp+9 < Ram.CALL_STACK_BASE+32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7163 24509
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7263 24609
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Hop3Phase3Absorbing tape s.mem sys.fri (Sample.beforeSample sys pre d).inner.pending.data.toList ∧
         8*((s.mem Ram.B2_NEXT_H).c0.toNat+26)+8 < Goldilocks.order)
@@ -592,7 +592,7 @@ theorem ProductionRom.sample_block {sys : System Goldilocks Digest64}
   obtain ⟨_,_,_,_,_,sub,_⟩ := ProductionRom.checked baseOk
   unfold Ram.CALL_STACK_BASE at lo hi
   obtain ⟨g,v,hg,hv,pv,⟨sv,used,num,pos,ws,app⟩,rv⟩ :=
-    Sample.exec_blockBody (sp := sp+3) (ret := 24509) (round := 1) (ctr := 0)
+    Sample.exec_blockBody (sp := sp+3) (ret := 24609) (round := 1) (ctr := 0)
       (d := (Sample.beforeSample sys pre d).inner.flushIfPending.state)
       (by omega) (by omega) (by decide) (by decide) (by decide)
       reader sub.cFeed5 (codeAt_append_right sq) f u pu

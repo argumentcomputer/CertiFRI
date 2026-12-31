@@ -112,8 +112,8 @@ pub const TAG_DAG_OP: u64 = 25;
 /// algebraically disjoint from statement `TAG_PUB_IO(0..15)` with zero collision assumptions!
 pub const ROM_IO_BASE: u64 = 0x1_0000;
 
-/// All `25` frozen `BLAKE2b-512` 16-byte `personal` domains (`0..10` `WhirDomain`, `10..25` `V7Domain`).
-pub const NUM_BLAKE2B_DOMAINS: usize = 25;
+/// All `26` frozen `BLAKE2b-512` 16-byte `personal` domains (`0..10` `WhirDomain`, `10..26` `V7Domain`).
+pub const NUM_BLAKE2B_DOMAINS: usize = 26;
 pub const DOM_WHIR_TX_INIT: usize = 0;
 pub const DOM_WHIR_ABSORB: usize = 1;
 pub const DOM_WHIR_SQUEEZE: usize = 2;
@@ -142,8 +142,11 @@ pub const DOM_V7ZK_VK: usize = 23;
 /// binding `v7_vk_digest_64`, FRI params, `stage_1_pinning`, `cap_height`, per-circuit
 /// `(prep_h, prep_idx, num_publics)`, `has_prep`, and `prep_commit`.
 pub const DOM_V7_VK_AUTH: usize = 24;
+/// Dedicated `v7` framed public-claims digest domain (`"ix/v7/claim/dig\0"`),
+/// hashing canonical bincode `u64le(n_rows) || concat_i (u64le(row_i.len) || vals_i)`.
+pub const DOM_V7_CLAIM: usize = 25;
 
-/// Exact 16-byte RFC 7693 `personal` tag for domain ID `0..25`.
+/// Exact 16-byte RFC 7693 `personal` tag for domain ID `0..26`.
 #[inline]
 pub const fn blake2b_domain_personal(dom_id: usize) -> [u8; 16] {
     match dom_id {
@@ -172,6 +175,7 @@ pub const fn blake2b_domain_personal(dom_id: usize) -> [u8; 16] {
         DOM_V7ZK_SQZ_BATCH => *b"ix/v7zk/sqz/bt\0\0",
         DOM_V7ZK_VK => *b"ix/v7zk/vk/digs\0",
         DOM_V7_VK_AUTH => *b"ix/v7/vk/auth\0\0\0",
+        DOM_V7_CLAIM => *b"ix/v7/claim/dig\0",
         _ => [0u8; 16],
     }
 }

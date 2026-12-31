@@ -39,7 +39,7 @@ private abbrev cell (n : Nat) := GoldilocksExt5.embed (Goldilocks.ofNat n)
 private abbrev handle (m : Mem) := (m Ram.B2_NEXT_H).c0.toNat
 private abbrev stack (m : Mem) (sp : Nat) := m Ram.SP = cell sp
 
-private def limb (k : Nat) := [insJal 24533] ++ Sample.storeLimb k
+private def limb (k : Nat) := [insJal 24633] ++ Sample.storeLimb k
 
 private def collect : Nat → Nat → List VmInstr
   | _, 0 => []
@@ -175,7 +175,7 @@ namespace ExtCall
 private theorem exec_limb {a : Goldilocks}
     (stable : Sample.WordStable Inv) (word : Sample.WordStep prog pubIo memSize tape Inv)
     (lo : 10 ≤ sp) (hi : sp+8 < 42) (ord : pc+1 < Goldilocks.order) (idx : k < 5)
-    (base : CodeAt prog 24533 Sample.sampleBase) (code : CodeAt prog pc (limb k))
+    (base : CodeAt prog 24633 Sample.sampleBase) (code : CodeAt prog pc (limb k))
     (cap : c.squeezeCtr.toNat+n < Goldilocks.order)
     (sample : c.sampleBaseAux n = (next,some a)) :
     ExecLeadsP prog pubIo memSize tape pc (pc+5)
@@ -188,7 +188,7 @@ private theorem exec_limb {a : Goldilocks}
   obtain ⟨rd,store⟩ := codeAt_split tail (n := 3) rfl
   intro f s hp ⟨ss,state,budget⟩ run
   obtain ⟨g,u,hg,hu,pu,eu,ru⟩ :=
-    exec_jal (target := 24533) (by decide) (codeAt_head jal) f s hp trivial run
+    exec_jal (target := 24633) (by decide) (codeAt_head jal) f s hp trivial run
   have mu : u.mem = s.mem := by rw [eu]
   obtain ⟨j,v,hj,hv,pv,⟨sv,val,live,count,cost,kept⟩,rv⟩ :=
     Sample.exec_base (Inv := Inv) stable word lo hi ord base cap sample g u pu
@@ -214,7 +214,7 @@ private def outside (sp k count a : Nat) :=
 private theorem exec_collect {xs : List Goldilocks}
     (stable : Sample.WordStable Inv) (word : Sample.WordStep prog pubIo memSize tape Inv)
     (lo : 10 ≤ sp) (hi : sp+8 < 42) (ord : pc+5*xs.length < Goldilocks.order)
-    (idx : k+xs.length ≤ 5) (base : CodeAt prog 24533 Sample.sampleBase)
+    (idx : k+xs.length ≤ 5) (base : CodeAt prog 24633 Sample.sampleBase)
     (code : CodeAt prog pc (collect k xs.length))
     (cap : c.squeezeCtr.toNat+n*xs.length < Goldilocks.order)
     (sample : draws n c xs next) :
@@ -267,8 +267,8 @@ end ExtCall
 namespace ExtCall
 
 private theorem save (stable : Sample.WordStable Inv)
-    (lo : 10 ≤ sp) (hi : sp+9 < 42) (code : CodeAt prog 24578 emitPushRa) :
-    ExecLeadsP prog pubIo memSize tape 24578 24592
+    (lo : 10 ≤ sp) (hi : sp+9 < 42) (code : CodeAt prog 24678 emitPushRa) :
+    ExecLeadsP prog pubIo memSize tape 24678 24692
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ stack s.mem sp ∧ Inv s.mem c)
       (fun s u => stack u.mem (sp+1) ∧ u.mem sp = cell ret ∧ Inv u.mem c ∧ handle u.mem = handle s.mem ∧
         MemAgreeOn (Sample.extFrame sp) s.mem u.mem) := by
@@ -288,8 +288,8 @@ private theorem save (stable : Sample.WordStable Inv)
 
 private theorem finish (stable : Sample.WordStable Inv)
     (lo : 10 ≤ sp) (hi : sp+9 < 42) (retOrd : ret < Goldilocks.order)
-    (body : CodeAt prog 24617 pack) (pop : CodeAt prog 24643 emitPopRaAndRet) :
-    ExecLeadsP prog pubIo memSize tape 24617 ret
+    (body : CodeAt prog 24717 pack) (pop : CodeAt prog 24743 emitPopRaAndRet) :
+    ExecLeadsP prog pubIo memSize tape 24717 ret
       (fun s => stack s.mem (sp+1) ∧ s.mem sp = cell ret ∧ Inv s.mem next ∧
         s.r1 = Goldilocks.ofNat 0 ∧ ∀ i (h : i < (limbs x).length),
         s.mem (Ram.STD_S0+i) = GoldilocksExt5.embed ((limbs x)[i]'h))
@@ -327,10 +327,10 @@ coefficients packed by the VM. The word-call specification is explicit. -/
 theorem Sample.exec_ext (stable : Sample.WordStable Inv)
     (word : Sample.WordStep prog pubIo memSize tape Inv)
     (lo : 10 ≤ sp) (hi : sp+9 < 42) (retOrd : ret < Goldilocks.order)
-    (base : CodeAt prog 24533 Sample.sampleBase) (code : CodeAt prog 24578 Sample.sampleExt)
+    (base : CodeAt prog 24633 Sample.sampleBase) (code : CodeAt prog 24678 Sample.sampleExt)
     (cap : c.squeezeCtr.toNat+5*n < Goldilocks.order)
     (sample : c.sampleExt5Aux n = (next,some x)) :
-    ExecLeadsP prog pubIo memSize tape 24578 ret
+    ExecLeadsP prog pubIo memSize tape 24678 ret
       (fun s => s.r3 = Goldilocks.ofNat ret ∧ s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Inv s.mem c ∧ 8*((s.mem Ram.B2_NEXT_H).c0.toNat+260*n)+8 < Goldilocks.order)
       (fun s u => u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
@@ -381,7 +381,7 @@ theorem ProductionRom.exec_first_ext (stable : Sample.WordStable Inv)
     (word : Sample.WordStep prog pubIo memSize tape Inv)
     (ok : ProductionRom.checkSample prog = true) (lo : 10 ≤ sp) (hi : sp+9 < 42)
     (sample : (Sample.beforeSample sys pre d).inner.sampleExt5Aux 64 = (next,some x)) :
-    ExecLeadsP prog pubIo memSize tape 7163 7170
+    ExecLeadsP prog pubIo memSize tape 7263 7270
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Inv s.mem (Sample.beforeSample sys pre d).inner ∧
         8*((s.mem Ram.B2_NEXT_H).c0.toNat+16640)+8 < Goldilocks.order)
@@ -397,10 +397,10 @@ theorem ProductionRom.exec_first_ext (stable : Sample.WordStable Inv)
   obtain ⟨read,put⟩ := codeAt_split tail (n := 3) rfl
   intro f s hp ⟨ss,state,budget⟩ run
   obtain ⟨g,u,hg,hu,pu,eu,ru⟩ :=
-    exec_jal (target := 24578) (by decide) (codeAt_head jal) f s hp trivial run
+    exec_jal (target := 24678) (by decide) (codeAt_head jal) f s hp trivial run
   have mu : u.mem = s.mem := by rw [eu]
   obtain ⟨j,v,hj,hv,pv,⟨sv,val,live,count,cost,kept⟩,rv⟩ :=
-    Sample.exec_ext (Inv := Inv) (ret := 7164) stable word lo hi (by decide) base ext
+    Sample.exec_ext (Inv := Inv) (ret := 7264) stable word lo hi (by decide) base ext
       (by rw [start]; decide) sample g u pu
       (by dsimp only; rw [mu]; exact ⟨by rw [eu],ss,state,budget⟩) ru
   rw [mu] at cost kept

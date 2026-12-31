@@ -57,12 +57,12 @@ private def fields : List Source := [
   .absolute (Hop3ProdRam.t 1), .metadata CmOff.LKP_GSIZE]
 
 private def test := emitLoadAbs Hop3ProdRam.nCirc ++ ([insMovFromR0 2] ++
-  (emitLoadAbs (Hop3ProdRam.t 0) ++ [insBeq 2 6706]))
+  (emitLoadAbs (Hop3ProdRam.t 0) ++ [insBeq 2 6806]))
 
 private def advance := (emitLoadAbs (Hop3ProdRam.t 0) ++ ([insAddi 1] ++
-  emitStoreR0Abs (Hop3ProdRam.t 0))) ++ [insJmp 6504]
+  emitStoreR0Abs (Hop3ProdRam.t 0))) ++ [insJmp 6604]
 
-private def loop := test ++ (emitP1VhS2wCc 6512 b2 ++ (fields.flatMap Source.code ++ advance))
+private def loop := test ++ (emitP1VhS2wCc 6612 b2 ++ (fields.flatMap Source.code ++ advance))
 
 def main : List VmInstr :=
   ([insMoviNat 0] ++ emitStoreR0Abs (Hop3ProdRam.t 0)) ++ loop
@@ -75,7 +75,7 @@ end Shape
 
 /-- Authenticate the existing prefix and check every phase-loop instruction. -/
 def ProductionRom.checkShape (prog : Array VmInstr) : Bool :=
-  ProductionRom.checkVkAuth prog && checkAt prog 6498 Shape.main
+  ProductionRom.checkVkAuth prog && checkAt prog 6598 Shape.main
 
 theorem Shape.main_length : Shape.main.length = 208 := by rfl
 
@@ -320,8 +320,8 @@ private theorem aligned_circuit {m m' : Mem} {c : Circuit Goldilocks}
     by rw [Source.bounds]; decide,field_bound (by omega),s2,
     by rw [Source.bounds]; decide,field_bound (by omega),(cm _).trans circuit.cm_gsize,trivial⟩
 
-private theorem exec_advance (code : CodeAt prog 6696 advance) :
-    ExecLeadsP prog pubIo memSize tape 6696 6504
+private theorem exec_advance (code : CodeAt prog 6796 advance) :
+    ExecLeadsP prog pubIo memSize tape 6796 6604
       (fun s => s.mem (Hop3ProdRam.t 0) = cell ci)
       (fun s u => u.mem = memWrite s.mem (Hop3ProdRam.t 0) (cell (ci+1))) := by
   obtain ⟨inc,jump⟩ := codeAt_split code (n := 9) rfl
@@ -330,16 +330,16 @@ private theorem exec_advance (code : CodeAt prog 6696 advance) :
     Initialize.exec_inc (a := Hop3ProdRam.t 0) (v := ci) (by decide)
       inc fuel s hp value run
   obtain ⟨g,u,hg,hu,pu,eu,ru⟩ :=
-    exec_jmp (target := 6504) (by decide) (codeAt_head jump) f t pt trivial rt
+    exec_jmp (target := 6604) (by decide) (codeAt_head jump) f t pt trivial rt
   exact ⟨g,u,hg.trans hf,ht.trans hu,pu,by rw [eu]; exact mt,ru⟩
 
 private theorem exec_one {c : Circuit Goldilocks} {seen : List UInt8}
     {idx : Option Nat} {pref user : Nat}
     (lo : 10 ≤ sp) (hi : sp + 5 < 42) (sub : Hop3B2SubsCode prog b2)
     (obs : CodeAt prog observePc observeVal)
-    (caller : CodeAt prog 6504 loop) (i : ci < Hop3ProdRam.maxCirc)
+    (caller : CodeAt prog 6604 loop) (i : ci < Hop3ProdRam.maxCirc)
     (len : 72 + seen.length + 56 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6512 6504
+    ExecLeadsP prog pubIo memSize tape 6612 6604
       (fun s => stack s.mem sp ∧ s.mem (Hop3ProdRam.t 0) = cell ci ∧
         Hop3CircuitRamInv s.mem fri ci c idx pref user ∧ Hop3Phase3Absorbing tape s.mem fri seen ∧
         8 * (handle s.mem + 1456) + 8 < Goldilocks.order)
@@ -352,7 +352,7 @@ private theorem exec_one {c : Circuit Goldilocks} {seen : List UInt8}
   obtain ⟨cf,ca⟩ := codeAt_split c2 (n := 78) rfl
   intro fuel s hp ⟨ss,index,circuit,state,budget⟩ run
   obtain ⟨f,t,hf,ht,pt,⟨s2,cc,width⟩,rt⟩ :=
-    exec_emitP1VhS2wCc (s2wPc := 6512) (c := c) (prepIdxOpt := idx) (lkpPref := pref)
+    exec_emitP1VhS2wCc (s2wPc := 6612) (c := c) (prepIdxOpt := idx) (lkpPref := pref)
       (userMax := user) (fri := fri) (by decide) i sub cw fuel s hp ⟨index,circuit⟩ run
   have low (a : Nat) (ha : a < 100) : t.mem a = s.mem a := width _ (width_low ha)
   have t0 : t.mem (Hop3ProdRam.t 0) = cell ci := (width _ (by decide)).trans index
@@ -378,9 +378,9 @@ private theorem exec_one {c : Circuit Goldilocks} {seen : List UInt8}
       app _ ha.1,width _ (width_keeps ha)]
 
 
-private theorem exec_test (code : CodeAt prog 6504 test) {n : Nat}
+private theorem exec_test (code : CodeAt prog 6604 test) {n : Nat}
     (i : ci ≤ n) (cap : n ≤ Hop3ProdRam.maxCirc) :
-    ExecLeadsP prog pubIo memSize tape 6504 (if ci = n then 6706 else 6512)
+    ExecLeadsP prog pubIo memSize tape 6604 (if ci = n then 6806 else 6612)
       (fun s => s.mem (Hop3ProdRam.t 0) = cell ci ∧ s.mem Hop3ProdRam.nCirc = cell n)
       (fun s u => u.mem = s.mem) := by
   unfold test at code
@@ -398,7 +398,7 @@ private theorem exec_test (code : CodeAt prog 6504 test) {n : Nat}
     simp only [VmState.getReg, VmState.setReg, index, count]
     have hn := Nat.lt_of_le_of_lt cap (by decide : Hop3ProdRam.maxCirc < Goldilocks.order)
     exact ⟨gl_ofNat_inj_of_lt (Nat.lt_of_le_of_lt i hn) hn, fun h => by rw [h]⟩
-  obtain ⟨k,w,hk,hw,rw',jump⟩ := exec_beq_split (rs := 2) (target := 6706)
+  obtain ⟨k,w,hk,hw,rw',jump⟩ := exec_beq_split (rs := 2) (target := 6806)
     (by decide) (by decide) (codeAt_head cd) pv rv
   rcases jump with ⟨eq,ew⟩ | ⟨ne,ew⟩
   · exact ⟨k,w,by omega,by omega,by rw [ite_eq_left (exactIndex.mp eq),ew],
@@ -424,10 +424,10 @@ private theorem remaining_payload (sys : System Goldilocks Digest64)
 
 private theorem loop_run {seen : List UInt8}
     (lo : 10 ≤ sp) (hi : sp + 5 < 42) (sub : Hop3B2SubsCode prog b2)
-    (obs : CodeAt prog observePc observeVal) (code : CodeAt prog 6504 loop)
+    (obs : CodeAt prog observePc observeVal) (code : CodeAt prog 6604 loop)
     (remaining : Nat) (n : ci + remaining = sys.circuits.size)
     (len : 72 + seen.length + 56 * remaining < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6504 6706
+    ExecLeadsP prog pubIo memSize tape 6604 6806
       (fun s => stack s.mem sp ∧ s.mem (Hop3ProdRam.t 0) = cell ci ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧ Hop3Phase3Absorbing tape s.mem sys.fri seen ∧
         8 * (handle s.mem + 1456 * remaining) + 8 < Goldilocks.order)
@@ -491,20 +491,13 @@ private theorem table {m n : Mem} (app : MemAgreeOn frame m n) (base : Nat)
 theorem keep_phase2 {m n : Nat → GoldilocksExt5} {pre : BatchPreamble Goldilocks Digest64}
     (app : MemAgreeOn frame m n)
     (p : Hop3Phase2MemInv m sys pre) : Hop3Phase2MemInv n sys pre := by
-  refine ⟨p.shards_pos,p.shards_le,p.fixedActive_ok,?_,?_,p.msgs_le,p.totalClaimVals_le,?_,?_,?_⟩
-  · rw [app _ (by unfold frame; decide), p.mem_nShards]
-  · rw [app _ (by unfold frame; decide), p.mem_nMsgs]
-  · rw [app _ (by unfold frame; decide), p.mem_totalClaimVals]
-  · intro s hs
-    have com := table app Hop3ProdRam.hdrS1Com (by decide)
-    have active := table app Hop3ProdRam.hdrActive (by decide)
-    have deg := table app Hop3ProdRam.hdrLogDeg (by decide)
-    have cnt := high app Hop3ProdRam.hdrNAct (by decide)
-    simpa only [DigestLimbsAt, Nat.add_assoc (Hop3ProdRam.hdrS1Com + 16*s),
-      com, active, deg, cnt] using p.shards_ok s hs
-  · intro j hj
-    rw [high app Hop3ProdRam.claimVals (by decide)]
-    exact p.claimVals_ok j hj
+  apply p.congr
+  intro a ha
+  apply app
+  unfold frame StdRam.APP_BASE Hop3ProdRam.tBase
+  unfold Hop3ProdRam.nShards Hop3ProdRam.nMsgs Hop3ProdRam.totalClaims
+    Hop3ProdRam.totalClaimVals Hop3ProdRam.hdrActive at ha
+  omega
 
 private theorem payload_size (cs : List (Circuit Goldilocks)) :
     (cs.flatMap payload).length = 56 * cs.length := by
@@ -522,8 +515,8 @@ private theorem count_size {m : Mem} (p : Hop3Phase1MemInv m sys vkMeta) (d : Di
 
 private theorem drive (lo : 10 ≤ sp) (hi : sp + 5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (caller : CodeAt prog 6498 main) :
-    ExecLeadsP prog pubIo memSize tape 6498 6706
+    (caller : CodeAt prog 6598 main) :
+    ExecLeadsP prog pubIo memSize tape 6598 6806
       (fun s => stack s.mem sp ∧ Hop3Phase1MemInv s.mem sys vkMeta ∧
         Hop3Phase3Absorbing tape s.mem sys.fri (ObserveVk.withCount sys d).inner.pending.data.toList ∧
         8 * (handle s.mem + 1456 * sys.circuits.size) + 8 < Goldilocks.order)
@@ -619,7 +612,7 @@ theorem Shape.buffer {m : Nat → GoldilocksExt5}
 the live index t[0] equals the circuit count on the terminating branch. -/
 theorem ProductionRom.observe_shape (ok : ProductionRom.checkShape prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 5 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 6498 6706
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 6598 6806
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧
         Hop3Phase3Absorbing tape s.mem sys.fri (ObserveVk.withCount sys d).inner.pending.data.toList ∧
@@ -657,7 +650,7 @@ the computed key digest and the preamble are retained for subsequent code. -/
 theorem ProductionRom.through_shape_with_tables {innerVk : Digest64}
     (ok : ProductionRom.checkShape prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 6706
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 6806
       (fun s =>
         s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + Shape.handleBudget sys.circuits.size) + 8 <
@@ -708,7 +701,7 @@ theorem ProductionRom.through_shape_with_tables {innerVk : Digest64}
 theorem ProductionRom.through_shape {innerVk : Digest64}
     (ok : ProductionRom.checkShape prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp + 8 < Ram.CALL_STACK_BASE + 32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 6706
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 3624 6806
       (fun s =>
         s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         8 * ((s.mem Ram.B2_NEXT_H).c0.toNat + Shape.handleBudget sys.circuits.size) + 8 <

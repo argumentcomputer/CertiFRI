@@ -45,7 +45,7 @@ private abbrev stack (m : Mem) (sp : Nat) := m Ram.SP = cell sp
 private abbrev t := Hop3ProdRam.t
 
 private def optionalCode :=
-  (emitLoadAbs Hop3ProdRam.hasPrep ++ emitBeqImm 0 6720) ++
+  (emitLoadAbs Hop3ProdRam.hasPrep ++ emitBeqImm 0 6820) ++
     emitB2PushValImm Hop3ProdRam.prepCommit digestObserverPc
 
 private def startCode := optionalCode ++
@@ -54,11 +54,11 @@ private def startCode := optionalCode ++
 private def scale (k off dst : Nat) :=
   emitLoadAbs (t 0) ++ ([insScaleR0 k off] ++ emitStoreR0Abs dst)
 
-private def test := Messages.test Hop3ProdRam.nShards (t 0) 7038
+private def test := Messages.test Hop3ProdRam.nShards (t 0) 7138
 
 private def activeCode :=
   scale Hop3ProdRam.maxCirc 0 (t 1) ++ (Messages.zero (t 2) ++
-    Messages.sliceCode 6758 Hop3ProdRam.hdrActive Hop3ProdRam.nCirc (t 1) (t 2) (t 3))
+    Messages.sliceCode 6858 Hop3ProdRam.hdrActive Hop3ProdRam.nCirc (t 1) (t 2) (t 3))
 
 private def digestCode := scale 16 Hop3ProdRam.hdrS1Com Ram.ARG0 ++ [insJal digestObserverPc]
 
@@ -66,7 +66,7 @@ private def countCode (base : Nat) :=
   Messages.readTo base (t 0) (t 2) ++ emitB2PushValAddr (t 2) observePc
 
 private def logsCode := countCode Hop3ProdRam.hdrNAct ++ (Messages.zero (t 3) ++
-  Messages.sliceCode 6837 Hop3ProdRam.hdrLogDeg (t 2) (t 1) (t 3) (t 4))
+  Messages.sliceCode 6937 Hop3ProdRam.hdrLogDeg (t 2) (t 1) (t 3) (t 4))
 
 private def claimsCode := countCode Hop3ProdRam.claimsCnt ++
   (Messages.readTo Hop3ProdRam.claimsOff (t 0) (t 3) ++ Messages.zero (t 4))
@@ -79,7 +79,7 @@ theorem main_length : main.length = 211 := by rfl
 end Header
 
 def ProductionRom.checkHeader (prog : Array VmInstr) : Bool :=
-  ProductionRom.checkShape prog && checkAt prog 6706 Header.main
+  ProductionRom.checkShape prog && checkAt prog 6806 Header.main
 
 namespace Header
 
@@ -88,12 +88,12 @@ private structure Checked (prog : Array VmInstr) : Prop where
   obs : CodeAt prog observePc observeVal
   beginCode : CodeAt prog beginPc beginStream
   digest : CodeAt prog digestObserverPc digestObserver
-  start : CodeAt prog 6706 startCode
-  branch : CodeAt prog 6735 test
-  active : CodeAt prog 6743 activeCode
-  stage1 : CodeAt prog 6801 digestCode
-  logs : CodeAt prog 6811 logsCode
-  claims : CodeAt prog 6880 claimsCode
+  start : CodeAt prog 6806 startCode
+  branch : CodeAt prog 6835 test
+  active : CodeAt prog 6843 activeCode
+  stage1 : CodeAt prog 6901 digestCode
+  logs : CodeAt prog 6911 logsCode
+  claims : CodeAt prog 6980 claimsCode
 
 private theorem checked (ok : ProductionRom.checkHeader prog = true) : Checked prog := by
   obtain ⟨prev,caller⟩ := Bool.and_eq_true_iff.mp ok
@@ -254,7 +254,7 @@ theorem startBytes_bound (sys : System Goldilocks Digest64)
 
 private theorem optional (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
     (len : 72+seen.length+64 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6706 6720
+    ExecLeadsP prog pubIo memSize tape 6806 6820
       (fun s => stack s.mem sp ∧ Hop3Phase1MemInv s.mem sys vkMeta ∧
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧ 8*(handle s.mem+1664)+8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem+1664 ∧
@@ -268,7 +268,7 @@ private theorem optional (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
   | none =>
     rw [e] at prep
     obtain ⟨f,u,hf,hu,pu,⟨mu,_⟩,ru⟩ :=
-      Initialize.exec_test (a := Hop3ProdRam.hasPrep) (v := 0) (n := 0) (dst := 6720)
+      Initialize.exec_test (a := Hop3ProdRam.hasPrep) (v := 0) (n := 0) (dst := 6820)
         (by decide) (by decide) (by decide) (by decide) cond fuel s hp prep.1 run
     refine ⟨f,u,hf,hu,pu,?_,ru⟩
     dsimp only
@@ -277,7 +277,7 @@ private theorem optional (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
   | some dig =>
     rw [e] at prep
     obtain ⟨f,u,hf,hu,pu,⟨mu,_⟩,ru⟩ :=
-      Initialize.exec_test (a := Hop3ProdRam.hasPrep) (v := 0) (n := 1) (dst := 6720)
+      Initialize.exec_test (a := Hop3ProdRam.hasPrep) (v := 0) (n := 1) (dst := 6820)
         (by decide) (by decide) (by decide) (by decide) cond fuel s hp prep.1 run
     obtain ⟨set,jump⟩ := codeAt_split push (n := 6) rfl
     obtain ⟨g,v,hg,hv,pv,⟨mv,_⟩,rv⟩ :=
@@ -286,7 +286,7 @@ private theorem optional (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
     obtain ⟨i,w,hi',hw,pw,ew,rw'⟩ := exec_jal (target := digestObserverPc)
       (by decide) (codeAt_head jump) g v pv trivial rv
     obtain ⟨k,x,hk,hx,px,post,rx⟩ :=
-      exec_digest (base := Hop3ProdRam.prepCommit) (ret := 6720) (d := dig)
+      exec_digest (base := Hop3ProdRam.prepCommit) (ret := 6820) (d := dig)
         lo hi rom (by decide) (by decide) (by decide) len state prep.2.1 ss budget i w pw
         ⟨by rw [ew],by rw [ew,mv,mu]⟩ rw'
     exact ⟨k,x,by omega,by omega,px,post,rx⟩
@@ -304,7 +304,7 @@ open Header
 the shard count and initialize the outer loop counter. -/
 theorem ProductionRom.header_start (ok : ProductionRom.checkHeader prog = true)
     (lo : 10 ≤ sp) (hi : sp+7 < 42) (len : 72+seen.length+72 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6706 6735
+    ExecLeadsP prog pubIo memSize tape 6806 6835
       (fun s => stack s.mem sp ∧ Hop3Phase1MemInv s.mem sys vkMeta ∧
         Hop3Phase2MemInv s.mem sys pre ∧ Hop3Phase3Absorbing tape s.mem sys.fri seen ∧
         8*(handle s.mem+1872)+8 < Goldilocks.order)
@@ -343,7 +343,7 @@ theorem ProductionRom.header_start (ok : ProductionRom.checkHeader prog = true)
 
 /-- Once all shards are exhausted the branch leaves memory unchanged. -/
 theorem ProductionRom.header_done (ok : ProductionRom.checkHeader prog = true) :
-    ExecLeadsP prog pubIo memSize tape 6735 7038
+    ExecLeadsP prog pubIo memSize tape 6835 7138
       (fun s => s.mem (t 0) = cell pre.headers.size ∧ Hop3Phase2MemInv s.mem sys pre)
       (fun s u => u.mem = s.mem) := by
   intro fuel s hp ⟨idx,p2⟩ run
@@ -483,7 +483,7 @@ namespace Header
 
 private theorem active_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
     (hj : j < pre.headers.size) (len : 72+seen.length+256 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6743 6801
+    ExecLeadsP prog pubIo memSize tape 6843 6901
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧ Hop3Phase2MemInv s.mem sys pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧ 8*(handle s.mem+6656)+8 < Goldilocks.order)
@@ -510,7 +510,7 @@ private theorem active_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked pr
   rw [Nat.zero_add,Nat.mul_comm Hop3ProdRam.maxCirc j] at mu
   obtain ⟨g,v,hg,hv,pv,⟨sv,cost,last,app⟩,rv⟩ :=
     zero_slice (xs := activeWords pre.headers[j]) (off := j*Hop3ProdRam.maxCirc)
-      (pc := 6752) (seen := seen) (fri := sys.fri)
+      (pc := 6852) (seen := seen) (fri := sys.fri)
       lo hi rom slice (by decide) (by decide)
       (by have := p2.shards_le; unfold Hop3ProdRam.hdrActive Hop3ProdRam.maxCirc Goldilocks.order; omega)
       (by omega) f u pu
@@ -534,7 +534,7 @@ private theorem active_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked pr
 
 private theorem stage_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
     (hj : j < pre.headers.size) (len : 72+seen.length+64 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6801 6811
+    ExecLeadsP prog pubIo memSize tape 6901 6911
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧ Hop3Phase2MemInv s.mem sys pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧ 8*(handle s.mem+1664)+8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem+1664 ∧
@@ -548,7 +548,7 @@ private theorem stage_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked pro
   obtain ⟨g,v,hg,hv,pv,ev,rv⟩ :=
     exec_jal (target := digestObserverPc) (by decide) (codeAt_head jump) f u pu trivial ru
   obtain ⟨k,w,hk,hw,pw,post,rw'⟩ :=
-    exec_digest (base := Hop3ProdRam.hdrS1Com + 16*j) (ret := 6811)
+    exec_digest (base := Hop3ProdRam.hdrS1Com + 16*j) (ret := 6911)
       lo hi rom (by decide) (by unfold Hop3ProdRam.hdrS1Com StdRam.APP_BASE; omega)
       (by have := p2.shards_le; unfold Hop3ProdRam.hdrS1Com Goldilocks.order; omega)
       len state (p2.shards_ok j hj).2.2.1 ss budget g v pv ⟨by rw [ev],by rw [ev,mu]⟩ rv
@@ -556,7 +556,7 @@ private theorem stage_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked pro
 
 private theorem logs_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
     (hj : j < pre.headers.size) (len : 72+seen.length+264 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6811 6880
+    ExecLeadsP prog pubIo memSize tape 6911 6980
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧ s.mem (t 1) = cell (j*Hop3ProdRam.maxCirc) ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧ Hop3Phase2MemInv s.mem sys pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧ 8*(handle s.mem+6864)+8 < Goldilocks.order)
@@ -575,7 +575,7 @@ private theorem logs_block (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog
       (by have := p2.shards_le; unfold Hop3ProdRam.hdrNAct Goldilocks.order; omega)
       (by omega) fuel s hp ⟨ss,idx,by rw [logs.1]; exact nact,state,by omega⟩ run
   obtain ⟨g,v,hg,hv,pv,⟨sv,spent,last,app'⟩,rv⟩ :=
-    zero_slice (xs := logWords pre.headers[j]) (off := j*Hop3ProdRam.maxCirc) (pc := 6831)
+    zero_slice (xs := logWords pre.headers[j]) (off := j*Hop3ProdRam.maxCirc) (pc := 6931)
       (seen := seen ++ Wire.encFelt (Goldilocks.ofNat pre.headers[j].logDegrees.size))
       (fri := sys.fri) lo hi rom slice (by decide) (by decide)
       (by have := p2.shards_le; unfold Hop3ProdRam.hdrLogDeg Hop3ProdRam.maxCirc Goldilocks.order; omega)
@@ -600,7 +600,7 @@ namespace Header
 private theorem claims_block {ccur0 n : Nat}
     (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
     (small : j < 8) (len : 72+seen.length+8 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6880 6917
+    ExecLeadsP prog pubIo memSize tape 6980 7017
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧
         s.mem (Hop3ProdRam.claimsCnt+j) = cell n ∧
         s.mem (Hop3ProdRam.claimsOff+j) = cell ccur0 ∧
@@ -646,7 +646,7 @@ private theorem claims_block {ccur0 n : Nat}
 
 private theorem body (lo : 10 ≤ sp) (hi : sp+7 < 42) (rom : Checked prog)
     (hj : j < pre.headers.size) (len : 72+seen.length+584 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6743 6880
+    ExecLeadsP prog pubIo memSize tape 6843 6980
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧ Hop3Phase2MemInv s.mem sys pre ∧
         Hop3Phase3Absorbing tape s.mem sys.fri seen ∧ 8*(handle s.mem+15184)+8 < Goldilocks.order)
@@ -688,7 +688,7 @@ log degrees are all derived from its shard invariant. -/
 theorem ProductionRom.header_step {ccur0 : Nat} (ok : ProductionRom.checkHeader prog = true)
     (lo : 10 ≤ sp) (hi : sp+7 < 42) (hj : j < pre.headers.size)
     (len : 72+seen.length+592 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 6735 6917
+    ExecLeadsP prog pubIo memSize tape 6835 7017
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell j ∧
         Hop3Phase1MemInv s.mem sys vkMeta ∧ Hop3Phase2MemInv s.mem sys pre ∧
         s.mem (Hop3ProdRam.claimsCnt+j) = cell pre.headers[j].claims.size ∧

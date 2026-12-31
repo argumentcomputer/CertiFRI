@@ -62,12 +62,12 @@ private def headCode := readTo Hop3ProdRam.msgArglen (t 0) (t 1) ++
   (emitB2PushValAddr (t 1) observePc ++
     (readTo Hop3ProdRam.msgArgoff (t 0) (t 2) ++ zero (t 3)))
 
-private def argsCode := sliceCode 7098 Hop3ProdRam.msgVals (t 1) (t 2) (t 3) (t 4)
+private def argsCode := sliceCode 7198 Hop3ProdRam.msgVals (t 1) (t 2) (t 3) (t 4)
 
-private def loop := test Hop3ProdRam.nMsgs (t 0) 7163 ++ (headCode ++
-  (argsCode ++ (observeAt Hop3ProdRam.msgMult (t 0) ++ advance (t 0) 7053)))
+private def loop := test Hop3ProdRam.nMsgs (t 0) 7263 ++ (headCode ++
+  (argsCode ++ (observeAt Hop3ProdRam.msgMult (t 0) ++ advance (t 0) 7153)))
 
-/-- Actual instructions at PCs 7038–7162, including both exit branches. -/
+/-- Actual instructions at PCs 7138–7262, including both exit branches. -/
 def main := emitB2PushValAddr Hop3ProdRam.nMsgs observePc ++ (zero (t 0) ++ loop)
 
 def frame (a : Nat) : Prop :=
@@ -80,7 +80,7 @@ end Messages
 /-- Check the production ROM and the message block independently of the
 intervening shard and claim code. -/
 def ProductionRom.checkMessages (prog : Array VmInstr) : Bool :=
-  ProductionRom.checkObserve prog && checkAt prog 7038 Messages.main
+  ProductionRom.checkObserve prog && checkAt prog 7138 Messages.main
 
 namespace Messages
 
@@ -366,9 +366,9 @@ private theorem enc_length_all (xs : List Goldilocks) :
 private theorem exec_head {n : Nat}
     (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 7061 headCode) (idx : i < Hop3ProdRam.maxMsgs)
+    (code : CodeAt prog 7161 headCode) (idx : i < Hop3ProdRam.maxMsgs)
     (size : n ≤ Hop3ProdRam.maxMsgVals) (len : 72+seen.length+8 < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 7061 7098
+    ExecLeadsP prog pubIo memSize tape 7161 7198
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell i ∧
         s.mem (Hop3ProdRam.msgArglen+i) = cell n ∧
         s.mem (Hop3ProdRam.msgArgoff+i) = cell off ∧
@@ -437,10 +437,10 @@ private theorem weight_cons (m : BatchMessage Goldilocks) (ms : List (BatchMessa
 private theorem exec_row {m : BatchMessage Goldilocks}
     (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 7053 loop) (idx : i < Hop3ProdRam.maxMsgs)
+    (code : CodeAt prog 7153 loop) (idx : i < Hop3ProdRam.maxMsgs)
     (span : off + m.args.size ≤ Hop3ProdRam.maxMsgVals)
     (len : 72+seen.length+8*(m.args.size+2) < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 7061 7053
+    ExecLeadsP prog pubIo memSize tape 7161 7153
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell i ∧
         s.mem (Hop3ProdRam.msgArgoff+i) = cell off ∧
         s.mem (Hop3ProdRam.msgArglen+i) = cell m.args.size ∧
@@ -514,10 +514,10 @@ private theorem keep_tables {m n : Mem} (app : MemAgreeOn frame m n)
 
 private theorem exec_rows (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 7053 loop)
+    (code : CodeAt prog 7153 loop)
     (remaining : Nat) (n : i + remaining = msgs.size)
     (len : 72+seen.length+8*weight (msgs.toList.drop i) < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 7053 7163
+    ExecLeadsP prog pubIo memSize tape 7153 7263
       (fun s => stack s.mem sp ∧ s.mem (t 0) = cell i ∧ s.mem Hop3ProdRam.nMsgs = cell msgs.size ∧
         Hop3Phase2MessagesAt s.mem msgs ∧ Hop3Phase3Absorbing tape s.mem fri seen ∧
         8*(handle s.mem + 208*weight (msgs.toList.drop i))+8 < Goldilocks.order)
@@ -599,9 +599,9 @@ theorem words_le {m : Nat → GoldilocksExt5} (h : Hop3Phase2MessagesAt m msgs) 
 
 private theorem exec_all (lo : 10 ≤ sp) (hi : sp+5 < 42)
     (sub : Hop3B2SubsCode prog b2) (obs : CodeAt prog observePc observeVal)
-    (code : CodeAt prog 7038 main)
+    (code : CodeAt prog 7138 main)
     (len : 72+seen.length+8*words msgs < 2^32) :
-    ExecLeadsP prog pubIo memSize tape 7038 7163
+    ExecLeadsP prog pubIo memSize tape 7138 7263
       (fun s => stack s.mem sp ∧ s.mem Hop3ProdRam.nMsgs = cell msgs.size ∧
         Hop3Phase2MessagesAt s.mem msgs ∧ Hop3Phase3Absorbing tape s.mem fri seen ∧
         8*(handle s.mem + 208*words msgs)+8 < Goldilocks.order)
@@ -651,7 +651,7 @@ length and handle bounds. -/
 theorem ProductionRom.observe_messages (ok : ProductionRom.checkMessages prog = true)
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp+5 < Ram.CALL_STACK_BASE+32)
     (len : 72+seen.length+8*Messages.words msgs < 2^32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7038 7163
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7138 7263
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         s.mem Hop3ProdRam.nMsgs = GoldilocksExt5.embed (Goldilocks.ofNat msgs.size) ∧
         Hop3Phase2MessagesAt s.mem msgs ∧ Hop3Phase3Absorbing tape s.mem fri seen ∧
@@ -759,7 +759,7 @@ theorem ProductionRom.observe_batch_tail {sys : System Goldilocks Digest64}
     (lo : Ram.CALL_STACK_BASE ≤ sp) (hi : sp+5 < Ram.CALL_STACK_BASE+32)
     (len : 72+(Messages.beforeMessages sys pre d).inner.pending.data.toList.length+
       8*Messages.words pre.messages < 2^32) :
-    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7038 7163
+    ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape 7138 7263
       (fun s => s.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         s.mem Hop3ProdRam.nMsgs = GoldilocksExt5.embed (Goldilocks.ofNat pre.messages.size) ∧
         Hop3Phase2MessagesAt s.mem pre.messages ∧

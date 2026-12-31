@@ -1,3 +1,4 @@
+import Cryptix.CertiAkita.WorkSearch
 import Cryptix.CertiAkita.OuterV2Table
 
 /-!
@@ -18,13 +19,17 @@ namespace Prover
 
 /-- Use a fresh bounded four-byte nonce search for each key. A successful
 reply determines both the next BLAKE2b-512 link and the extension scalar. -/
-def search? (tries : Nat) (key : Nonce → Key) : Option (Nonce × Digest64 × Ext) := Id.run do
-  if tries > 2^32 then return none
-  for i in [0:tries] do
-    let nonce : Nonce := ⟨le 4 i, le_size 4 i⟩
-    let digest := (key nonce).blake
-    if let some r := OuterRound.draw? digest then return some (nonce, digest, r)
-  return none
+def search? (tries : Nat) (key : Nonce → Key) : WorkSearch.Result :=
+  WorkSearch.search tries (fun x => (key x).blake)
+
+def cached? (tries : Nat) (key : Nonce → Key) (pre post : ByteArray)
+    (_frame : ∀ x, (key x).input = pre ++ (x.val ++ post)) : WorkSearch.Result :=
+  WorkSearch.cached tries personal pre post
+
+theorem cached_eq (tries : Nat) (key : Nonce → Key) (pre post : ByteArray)
+    (frame : ∀ x, (key x).input = pre ++ (x.val ++ post)) :
+    cached? tries key pre post frame = search? tries key :=
+  WorkSearch.cached_eq tries personal pre post _ fun x => by rw [Key.blake, frame]
 
 def round? (l : Layer) (tries : Nat) (anchor : Digest64) (lam : Ext)
     (prev : OuterRound.Result) (m : OuterRound.Message) :
@@ -34,7 +39,12 @@ def round? (l : Layer) (tries : Nat) (anchor : Digest64) (lam : Ext)
     let key := fun nonce : Nonce =>
       Key.sc l lam ⟨anchor, prev.link, prev.value, body ++ nonce.val, prev.point,
         by rw [ByteArray.size_append, nonce.property, h.1], h.2⟩
-    let (nonce, link, r) ← search? tries key
+    let pre := octet 1 ++ l.frame (lam.encode ++ WorkSearch.sc l.n l.fan.stage anchor prev body)
+    let (nonce, link, r) ← cached? tries key pre (Ext.encodeList prev.point) (by
+      intro x
+      simp only [key, Key.input, Layer.frame, pre, WorkSearch.sc, OuterRound.Key.input,
+        OuterRound.Key.request, OuterRound.Request.input, ByteArray.append_assoc]
+      rfl)
     return (body ++ nonce.val, ⟨link, prev.point ++ [r], m.next prev.value r⟩)
   else none
 
@@ -54,12 +64,21 @@ def chain? (l : Layer) (tries : Nat) (anchor : Digest64) (lam : Ext)
 
 def folds? (l : Layer) (tries : Nat) (out : OuterRound.Result) (c : Children)
     (prior : ByteArray) : Option (ByteArray × State) := do
-  let (low, loDigest, x) ← search? tries (Key.lo l out.link out.value c)
+  let child := octet (fanTag c.fan) ++ c.encode
+  let pre := octet 2 ++ l.frame (out.link.toBytes ++ out.value.encode ++ child)
+  let (low, loDigest, x) ← cached? tries (Key.lo l out.link out.value c) pre .empty (by
+    intro nonce
+    simp only [Key.input, pre, child, childrenFrame, Layer.frame,
+      ByteArray.append_empty, ByteArray.append_assoc])
   let packet := prior ++ c.encode ++ low.val
   match c with
   | .two a b => return (packet, ⟨loDigest, x :: out.point, foldPair x a b⟩)
   | .four a b c' d =>
-    let (high, hiDigest, y) ← search? tries (Key.hi l loDigest c)
+    let highPre := octet 3 ++ l.frame (loDigest.toBytes ++ child)
+    let (high, hiDigest, y) ← cached? tries (Key.hi l loDigest c) highPre .empty (by
+      intro nonce
+      simp only [Key.input, highPre, child, childrenFrame, Layer.frame,
+        ByteArray.append_empty, ByteArray.append_assoc])
     return (packet ++ high.val, ⟨hiDigest, x :: y :: out.point, foldQuad x y a b c' d⟩)
 
 abbrev Driver := Layer → Nat → Digest64 → Ext → Node → Array Node →
@@ -74,7 +93,10 @@ def layerBy (driver : Driver) (anchor : Digest64) (fan : Fan) (n remain tries : 
     (s : State) (table : Array Node) : Option (ByteArray × State) := do
   if h : n < 256 ∧ remain < 256 ∧ s.point.length = n ∧ table.size = 2^(n+fan.bits) then
     let l : Layer := ⟨fan, n, remain, anchor, s.point, h.1, h.2.1, h.2.2.1⟩
-    let (mc, mixDigest, lam) ← search? tries (Key.mc l s.link s.node)
+    let pre := octet 0 ++ l.frame (s.link.toBytes ++ s.node.num.encode ++ s.node.den.encode)
+    let (mc, mixDigest, lam) ← cached? tries (Key.mc l s.link s.node) pre .empty (by
+      intro nonce
+      simp only [Key.input, pre, Layer.frame, ByteArray.append_empty, ByteArray.append_assoc])
     let (chain, out) ← driver l tries mixDigest lam s.node table
     if len : out.point.length = n then
       let c := fastChildren fan out.point (lookup table)

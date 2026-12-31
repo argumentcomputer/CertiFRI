@@ -19,19 +19,7 @@ the scalar decoded from that digest, including the work check. -/
 theorem search_sound {tries : Nat} {key : Nonce → Key} {nonce : Nonce}
     {digest : Digest64} {r : Ext} (h : search? tries key = some (nonce,digest,r)) :
     digest = (key nonce).blake ∧ OuterRound.draw? digest = some r := by
-  unfold search? at h
-  split at h
-  · contradiction
-  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at h
-  generalize List.range' _ _ _ = ns at h
-  induction ns with
-  | nil => simp at h
-  | cons i rest ih =>
-    rw [List.forIn_cons] at h
-    dsimp only [bind, pure, Id.run] at h
-    cases hd : OuterRound.draw? (key ⟨le 4 i, le_size 4 i⟩).blake with
-    | none => rw [hd] at h; exact ih h
-    | some u => rw [hd] at h; cases h; exact ⟨rfl, hd⟩
+  exact WorkSearch.search_sound (hash := fun x => (key x).blake) h
 
 /-- Replaying the current packet gives the same continuation for any
 number of remaining rounds. Only the current frame is inspected. -/
@@ -44,7 +32,7 @@ private theorem round_replay {l : Layer} {tries : Nat} {anchor : Digest64} {lam 
         c.walk (fun k => (Key.sc l lam k).blake) (j+1) prev.link prev.point prev.value =
           c.walk (fun k => (Key.sc l lam k).blake) j next.link next.point next.value := by
   unfold round? at h
-  dsimp only at h
+  simp only [cached_eq] at h
   split at h
   · next bounds =>
     obtain ⟨⟨nonce,link,r⟩,found,done⟩ := Option.bind_eq_some_iff.mp h

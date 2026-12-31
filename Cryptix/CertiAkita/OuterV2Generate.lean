@@ -24,6 +24,7 @@ private theorem folds_replay {l : Layer} {tries : Nat} {r : OuterRound.Result}
       descendWith Key.blake l r.link r.value c low high = some out := by
   unfold folds? at h
   obtain ⟨⟨low,d,x⟩,search,h⟩ := Option.bind_eq_some_iff.mp h
+  have search := (cached_eq ..).symm.trans search
   have ⟨dEq, hx⟩ := search_sound search
   subst d
   cases c with
@@ -34,6 +35,7 @@ private theorem folds_replay {l : Layer} {tries : Nat} {r : OuterRound.Result}
     · simp only [descendWith, hx, bind, Option.bind_some, point, pure]
   | four a b u w =>
     obtain ⟨⟨high,d',y⟩,search',finish⟩ := Option.bind_eq_some_iff.mp h
+    have search' := (cached_eq ..).symm.trans search'
     have ⟨dEq', hy⟩ := search_sound search'
     subst d'
     cases finish
@@ -100,6 +102,7 @@ theorem layer_sound {anchor : Digest64} {fan : Fan} {n remain tries : Nat}
   · next shape =>
     let l : Layer := ⟨fan,n,remain,anchor,s.point,shape.1,shape.2.1,shape.2.2.1⟩
     obtain ⟨⟨mc,digest,lam⟩,mixSearch,h⟩ := Option.bind_eq_some_iff.mp h
+    have mixSearch := (cached_eq ..).symm.trans mixSearch
     obtain ⟨⟨chain,r⟩,chainOk,h⟩ := Option.bind_eq_some_iff.mp h
     dsimp only at h
     split at h

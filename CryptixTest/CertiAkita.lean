@@ -41,6 +41,10 @@ import CryptixTest.CertiAkita.AirWorkRoot
 import CryptixTest.CertiAkita.QuadraticResponse
 import CryptixTest.CertiAkita.FirstFold
 import CryptixTest.CertiAkita.PairedFold
+import CryptixTest.CertiAkita.ParamCert
+import CryptixTest.CertiAkita.PairedPublic
+import CryptixTest.CertiAkita.PairedPublicProver
+import CryptixTest.CertiAkita.PairedPublicCert
 
 /-!
 # CertiAkita transcript, retry and encoding checks

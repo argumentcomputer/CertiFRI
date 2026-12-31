@@ -36,6 +36,7 @@ import Cryptix.CertiAkita.QuadraticRoot
 import Cryptix.CertiAkita.AirWorkRoot
 import Cryptix.CertiAkita.QuadraticResponseSmall
 import Cryptix.CertiAkita.PairedPinned
+import Cryptix.CertiAkita.PairedPublicCert
 
 /-!
 # CertiAkita
@@ -89,6 +90,11 @@ gates, then batches 32 column evaluations to one packed opening.
 `OuterAir.Disclosure` rechecks the 14-variable Akita commitment and
 evaluation using **all** 16,384 trace cells. Use this backend only for
 public inputs. The Ix application and a succinct PCS remain open.
+
+`OuterAir.Paired.Public` binds a full claim digest and commitment to
+every draw. The opt-in APQ2 client `PublicCert.checked` checks the
+experimental public multiplication fixture and its setup pin. Its
+conditional quantum reduction lives in `CryptixProofs.CertiAkita`.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,
 first opening, first challenge draw, fold algebra and full wire framing.

@@ -202,9 +202,12 @@ The first domain has 2²⁷ positions and 2²⁴ leaves.
   at offset 68 in the WHIR body. The extra mask has 982 weights. The
   [weighted transcript](../Proofs/CryptixProofs/CertiAkita/BlindedHopWeighted.lean)
   absorbs the extra values and samples β before the first weighted sum-check.
-  The [weighted QROM reduction](certiakita-paired-fold.md#weighted-m22-whir)
-  now reaches the third folded claim. The rest of the WHIR traversal
-  and joint privacy with quantum side information remain open.
+  The [weighted QROM reduction](certiakita-weighted-m22.md) covers
+  the remaining rounds, including the terminal check. It charges
+  disagreement with a fixed rule for the sparse weights. A separate
+  quantum privacy theorem covers the first keyed tree in the
+  independent-challenge algebraic game. Joint privacy of the weighted
+  Fiat–Shamir transcript remains open.
 
 ## Reproduce
 

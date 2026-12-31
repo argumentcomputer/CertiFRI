@@ -762,9 +762,11 @@ executable checker, both query ceilings and the full ladder inequalities.
 Benchmark the revised M22, b0 = 4, qpow = 28 candidate first if the
 actual aggregation-verifier trace fits. The [M22 proofs](certiakita-sequential-qrom.md#m22-whir-and-the-private-route)
 now instantiate the ordinary opening forgery bound and prove classical
-data processing for algebraic views. The [weighted transcript](certiakita-paired-fold.md#weighted-m22-whir)
-now has a separate quantum reduction through the first three sum-check
-updates. It charges the public scope mismatch and failure of the
-continuation at the third folded claim. Later rounds and the joint
-distribution of proof bytes, metadata, failures, auxiliary quantum
-registers and oracle remain open.
+data processing for algebraic views. The [weighted opening theorem](certiakita-weighted-m22.md)
+now covers the full recorded traversal. Only the sparse weights need
+a separate rule for the adaptive input bound. The
+[first-tree theorem](certiakita-weighted-m22.md#privacy-in-the-independent-challenge-game)
+allows a quantum observer to query the tree oracle after disclosure.
+It keeps the keyed salt advantage explicit. The complete weighted
+Fiat–Shamir distribution of proof bytes, metadata, failures, auxiliary
+quantum registers and oracle remains open.

@@ -189,39 +189,23 @@ query model alone imposes no limit on computation between queries.
 
 ## Weighted M22 WHIR
 
-The [weighted recorder](../Proofs/CryptixProofs/CertiAkita/WeightedRecorder.lean)
-covers the extra mask and the first five challenge draws in the actual
-body. It needs at most 32,010 queries within the 32,768 verifier reserve.
-[recording_bound_64](../Proofs/CryptixProofs/CertiAkita/WeightedRecorderBound.lean)
-bounds missed recording by 2⁻³¹⁵ when Q + Nv ≤ 2⁶⁴. This term is
-included in the bound below.
-
-The [third-step proof](../Proofs/CryptixProofs/CertiAkita/WeightedUpdateResult.lean)
-uses the same root, mask, cursor, extra values, sampled challenges and
-three sum-check messages. It charges changes to the database as the
-adversary and verifier make queries. The
-[weighted opening reduction](../Proofs/CryptixProofs/CertiAkita/WeightedContinuation.lean)
-gives
+The [complete weighted opening proof](certiakita-weighted-m22.md) uses
+the verifier's own execution through all five rounds and eight terminal
+sum-check steps. The third-claim continuation is discharged. For a rule
+fixed before the experiment and N = Q + Nv ≤ 2¹²⁸, with Nv ≥ 32,768,
 
 ```text
-Pr[weighted forgery] ≤ Pr[stopped after three] + Pr[scope mismatch]
-                      + (50/64) · ((Q + Nv) / 2¹²⁸)².
+Pr[weighted forgery] ≤ Pr[accepted and weights differ from policy(point, targets)]
+                       + (50/64) · (N / 2¹²⁸)².
 ```
 
-The scope term vanishes for fixed point, ordinary targets and high-half
-weights. The residual concerns the absence of a polynomial of degree
-below 8,388,608 that agrees on at least 36,318,558 positions and satisfies
-the third folded claim. Discharging it requires the remaining WHIR rounds.
-The conclusion then gives all 20 column openings and the mask polynomial,
-including both ordinary and sparse functionals on one common set.
-
-At a common query ceiling, [paired_and_weighted](../Proofs/CryptixProofs/CertiAkita/PairedBudget.lean)
-charges 221/256 of the target curve for the two information terms.
-The 35/256 remaining must cover matrix binding, scope mismatch, the
-weighted continuation and any further reduction costs. This adds two
-component probabilities. A production Ix theorem still needs to relate
-a single false-claim event to these precise experiments, with the correct
-query and time costs. The weighted joint privacy proof also remains open.
+The point and targets are recovered from the recorded initialization.
+The [combined calculation](../Proofs/CryptixProofs/CertiAkita/WeightedAirBound.lean)
+charges 221/256 of a common target curve for the two information terms.
+The remaining 35/256 must cover matrix binding, the weight mismatch
+and any further reduction losses. The two component probabilities are
+measured in separate experiments. An Ix reduction still needs to supply
+the exact AIR-derived WHIR request and account for its cost.
 
 ## IxCC and the scope of the artifact
 

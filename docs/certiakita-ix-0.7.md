@@ -191,10 +191,13 @@ M22, b0 = 4, qpow = 28 vector `[123,80,60,48,40]` with **351 queries**.
 It also verifies five comparison ladders. The [revised M22 proofs](certiakita-sequential-qrom.md#m22-whir-and-the-private-route)
 derive 7,920 unshared path positions for this candidate and instantiate
 the ordinary WHIR opening forgery theorem. They also bind the weighted
-mask to the two accepted sections. The [weighted QROM reduction](certiakita-paired-fold.md#weighted-m22-whir)
-covers setup and the first three updates, with explicit scope and
-continuation errors. Full weighted security and joint privacy remain
-separate gates.
+mask to the two accepted sections. The [weighted QROM reduction](certiakita-weighted-m22.md)
+covers all five rounds, including adaptive points and targets. The
+remaining mismatch term concerns the AIR-derived sparse weights.
+Transferring an arbitrary accepted envelope to the WHIR recorder
+requires the exact parsed request and an outer query budget. The
+first-tree privacy result still assumes fixed openings and independent
+public challenges.
 
 M22 at b0 = 4 reduces the first domain by 16× against b0 = 8. At qpow 32
 the unshared path count grows by about 36%. Select the fastest end-to-end

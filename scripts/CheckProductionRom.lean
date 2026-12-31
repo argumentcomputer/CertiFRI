@@ -1,4 +1,4 @@
-import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1Composed
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1System
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 
 /-! Check the canonical bytes of the production Hop 3 program and the
@@ -40,7 +40,8 @@ private def controls (prog : Array VmInstr) (bs : ByteArray) : IO Unit := do
       (Observe.beginPc, Observe.beginStream),
       (Observe.digestPc, emitSubB2PushDigestH b2.pushU32WPc),
       (1160, Entry.main), (1791, Nodes.main), (2359, Zeros.main),
-      (2562, Lookups.main), (2847, Widths.main), (7163, Sample.main), (21461, Sample.readState), (24311, Sample.flush),
+      (2562, Lookups.main), (2847, Widths.main), (3022, Chunks.main),
+      (3588, Prep.main), (7163, Sample.main), (21461, Sample.readState), (24311, Sample.flush),
       (24368, Sample.squeeze), (24486, Sample.sampleU64), (24533, Sample.sampleBase),
       (24578, Sample.sampleExt), (6917, ClaimRows.main), (6706, Header.main), (7038, Messages.main), (6498, Shape.main), (6482, ObserveVk.main), (ObserveVk.digestObserverPc, ObserveVk.digestObserver),
       (3624, emitPhase1VkHash 3624 b2), (4463, emitPhase1VkAuth 4463 b2)] do
@@ -72,9 +73,10 @@ def main (args : List String) : IO Unit := do
   unless checkHeader prog do throw (IO.userError "header block mismatch")
   unless checkClaimRows prog do throw (IO.userError "claim rows block mismatch")
   unless checkFirst prog do throw (IO.userError "first message execution blocks mismatch")
-  unless checkWidths prog do
+  unless checkDecoder prog do
     for (pc,code) in [(1160, Entry.main), (1791, Nodes.main), (2359, Zeros.main),
-        (2562, Lookups.main), (2847, Widths.main)] do
+        (2562, Lookups.main), (2847, Widths.main), (3022, Chunks.main),
+        (3588, Prep.main)] do
       for (ins,i) in code.zipIdx do
         if prog[pc+i]? != some ins then
           throw (IO.userError s!"circuit mismatch at {pc+i} expected {repr ins}, got {repr prog[pc+i]?}")

@@ -931,14 +931,38 @@ private def staged (m : Mem) (n : Nat) :=
 private def stagedFrame (n n' a : Nat) :=
   frame a ∧ a ≠ t 2 ∧ ¬ (Hop3ProdRam.constPool+n ≤ a ∧ a < Hop3ProdRam.constPool+n')
 
-private def stagedOut (n : Nat) (m m' : Mem) :=
+/-- Even before the node pool bound has been recovered, a write to the
+constant pool stores an embedded scalar with zero high limb. -/
+private def writtenScalar (m : Mem) (n n' : Nat) : Prop :=
+  ∀ a, Hop3ProdRam.constPool+n ≤ a → a < Hop3ProdRam.constPool+n' → (m a).c4.toNat < 1024
+
+private theorem Decoded.degree {m : Mem} {v : GoldilocksExt5} {nd : Node Goldilocks} {d : Nat}
+    (valid : Decoded m v nd d) : v.c4.toNat < 1024 := by
+  rcases valid with ⟨eq,bound,_⟩ | ⟨_,_,_,_,rfl,_⟩
+  · rw [eq,gl_toNat_ofNat_of_lt (bound.trans (by decide))]
+    exact bound
+  · exact (show (Goldilocks.ofNat 1).toNat < 1024 by decide)
+
+/-- A successful branch always yields a bounded degree. The typed
+interpretation of operands follows once the node index is in the pool.
+This separation lets us prove that the caller cannot run past RAM. -/
+private def stagedAt (m : Mem) (n i : Nat) :=
+  (packed m).c4.toNat < 1024 ∧ (i < Hop3ProdRam.maxNodes → staged m n)
+
+private theorem stagedAt_of_staged {m : Mem} {n i : Nat} (h : staged m n) : stagedAt m n i := by
+  refine ⟨?_,fun _ => h⟩
+  obtain ⟨_,_,raw,_⟩ := h
+  exact raw.degree
+
+private def stagedOut (n i : Nat) (m m' : Mem) :=
   ∃ n', n ≤ n' ∧ n' ≤ Hop3ProdRam.maxConsts ∧ m' (t 2) = cell n' ∧
-    staged m' n' ∧ MemAgreeOn (stagedFrame n n') m m'
+    stagedAt m' n' i ∧ writtenScalar m' n n' ∧ MemAgreeOn (stagedFrame n n') m m'
 
 private theorem nonconst {m m' : Mem} {n : Nat} (cap : n ≤ Hop3ProdRam.maxConsts)
-    (num : m (t 2) = cell n) (app : MemAgreeOn frame m m') (valid : staged m' n) :
-    stagedOut n m m' :=
-  ⟨n,le_rfl,cap,(app _ (by unfold frame regular; decide)).trans num,valid,fun a ha => app a ha.1⟩
+    (num : m (t 2) = cell n) (app : MemAgreeOn frame m m') (valid : stagedAt m' n i) :
+    stagedOut n i m m' :=
+  ⟨n,le_rfl,cap,(app _ (by unfold frame regular; decide)).trans num,valid,
+    fun _ lo hi => False.elim (Nat.not_le_of_lt hi lo),fun a ha => app a ha.1⟩
 
 private theorem regular_tmp (i : Nat) : regular (t i) := by
   exact .inr (.inr (.inr (.inr (by unfold t Hop3ProdRam.t Hop3ProdRam.tBase StdRam.APP_BASE; omega))))
@@ -946,7 +970,7 @@ private theorem regular_tmp (i : Nat) : regular (t i) := by
 private theorem exec_const {n : Nat} (rom : Checked prog) (cap : n ≤ Hop3ProdRam.maxConsts) :
     ExecLeadsP prog pubIo memSize tape 1844 2317
       (fun s => s.mem (t 2) = cell n ∧ s.mem (t 14) = cell 0 ∧ s.mem (t 18) = cell 0)
-      (fun s u => stagedOut n s.mem u.mem) := by
+      (fun s u => stagedOut n i s.mem u.mem) := by
   obtain ⟨test,c1⟩ := codeAt_split rom.constantAt (n := 15) rfl
   obtain ⟨read,c2⟩ := codeAt_split c1 (n := 6) rfl
   obtain ⟨pool,c3⟩ := codeAt_split c2 (n := 12) rfl
@@ -999,7 +1023,7 @@ private theorem exec_const {n : Nat} (rom : Checked prog) (cap : n ≤ Hop3ProdR
         memWrite_ne (by unfold t Hop3ProdRam.t Hop3ProdRam.tBase Hop3ProdRam.constPool; omega),
         mw',memWrite_same]; rfl
   refine ⟨d,o,by omega,by omega,po,⟨n+1,by omega,bound,by rw [out,memWrite_same],
-    ⟨.const value,0,.inl ⟨?_,by decide,?_,n,bound,?_,literal⟩,?_⟩,?_⟩,ro⟩
+    stagedAt_of_staged ⟨.const value,0,.inl ⟨?_,by decide,?_,n,bound,?_,literal⟩,?_⟩,?_,?_⟩,ro⟩
   · exact congrArg GoldilocksExt5.c0 degO
   · exact congrArg GoldilocksExt5.c0 tagO
   · exact congrArg GoldilocksExt5.c0 valO
@@ -1007,6 +1031,13 @@ private theorem exec_const {n : Nat} (rom : Checked prog) (cap : n ≤ Hop3ProdR
     rw [valO]
     change (Goldilocks.ofNat n).toNat < _
     rw [gl_toNat_ofNat_of_lt small]; omega
+  · intro a lo hi
+    have eq : a = Hop3ProdRam.constPool+n := by omega
+    rw [eq,out,memWrite_ne (by unfold t Hop3ProdRam.t Hop3ProdRam.tBase Hop3ProdRam.constPool; omega),
+        memWrite_ne (by unfold t Hop3ProdRam.t Hop3ProdRam.tBase Hop3ProdRam.constPool; omega),
+        mw',memWrite_same]
+    change Goldilocks.zero.toNat < 1024
+    decide
   · intro z hz'
     obtain ⟨fr,a2,no⟩ := hz'
     exact same _ fr.1 a2 (outside_tmp fr (by decide) (by decide)) (by omega)
@@ -1086,7 +1117,7 @@ private theorem degrees_keep {m n : Mem} (keep : MemAgreeOn argsFrame m n)
   exact ready j hj
 
 private theorem exec_operand (rom : Checked prog) (lim : slot = 15 ∨ slot = 16)
-    (ord : pc+23 < Goldilocks.order) (small : i < Hop3ProdRam.maxNodes)
+    (ord : pc+23 < Goldilocks.order) (small : i < Goldilocks.order)
     (code : CodeAt prog pc (operand slot)) :
     ExecLeadsP prog pubIo memSize tape pc (pc+23)
       (fun s => s.mem (t 12) = cell i)
@@ -1101,7 +1132,7 @@ private theorem exec_operand (rom : Checked prog) (lim : slot = 15 ∨ slot = 16
       (by decide) rom.sub.cAssertU32Lt test g u pu trivial ru
   rw [mu,memWrite_same,memWrite_ne (by rcases lim with rfl|rfl <;> decide),idx] at lt
   change val.toNat < (Goldilocks.ofNat i).toNat at lt
-  rw [gl_toNat_ofNat_of_lt (small.trans (by decide))] at lt
+  rw [gl_toNat_ofNat_of_lt small] at lt
   refine ⟨j,v,hj.trans hg,hu.trans hv,pv,⟨⟨val.toNat,lt,?_⟩,?_⟩,rv⟩
   · rw [keep _ (by rcases lim with rfl|rfl <;> decide),mu,memWrite_same,cell,gl_ofNat_toNat]
   · intro a ha
@@ -1109,7 +1140,7 @@ private theorem exec_operand (rom : Checked prog) (lim : slot = 15 ∨ slot = 16
     rw [keep _ ⟨a0,a1⟩,mu,memWrite_ne ha.2]
 
 private theorem exec_degree (lim : slot = 15 ∨ slot = 16) (idx : a < i)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes)
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order)
     (code : CodeAt prog pc (degree slot)) :
     ExecLeadsP prog pubIo memSize tape pc (pc+12)
       (fun s => s.mem (t 1) = cell nodeCur ∧ s.mem (t slot) = cell a ∧ Degrees s.mem nodeCur i)
@@ -1135,15 +1166,14 @@ private theorem exec_degree (lim : slot = 15 ∨ slot = 16) (idx : a < i)
   have addr : (s6.r1.add (Goldilocks.ofNat 0)).toNat = Hop3ProdRam.nodeMeta+nodeCur+a := by
     simp only [e6,e5,e4,e3,e2,e1,VmState.setReg,VmState.getReg,cur,operandVal,
       cell,GoldilocksExt5.embed,gl_add_ofNat_eq,Nat.add_zero]
-    rw [gl_toNat_ofNat_of_lt (by unfold Hop3ProdRam.maxNodes at span
-                                 unfold Hop3ProdRam.nodeMeta Goldilocks.order; omega)]
+    rw [gl_toNat_ofNat_of_lt (by omega)]
     omega
   rw [addr] at e7
   have m6 : s6.mem = s.mem := by rw [e6,e5,e4,e3,e2,e1]; rfl
   exact ⟨g,u,by omega,by omega,pu,by rw [eu,e7,m6]; exact ⟨rfl,ready a idx⟩,ru⟩
 
 private theorem save_degree {dst : Nat} (lim : slot = 15 ∨ slot = 16) (idx : a < i)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes) (dstOrd : dst < Goldilocks.order)
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order) (dstOrd : dst < Goldilocks.order)
     (code : CodeAt prog pc (saveDegree slot dst)) :
     ExecLeadsP prog pubIo memSize tape pc (pc+17)
       (fun s => s.mem (t 1) = cell nodeCur ∧ s.mem (t slot) = cell a ∧ Degrees s.mem nodeCur i)
@@ -1157,7 +1187,7 @@ private theorem save_degree {dst : Nat} (lim : slot = 15 ∨ slot = 16) (idx : a
     ⟨u.r0.toNat,small,by rw [ev,mu,cell,gl_ofNat_toNat]⟩,rv⟩
 
 private theorem exec_binary (rom : Checked prog)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes)
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order)
     (ord : pc+46 < Goldilocks.order) (code : CodeAt prog pc binary) :
     ExecLeadsP prog pubIo memSize tape pc (pc+63)
       (fun s => s.mem (t 1) = cell nodeCur ∧ s.mem (t 12) = cell i ∧ Degrees s.mem nodeCur i)
@@ -1166,7 +1196,7 @@ private theorem exec_binary (rom : Checked prog)
   obtain ⟨first,c1⟩ := codeAt_split code (n := 23) rfl
   obtain ⟨second,load⟩ := codeAt_split c1 (n := 23) rfl
   intro f s hp ⟨cur,idx,ready⟩ run
-  have small : i < Hop3ProdRam.maxNodes := by omega
+  have small : i < Goldilocks.order := by omega
   obtain ⟨g,u,hg,hu,pu,⟨⟨a,ha,ma⟩,app⟩,ru⟩ :=
     exec_operand rom (.inl rfl) (by omega) small first f s hp idx run
   obtain ⟨j,v,hj,hv,pv,⟨⟨b,hb,mb⟩,app'⟩,rv⟩ :=
@@ -1285,7 +1315,7 @@ end Nodes
 namespace Nodes
 
 private theorem exec_add_deg {a : Nat} (rom : Checked prog)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes) (ref : a < i) :
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order) (ref : a < i) :
     ExecLeadsP prog pubIo memSize tape 2117 2317
       (fun s => s.mem (t 1) = cell nodeCur ∧ s.mem (t 16) = cell a ∧ Degrees s.mem nodeCur i ∧
         (s.mem StdRam.S0).c0.toNat < 1024)
@@ -1305,7 +1335,7 @@ private theorem exec_add_deg {a : Nat} (rom : Checked prog)
     ⟨lim,fun q hq => by rw [app _ hq,mu,memWrite_ne (regular_neq hq.1).2.1]⟩,rv⟩
 
 private theorem exec_mul_deg {a : Nat} (rom : Checked prog)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes) (ref : a < i) :
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order) (ref : a < i) :
     ExecLeadsP prog pubIo memSize tape 2239 2317
       (fun s => s.mem (t 1) = cell nodeCur ∧ s.mem (t 16) = cell a ∧ Degrees s.mem nodeCur i)
       (fun s u => (u.mem (t 18)).c0.toNat < 1024 ∧ MemAgreeOn degFrame s.mem u.mem) := by
@@ -1332,12 +1362,12 @@ private theorem staged_binary {m : Mem} {a b tag n : Nat}
   · exact ⟨.mul a b,_,.inl ⟨eq,bound,tg,one,two,la,lb⟩,trivial⟩
 
 private theorem exec_arith {tag n : Nat} (rom : Checked prog)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes)
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order)
     (which : tag = 6 ∨ tag = 7 ∨ tag = 8) :
     ExecLeadsP prog pubIo memSize tape (if tag = 8 then 2176 else 2054) 2317
       (fun s => s.mem (t 14) = cell tag ∧ s.mem (t 1) = cell nodeCur ∧
         s.mem (t 12) = cell i ∧ Degrees s.mem nodeCur i)
-      (fun s u => staged u.mem n ∧ MemAgreeOn frame s.mem u.mem) := by
+      (fun s u => stagedAt u.mem n i ∧ MemAgreeOn frame s.mem u.mem) := by
   let start := if tag = 8 then 2176 else 2054
   have code : CodeAt prog start binary := by
     unfold start
@@ -1359,9 +1389,9 @@ private theorem exec_arith {tag n : Nat} (rom : Checked prog)
       exact exec_mul_deg rom span hb steps z pz ⟨v1,v2,v3⟩ rz
     · exact exec_add_deg rom span hb
   obtain ⟨j,v,hj,hv,pv,⟨small,app⟩,rv⟩ := tail g u pu ⟨off,right,live,degree⟩ ru
-  have low : i < Hop3ProdRam.maxNodes := by omega
   refine ⟨j,v,hj.trans hg,hu.trans hv,pv,
-    ⟨staged_binary (a := a) (b := b) which ?_ ?_ ?_ (ha.trans low) (hb.trans low) small,?_⟩,rv⟩
+    ⟨⟨small,fun low => staged_binary (a := a) (b := b) which ?_ ?_ ?_
+      (ha.trans low) (hb.trans low) small⟩,?_⟩,rv⟩
   · rw [app _ (by unfold degFrame regular; decide),keep _ (by unfold argsFrame regular; decide),tagged]
   · rw [app _ (by unfold degFrame regular; decide),left]
   · rw [app _ (by unfold degFrame regular; decide),right]
@@ -1369,14 +1399,14 @@ private theorem exec_arith {tag n : Nat} (rom : Checked prog)
     rw [app _ ⟨hq.1,outside_tmp hq (by decide) (by decide)⟩,
         keep _ ⟨hq.1,outside_tmp hq (by decide) (by decide),outside_tmp hq (by decide) (by decide)⟩]
 
-private theorem exec_neg {n : Nat} (rom : Checked prog) (span : nodeCur+i < Hop3ProdRam.maxNodes) :
+private theorem exec_neg {n : Nat} (rom : Checked prog) (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order) :
     ExecLeadsP prog pubIo memSize tape 2277 2317
       (fun s => s.mem (t 14) = cell 9 ∧ s.mem (t 1) = cell nodeCur ∧
         s.mem (t 12) = cell i ∧ Degrees s.mem nodeCur i)
-      (fun s u => staged u.mem n ∧ MemAgreeOn frame s.mem u.mem) := by
+      (fun s u => stagedAt u.mem n i ∧ MemAgreeOn frame s.mem u.mem) := by
   obtain ⟨arg,read⟩ := codeAt_split rom.negAt (n := 23) rfl
   intro f s hp ⟨tag,cur,idx,ready⟩ run
-  have small : i < Hop3ProdRam.maxNodes := by omega
+  have small : i < Goldilocks.order := by omega
   obtain ⟨g,u,hg,hu,pu,⟨⟨a,ha,left⟩,app⟩,ru⟩ :=
     exec_operand rom (.inl rfl) (by decide) small arg f s hp idx run
   have same : MemAgreeOn argsFrame s.mem u.mem := fun q hq => app _ ⟨hq.1,hq.2.1⟩
@@ -1384,7 +1414,11 @@ private theorem exec_neg {n : Nat} (rom : Checked prog) (span : nodeCur+i < Hop3
     save_degree (.inl rfl) ha span (by decide) read g u pu
       ⟨(same _ ⟨regular_tmp _,by decide⟩).trans cur,left,degrees_keep same ready⟩ ru
   refine ⟨j,v,hj.trans hg,hu.trans hv,pv,
-    ⟨⟨.neg a,degree,.inl ⟨?_,lim,?_,?_,ha.trans small⟩,trivial⟩,?_⟩,rv⟩
+    ⟨⟨?_,fun low => ⟨.neg a,degree,.inl ⟨?_,lim,?_,?_,ha.trans low⟩,trivial⟩⟩,?_⟩,rv⟩
+  · change (v.mem (t 18)).c0.toNat < 1024
+    rw [mv,memWrite_same]
+    change (Goldilocks.ofNat degree).toNat < 1024
+    rwa [gl_toNat_ofNat_of_lt (lim.trans (by decide))]
   · change (v.mem (t 18)).c0 = _
     rw [mv,memWrite_same]; rfl
   · change (v.mem (t 14)).c0 = _
@@ -1400,26 +1434,26 @@ end Nodes
 namespace Nodes
 
 private theorem exec_arm {p : Nat × Nat} {n : Nat} (rom : Checked prog)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes) (cap : n ≤ Hop3ProdRam.maxConsts)
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order) (cap : n ≤ Hop3ProdRam.maxConsts)
     (choice : p ∈ (0,1844)::arms) :
     ExecLeadsP prog pubIo memSize tape p.2 2317
       (fun s => Widths s.mem ci h ∧ s.mem (t 1) = cell nodeCur ∧ s.mem (t 2) = cell n ∧
         s.mem (t 12) = cell i ∧ s.mem (t 14) = cell p.1 ∧ s.mem (t 18) = cell 0 ∧
         Degrees s.mem nodeCur i)
-      (fun s u => stagedOut n s.mem u.mem) := by
+      (fun s u => stagedOut n i s.mem u.mem) := by
   intro f s hp ⟨width,cur,num,index,tag,zero,ready⟩ run
   simp only [arms,List.mem_cons,List.not_mem_nil,or_false] at choice
   rcases choice with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl
   · exact exec_const rom cap f s hp ⟨num,tag,zero⟩ run
   · obtain ⟨g,u,hg,hu,pu,⟨⟨col,_,raw⟩,app⟩,ru⟩ :=
       exec_var (ci := ci) (h := h) rom f s hp ⟨width,tag⟩ run
-    exact ⟨g,u,hg,hu,pu,nonconst cap num app ⟨.var col,1,raw,trivial⟩,ru⟩
+    exact ⟨g,u,hg,hu,pu,nonconst cap num app (stagedAt_of_staged ⟨.var col,1,raw,trivial⟩),ru⟩
   · obtain ⟨g,u,hg,hu,pu,⟨⟨j,raw⟩,app⟩,ru⟩ := exec_public rom f s hp ⟨tag,zero⟩ run
-    exact ⟨g,u,hg,hu,pu,nonconst cap num app ⟨.pub j,0,.inl raw,trivial⟩,ru⟩
+    exact ⟨g,u,hg,hu,pu,nonconst cap num app (stagedAt_of_staged ⟨.pub j,0,.inl raw,trivial⟩),ru⟩
   · obtain ⟨g,u,hg,hu,pu,mu,ru⟩ := exec_edge rom f s hp trivial run
     have app : MemAgreeOn frame s.mem u.mem :=
       fun a ha => by rw [mu,memWrite_ne (outside_tmp ha (by decide) (by decide))]
-    refine ⟨g,u,hg,hu,pu,nonconst cap num app ⟨.isFirstRow,1,.inl ⟨?_,by decide,?_⟩,trivial⟩,ru⟩
+    refine ⟨g,u,hg,hu,pu,nonconst cap num app (stagedAt_of_staged ⟨.isFirstRow,1,.inl ⟨?_,by decide,?_⟩,trivial⟩),ru⟩
     · change (u.mem (t 18)).c0 = _
       rw [mu,memWrite_same]; rfl
     · change (u.mem (t 14)).c0 = _
@@ -1427,14 +1461,14 @@ private theorem exec_arm {p : Nat × Nat} {n : Nat} (rom : Checked prog)
   · obtain ⟨g,u,hg,hu,pu,mu,ru⟩ := exec_edge rom f s hp trivial run
     have app : MemAgreeOn frame s.mem u.mem :=
       fun a ha => by rw [mu,memWrite_ne (outside_tmp ha (by decide) (by decide))]
-    refine ⟨g,u,hg,hu,pu,nonconst cap num app ⟨.isLastRow,1,.inl ⟨?_,by decide,?_⟩,trivial⟩,ru⟩
+    refine ⟨g,u,hg,hu,pu,nonconst cap num app (stagedAt_of_staged ⟨.isLastRow,1,.inl ⟨?_,by decide,?_⟩,trivial⟩),ru⟩
     · change (u.mem (t 18)).c0 = _
       rw [mu,memWrite_same]; rfl
     · change (u.mem (t 14)).c0 = _
       rw [mu,memWrite_ne (by decide),tag]; rfl
   · obtain ⟨g,u,hg,hu,pu,mu,ru⟩ := exec_trans rom f s hp trivial run
     have app : MemAgreeOn frame s.mem u.mem := fun a _ => congrFun mu a
-    refine ⟨g,u,hg,hu,pu,nonconst cap num app ⟨.isTransition,0,.inl ⟨?_,by decide,?_⟩,trivial⟩,ru⟩
+    refine ⟨g,u,hg,hu,pu,nonconst cap num app (stagedAt_of_staged ⟨.isTransition,0,.inl ⟨?_,by decide,?_⟩,trivial⟩),ru⟩
     · change (u.mem (t 18)).c0 = _
       rw [mu,zero]; rfl
     · change (u.mem (t 14)).c0 = _
@@ -1461,11 +1495,11 @@ private theorem width_keep {m m' : Mem} (app : MemAgreeOn frame m m') (w : Width
     (app _ (cm _)).trans w.prep,(app _ (cm _)).trans w.main⟩
 
 private theorem exec_dispatch {n : Nat} (rom : Checked prog)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes) (cap : n ≤ Hop3ProdRam.maxConsts) :
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order) (cap : n ≤ Hop3ProdRam.maxConsts) :
     ExecLeadsP prog pubIo memSize tape 1813 2317
       (fun s => s.r1 = Goldilocks.ofNat 0 ∧ Widths s.mem ci h ∧ s.mem (t 1) = cell nodeCur ∧
         s.mem (t 2) = cell n ∧ s.mem (t 12) = cell i ∧ Degrees s.mem nodeCur i)
-      (fun s u => stagedOut n s.mem u.mem) := by
+      (fun s u => stagedOut n i s.mem u.mem) := by
   intro f s hp ⟨zero,width,cur,num,index,ready⟩ run
   obtain ⟨g,u,hg,hu,pu,⟨zu,tag,deg,keep⟩,ru⟩ := exec_tag rom.tagAt f s hp zero run
   obtain ⟨j,v,p,hj,hv,choice,pv,eq,mv,rv⟩ := dispatch rom pu zu ru
@@ -1476,22 +1510,22 @@ private theorem exec_dispatch {n : Nat} (rom : Checked prog)
     intro b hb
     rw [app _ (by unfold frame regular Hop3ProdRam.nodeMeta StdRam.APP_BASE Hop3ProdRam.tBase; omega)]
     exact ready b hb
-  obtain ⟨k,w,hk,hw,pw,⟨n',le,lim,count,staged',app'⟩,rw'⟩ :=
+  obtain ⟨k,w,hk,hw,pw,⟨n',le,lim,count,staged',scalarWrite,app'⟩,rw'⟩ :=
     exec_arm (ci := ci) (h := h) rom span cap choice j v pv
       ⟨width_keep app width,by rw [app _ (by unfold frame regular; decide),cur],
        by rw [app _ (by unfold frame regular; decide),num],
        by rw [app _ (by unfold frame regular; decide),index],by rw [mv,tag,eq],by rw [mv,deg],old⟩ rv
-  exact ⟨k,w,by omega,by omega,pw,⟨n',le,lim,count,staged',
+  exact ⟨k,w,by omega,by omega,pw,⟨n',le,lim,count,staged',scalarWrite,
     fun a ha => (app' _ ha).trans (app _ ha.1)⟩,rw'⟩
 
 private theorem exec_begin {n : Nat} {len : Goldilocks} (rom : Checked prog)
-    (span : nodeCur+i < Hop3ProdRam.maxNodes) (cap : n ≤ Hop3ProdRam.maxConsts)
+    (span : Hop3ProdRam.nodeMeta+nodeCur+i < Goldilocks.order) (cap : n ≤ Hop3ProdRam.maxConsts)
     (more : i < len.toNat) :
     ExecLeadsP prog pubIo memSize tape 1791 2317
       (fun s => Widths s.mem ci h ∧ s.mem (t 1) = cell nodeCur ∧
         s.mem (t 2) = cell n ∧ s.mem (t 12) = cell i ∧
         s.mem StdRam.S8 = GoldilocksExt5.embed len ∧ Degrees s.mem nodeCur i)
-      (fun s u => stagedOut n s.mem u.mem) := by
+      (fun s u => stagedOut n i s.mem u.mem) := by
   intro f s hp ⟨width,cur,num,index,length,ready⟩ run
   obtain ⟨g,u,hg,hu,pu,⟨mu,zero,_⟩,ru⟩ :=
     exec_guard (len := len) rom (more.trans (gl_toNat_lt_order _)) f s hp ⟨index,length⟩ run
@@ -1504,12 +1538,12 @@ private theorem exec_begin {n : Nat} {len : Goldilocks} (rom : Checked prog)
     intro b hb
     rw [app _ (by unfold frame regular Hop3ProdRam.nodeMeta StdRam.APP_BASE Hop3ProdRam.tBase; omega)]
     exact ready b hb
-  obtain ⟨k,w,hk,hw,pw,⟨n',le,lim,count,valid,app'⟩,rw'⟩ :=
+  obtain ⟨k,w,hk,hw,pw,⟨n',le,lim,count,valid,scalarWrite,app'⟩,rw'⟩ :=
     exec_dispatch (ci := ci) (h := h) rom span cap j v pv
       ⟨zv,width_keep app width,by rw [app _ (by unfold frame regular; decide),cur],
        by rw [app _ (by unfold frame regular; decide),num],
        by rw [app _ (by unfold frame regular; decide),index],old⟩ rv
-  exact ⟨k,w,by omega,by omega,pw,⟨n',le,lim,count,valid,
+  exact ⟨k,w,by omega,by omega,pw,⟨n',le,lim,count,valid,scalarWrite,
     fun a ha => (app' _ ha).trans (app _ ha.1)⟩,rw'⟩
 
 end Nodes
@@ -1532,13 +1566,6 @@ def rangeFrame (nodeCur start stop n n' a : Nat) : Prop :=
   ¬ (Hop3ProdRam.constPool+n ≤ a ∧ a < Hop3ProdRam.constPool+n')
 
 variable {n n' : Nat} {xs : Array (Node Goldilocks)}
-
-private theorem Decoded.degree {m : Mem} {v : GoldilocksExt5} {nd : Node Goldilocks} {d : Nat}
-    (valid : Decoded m v nd d) : v.c4.toNat < 1024 := by
-  rcases valid with ⟨eq,bound,_⟩ | ⟨_,_,_,_,rfl,_⟩
-  · rw [eq,gl_toNat_ofNat_of_lt (bound.trans (by decide))]
-    exact bound
-  · exact (show (Goldilocks.ofNat 1).toNat < 1024 by decide)
 
 private theorem Table.degrees {m : Mem} (valid : Table m nodeCur n xs) :
     Degrees m nodeCur xs.size := by
@@ -1600,9 +1627,12 @@ private theorem exec_step {len : Goldilocks} (rom : Checked prog)
         u.mem (t 12) = cell (xs.size+1) ∧ Table u.mem nodeCur n' (xs.push nd) ∧
         MemAgreeOn (rangeFrame nodeCur xs.size (xs.size+1) n n') s.mem u.mem) := by
   intro f s hp ⟨width,cur,num,idx,length,tab⟩ run
-  obtain ⟨g,u,hg,hu,pu,⟨n',le,lim,count,⟨nd,deg,raw,ref⟩,app⟩,ru⟩ :=
-    exec_begin (ci := ci) (h := h) rom span cap more f s hp
+  obtain ⟨g,u,hg,hu,pu,⟨n',le,lim,count,⟨_,data⟩,_,app⟩,ru⟩ :=
+    exec_begin (ci := ci) (h := h) rom (by
+      unfold Hop3ProdRam.maxNodes at span
+      unfold Hop3ProdRam.nodeMeta Goldilocks.order; omega) cap more f s hp
       ⟨width,cur,num,idx,length,tab.degrees⟩ run
+  obtain ⟨nd,deg,raw,ref⟩ := data (by omega)
   unfold Hop3ProdRam.maxNodes at span
   have low (j : Nat) (hj : j < 13) (ne : j ≠ 2) : stagedFrame n n' (t j) := by
     unfold stagedFrame frame regular t Hop3ProdRam.t Hop3ProdRam.tBase Hop3ProdRam.constPool

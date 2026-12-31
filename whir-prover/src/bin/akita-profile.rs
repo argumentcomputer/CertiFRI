@@ -3,10 +3,30 @@
 use std::{env, fs, time::Instant};
 
 use whir_prover::{
+    AkitaExecution,
+    akita_trace::measure_hop25_execution,
     field_ext5::{digest64_to_bytes, val_to_le_bytes},
+    gadgets::{AIR_BANKS, BLAKE2B_MACRO_ROWS, XOR_LUT_MACRO_ROWS},
     hop3_v7_aggr_air::v7_claim_digest64,
     v7_wire::{V7Node, decode_v7_key_bytes, decode_v7_pinned_batch_proof, verify_v7_batch_ref},
 };
+
+fn report(result: &AkitaExecution) {
+    let limit = (1usize << 22) / AIR_BANKS - XOR_LUT_MACRO_ROWS;
+    let hash = result.runtime_compressions * (BLAKE2B_MACRO_ROWS + 4);
+    let rom = (result.rom_len / 8) * (BLAKE2B_MACRO_ROWS + 4);
+    let other = result.macros - result.steps - result.memory_cells - hash - rom;
+    println!(
+        "steps={} macros={} memory_cells={} runtime_b2={} runtime_b2_rows={hash} rom_b2_rows={rom} other_rows={other} lut_rows={XOR_LUT_MACRO_ROWS} log_n={} m22_capacity={limit} m22_excess={} m22_geometry_fits={}",
+        result.steps,
+        result.macros,
+        result.memory_cells,
+        result.runtime_compressions,
+        result.log_n,
+        result.macros.saturating_sub(limit),
+        result.macros <= limit && result.air_dimensions_fit
+    );
+}
 
 fn hex(d: &[u64; 8]) -> String {
     digest64_to_bytes(d)
@@ -17,8 +37,28 @@ fn hex(d: &[u64; 8]) -> String {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = env::args_os().skip(1).collect::<Vec<_>>();
+    if let [mode, root_vk, original, vk, envelope, narrow] = paths.as_slice()
+        && mode == "--hop25"
+    {
+        let root = fs::read(root_vk)?;
+        let original = fs::read(original)?;
+        let key = fs::read(vk)?;
+        let proof = fs::read(envelope)?;
+        let claim = fs::read(narrow)?;
+        let tic = Instant::now();
+        let result = measure_hop25_execution(&root, &original, &key, &proof, &claim)?;
+        println!(
+            "hop25_pair_checked=true proof_bytes={} root_claim={} narrow_claim={} input_and_vm_ms={:.3} {result:?}",
+            proof.len(),
+            hex(&v7_claim_digest64(&original[16..])),
+            hex(&v7_claim_digest64(&claim[16..])),
+            tic.elapsed().as_secs_f64() * 1e3,
+        );
+        report(&result);
+        return Ok(());
+    }
     if paths.len() != 3 {
-        return Err("expected VK F900_ENVELOPE CLAIMS".into());
+        return Err("expected VK F900_ENVELOPE CLAIMS or --hop25 ROOT_VK ROOT_CLAIMS HOP25_VK HOP25_F900 HOP25_CLAIMS".into());
     }
     let vk = fs::read(&paths[0])?;
     let bytes = fs::read(&paths[1])?;
@@ -175,6 +215,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let result =
             whir_prover::measure_akita_execution(&vk, &bytes, &claims, &digest64_to_bytes(&auth))?;
         println!("vm_ms={:.3} {result:?}", t.elapsed().as_secs_f64() * 1e3);
+        report(&result);
     }
     Ok(())
 }

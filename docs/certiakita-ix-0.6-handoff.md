@@ -1,8 +1,9 @@
 # Ix 0.6 handoff · Where should WHIR end when Akita is available?
 
-**Please capture the same public claim before and after Hop 2.5, and
-at the first WHIR proof if available.** This lets the 0.7 team measure
-which stages can disappear. Keep the 0.6 verifier, tags, keys, rejection
+**Please record stage timings for the current fixed-C claim and save
+its proofs before and after Hop 2.5.** Include the first WHIR proof
+if available. The 0.7 team can then measure which stages can disappear.
+Keep the 0.6 verifier, tags, keys, rejection
 tests and release pins intact. Run experiments separately on the CPU
 build server. GPU testing is on hold.
 
@@ -12,6 +13,41 @@ outer proof goes on the wire**. An internal proof can be larger if it
 makes the whole prover faster and its verifier cheaper to prove. Public
 jobs can skip WHIR entirely. Private jobs need a hiding boundary before
 the transparent outer prover sees its inputs.
+
+## What the CPU measurements change
+
+**Benchmark both zero-WHIR public routes.** On a historical 69-circuit
+Mathlib pair with identical original claim bytes, Hop 2.5 removed
+**90.2% of the verifier compute macro-rows** and **79.4% of its runtime
+BLAKE2b compressions**. This can justify the extra stage if its proving
+cost is lower than the outer work saved. For the private route even
+the smaller trace exceeds M22 by a factor of 21.4. Start a dedicated
+blinding AIR or bound v7-zk comparison before tuning the LDE.
+
+| Input to the verifier | VM steps | Runtime BLAKE2b compressions | Compute macro-rows | Minimum log₂ rows |
+| --- | ---: | ---: | ---: | ---: |
+| Archived Mathlib, original v7 | 198,413,309 | 222,439 | 229,242,405 | 30 |
+| Same archived claim after Hop 2.5 | 16,435,136 | 45,866 | 22,353,562 | 27 |
+| Pinned Init A after Hop 2.5 | 16,399,618 | 45,656 | 22,293,264 | 27 |
+| Pinned Mathlib fixed-C, original v7 | 204,456,495 | 218,282 | 234,899,821 | 30 |
+
+**Only the first two rows are paired.** The [CPU regression](../whir-prover/src/akita_cut_tests.rs)
+checks both historical key identities, equality of the original claims,
+the derived narrow claim, both v7 proofs and full tape consumption.
+It does not establish equivalence of the historical program to a
+current release pin. The archived keys are test-only. The pinned Init
+and fixed-C rows use different statements. No row times the generation
+of Hop 2.5, an outer proof or an LDE. A move from log₂ rows 30 to 27
+reduces the padded trace by 8× at equal width. Proving time must be
+measured separately.
+
+The pinned Init narrow proof is 3,755,292 bytes with 142 queries and
+28 grinding bits. Three runs gave identical counts. It has 5,487,198,208
+lookup rows in the **inner v7 statement**. The Hop 2.5 profiler uses
+a separate 2³³ sizing budget, and checks the original and narrow VK
+authenticators as a pair. This leaves the direct verifier's budgets
+unchanged. Inner v7 lookups and the 4,096-row verifier XOR table count
+different things.
 
 ## Experiments in priority order
 
@@ -54,8 +90,9 @@ must blind before crossing into the transparent prover.
    from the pinned bus code, 16 words of the original claim digest and
    three zeros. Check that derivation, the verifier program, both key
    pins and both claim digests. The direct profiler below takes an
-   **18-word** claim. Use the existing Ix tier selector for the narrow
-   branch. Truncating or swapping its claim would change the statement.
+   **18-word** claim. Use its separate `--hop25` mode below and cross-check
+   the Ix tier selector. Truncating or swapping the narrow claim would
+   change the statement.
 3. In `whir_d2.rs` record the first WHIR output and timing separately
    from the terminal pass. Preserve the program, public inputs, parameter
    vector and verifier result needed to replay that boundary. Use public
@@ -98,7 +135,10 @@ answer a different sizing question.
   `218,282 × (104 + 4) = 23,574,456` hash and message macro-rows,
   **22.6 times the budget**, even before ROM hashes and CPU work.
   These costs belong to this layout. Widening addresses or reducing
-  blowup does not fix the row count.
+  blowup does not fix the row count. After Hop 2.5, the pinned Init
+  fixture still needs 4,930,848 runtime hash and message macro-rows.
+  Even with zero other work the present layout fits just 9,671 such
+  compressions. The fixture has 45,656.
 * Measure the narrow boundary separately. If neither fits, cost a
   dedicated or wider verifier AIR with its own lookup, memory and
   padding costs. In parallel compare a single bound v7-zk `F9 02` proof
@@ -181,10 +221,10 @@ all pass and the five-field numerator is 3,548,716,785,950. The
 original verification ran in 224.53 seconds via `lean --run`. This
 is an interpreted regression, separate from native performance.
 
-**Check the exact input to Hop 3.** If 0.6 feeds a narrower Hop 2.5
-root, measure that root independently. These numbers apply to the
-direct fixed-C root. They do not show a failure in the narrower
-compression ladder. A single shard alone does not justify a size tier.
+**Check the exact input to Hop 3.** A single shard alone does not
+justify a size tier. The measured narrow roots fit a larger Hop 3
+tier in the current ladder. The direct fixed-C numbers apply to a
+different program.
 
 The [CPU profiler](../whir-prover/src/bin/akita-profile.rs) checks
 the transparent fixture and, with an expected authenticator, reports
@@ -198,6 +238,27 @@ export AKITA_EXPECT_AUTH=$(awk '$1 == "vk-b2m16" && $2 == "aggregation-v7-c-vk-a
 test "${#AKITA_EXPECT_AUTH}" = 128
 cargo run --release --locked --manifest-path whir-prover/Cargo.toml --bin akita-profile -- \
   "$VK" "$ENVELOPE" "$CLAIMS"
+```
+
+For the pinned A or C Hop 2.5 measurement, supply the **original**
+key and claim alongside the three narrow files. Use the same build
+directory on the CPU server. The command checks the pair internally.
+
+```sh
+cargo run --release --locked --manifest-path whir-prover/Cargo.toml --bin akita-profile -- \
+  --hop25 "$VK" "$CLAIMS" "$HOP25/hop25.vk.bin" \
+  "$HOP25/hop25_v7_envelope.bin" "$HOP25/hop25_claims.bin"
+```
+
+The optional external-fixture tests use `AKITA_69_ROOT` for the old
+69-circuit Mathlib root directory, `AKITA_69_HOP25` for its matching
+narrow proof and `AKITA_INIT_HOP25` for the pinned Init A directory.
+They check the recorded counts and reject changed keys, claims, headers
+and proof data. They need no GPU.
+
+```sh
+cargo test --release --locked --manifest-path whir-prover/Cargo.toml \
+  --lib akita_trace::cuts -- --ignored --nocapture
 ```
 
 ### Proofs worth porting

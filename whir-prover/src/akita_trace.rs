@@ -13,7 +13,8 @@ use crate::field_ext5::{
 };
 use crate::gadgets::{AIR_BANKS, AIR_NUM_COLS, XOR_LUT_MACRO_ROWS};
 use crate::hop3_v7_aggr_air::{
-    AGGREGATION_V7_C_VK64_HEX_OPT, Hop3V7AggrAir, build_prog_verify_batch_v7,
+    AGGREGATION_V7_A_VK64_HEX, AGGREGATION_V7_C_VK64_HEX_OPT, HOP25_TILING2_V7_A_VK64_HEX,
+    HOP25_TILING2_V7_C_VK64_HEX_OPT, Hop3V7AggrAir, build_prog_verify_batch_v7,
     build_prog_verify_batch_v7_akita, digest64_from_hex, encode_hop3_witness_tapes,
     v7_claim_digest64,
 };
@@ -26,6 +27,7 @@ use crate::v7_wire::{
 use crate::wire::{EXT_DEGREE_FP5, IX_VERSION, WireError};
 
 const CLAIM_WORDS: usize = 18;
+const NARROW_WORDS: usize = 20;
 const HEADER_LEN: usize = 141;
 const MAX_AIR_STEPS: usize = (1 << 24) - 1;
 const MAX_TRACE_LOG_N: usize = 27;
@@ -47,6 +49,9 @@ pub struct AkitaTrace {
 /// program is outside the pinned AIR even when the v7 verifier accepts.
 #[derive(Clone, Debug)]
 pub struct AkitaExecution {
+    /// Underlying v7 AIR rows and lookups, distinct from the verifier ROM.
+    pub v7_rows: u64,
+    pub v7_lookups: u64,
     pub steps: usize,
     pub macros: usize,
     pub log_n: usize,
@@ -64,6 +69,8 @@ pub struct AkitaExecution {
 }
 
 struct Input {
+    v7_rows: u64,
+    v7_lookups: u64,
     vk_auth: Digest64,
     claim: Digest64,
     extended: bool,
@@ -89,6 +96,39 @@ fn original_claim(bytes: &[u8]) -> Result<([Val; CLAIM_WORDS], Digest64), WireEr
     }
     // Ix hashes the canonical field words without the two length prefixes.
     Ok((row, v7_claim_digest64(&bytes[16..])))
+}
+
+// Ix hop25_narrow_claims_from_inner_claims for the pinned FixedHopV7Full
+// layout. Only the field words enter the v7 hash, never the bincode lengths.
+fn narrow_claim(original: &[u8]) -> Result<[u8; 16 + 8 * NARROW_WORDS], WireError> {
+    let (_, digest) = original_claim(original)?;
+    let mut out = [0u8; 16 + 8 * NARROW_WORDS];
+    out[..8].copy_from_slice(&1u64.to_le_bytes());
+    out[8..16].copy_from_slice(&(NARROW_WORDS as u64).to_le_bytes());
+    out[16..24].copy_from_slice(&1u64.to_le_bytes()); // request bus
+    for (word, limb) in out[24..]
+        .chunks_exact_mut(8)
+        .zip(digest64_to_bytes(&digest).chunks_exact(4))
+    {
+        word[..4].copy_from_slice(limb);
+    }
+    Ok(out)
+}
+
+fn paired_auth(root: Digest64) -> Result<Digest64, WireError> {
+    if root == digest64_from_hex(AGGREGATION_V7_A_VK64_HEX) {
+        return Ok(digest64_from_hex(HOP25_TILING2_V7_A_VK64_HEX));
+    }
+    if let (Some(c), Some(narrow)) = (
+        AGGREGATION_V7_C_VK64_HEX_OPT,
+        HOP25_TILING2_V7_C_VK64_HEX_OPT,
+    ) && root == digest64_from_hex(c)
+    {
+        return Ok(digest64_from_hex(narrow));
+    }
+    Err(WireError::InvalidEnvelope(
+        "no pinned Hop 2.5 key for this root",
+    ))
 }
 
 fn body<'a>(
@@ -126,12 +166,19 @@ fn body<'a>(
     Ok(raw)
 }
 
+enum Profile {
+    Direct,
+    DirectSizing,
+    FixedCSizing,
+    Hop25Sizing,
+}
+
 fn check_profile(
     sys: &DecodedV7System,
     proof: &V7PinnedBatchProof,
-    expected: &[Val; CLAIM_WORDS],
-    fixed_c_sizing: bool,
-) -> Result<(), WireError> {
+    expected: &[Val],
+    profile: Profile,
+) -> Result<(u64, u64), WireError> {
     let invalid = || WireError::InvalidEnvelope("v7 batch outside the one-shard claim profile");
     let [h] = proof.headers.as_slice() else {
         return Err(invalid());
@@ -156,7 +203,7 @@ fn check_profile(
     {
         return Err(invalid());
     }
-    let lookup_limit = if fixed_c_sizing {
+    let lookup_limit = if matches!(profile, Profile::FixedCSizing) {
         if proof.messages.len() > 64 || proof.messages.iter().any(|msg| msg.args.len() > 256) {
             return Err(WireError::InvalidEnvelope(
                 "fixed-C message budget exceeded",
@@ -167,7 +214,13 @@ fn check_profile(
         if !proof.messages.is_empty() {
             return Err(WireError::InvalidEnvelope("unexpected batch messages"));
         }
-        1u64 << 29
+        // The pinned narrow A1d key has 5,487,198,208 lookup rows.
+        // Its separate sizing budget never applies to the direct prover.
+        if matches!(profile, Profile::Hop25Sizing) {
+            1u64 << 33
+        } else {
+            1u64 << 29
+        }
     };
 
     // Match the dynamic header and lookup row budgets before indexing the
@@ -204,7 +257,7 @@ fn check_profile(
     if rows == 0 || degrees.next().is_some() {
         return Err(invalid());
     }
-    Ok(())
+    Ok((rows, lookups))
 }
 
 fn prepare(
@@ -215,8 +268,28 @@ fn prepare(
     sizing: bool,
 ) -> Result<Input, WireError> {
     let (expected, claim) = original_claim(claims)?;
+    let auth = bytes_to_digest64(expected_vk_auth);
+    let profile = if sizing
+        && AGGREGATION_V7_C_VK64_HEX_OPT.is_some_and(|hex| digest64_from_hex(hex) == auth)
+    {
+        Profile::FixedCSizing
+    } else if sizing {
+        Profile::DirectSizing
+    } else {
+        Profile::Direct
+    };
+    prepare_checked(vk, batch, &expected, claim, auth, profile)
+}
+
+fn prepare_checked(
+    vk: &[u8],
+    batch: &[u8],
+    expected: &[Val],
+    claim: Digest64,
+    vk_auth: Digest64,
+    profile: Profile,
+) -> Result<Input, WireError> {
     let sys = decode_v7_key_bytes(vk, true)?;
-    let vk_auth = bytes_to_digest64(expected_vk_auth);
     if vk_auth != sys.vk_auth_digest_64() {
         return Err(WireError::InvalidEnvelope(
             "unexpected v7 VK authentication digest",
@@ -228,15 +301,12 @@ fn prepare(
     }
     let proof = decode_v7_pinned_batch_proof(raw)?;
     let extended = sys.circuits.len() > PINNED_ROM_CIRCUITS;
-    // Only the authenticated fixed-C key can use the larger measurement budget.
-    let fixed_c_sizing = extended
-        && AGGREGATION_V7_C_VK64_HEX_OPT.is_some_and(|hex| digest64_from_hex(hex) == vk_auth);
-    check_profile(&sys, &proof, &expected, fixed_c_sizing)?;
-    if extended && !sizing {
+    if extended && matches!(profile, Profile::Direct | Profile::Hop25Sizing) {
         return Err(WireError::InvalidParams(
             "key exceeds pinned Hop 3 ROM circuit capacity",
         ));
     }
+    let (v7_rows, v7_lookups) = check_profile(&sys, &proof, expected, profile)?;
     // Includes the host reference verifier, fixed activity and the FRI floor.
     let (scalars, ext) = encode_hop3_witness_tapes(&sys, &proof, true)?;
     let messages = proof.messages.len();
@@ -247,6 +317,8 @@ fn prepare(
         .max()
         .unwrap_or(0);
     Ok(Input {
+        v7_rows,
+        v7_lookups,
         vk_auth,
         claim,
         extended,
@@ -370,6 +442,41 @@ pub fn measure_akita_execution(
     Ok(akita_tapes(vk, batch, claims, expected_vk_auth)?.execution)
 }
 
+/// Size the pinned A1d Hop 2.5 boundary under the original Ix root claim.
+/// Both key identities come from the manifest pairs. This only returns
+/// counts and never admits a 20-word statement to the direct prover.
+pub fn measure_hop25_execution(
+    root_vk: &[u8],
+    root_claims: &[u8],
+    narrow_vk: &[u8],
+    envelope: &[u8],
+    claims: &[u8],
+) -> Result<AkitaExecution, String> {
+    let checked = || -> Result<Input, WireError> {
+        let root = decode_v7_key_bytes(root_vk, true)?.vk_auth_digest_64();
+        let auth = paired_auth(root)?;
+        let expected = narrow_claim(root_claims)?;
+        if claims != expected || !envelope.starts_with(&[0xf9, 0]) {
+            return Err(WireError::InvalidEnvelope(
+                "expected derived Hop 2.5 claim and F9 00",
+            ));
+        }
+        let mut row = [Val::ZERO; NARROW_WORDS];
+        for (value, word) in row.iter_mut().zip(expected[16..].chunks_exact(8)) {
+            *value = val_from_le_bytes(word.try_into().map_err(|_| WireError::ProofExhausted)?)?;
+        }
+        prepare_checked(
+            narrow_vk,
+            envelope,
+            &row,
+            v7_claim_digest64(&expected[16..]),
+            auth,
+            Profile::Hop25Sizing,
+        )
+    };
+    measure(&checked().map_err(|e| format!("Hop 2.5 input rejected: {e:?}"))?)
+}
+
 fn measure(input: &Input) -> Result<AkitaExecution, String> {
     let program = if input.extended {
         build_prog_verify_batch_v7_akita()
@@ -386,6 +493,8 @@ fn measure(input: &Input) -> Result<AkitaExecution, String> {
     )?;
     let log_n = trace_log_n(counts.compute_macro_rows).map_err(|e| format!("{e:?}"))?;
     Ok(AkitaExecution {
+        v7_rows: input.v7_rows,
+        v7_lookups: input.v7_lookups,
         steps: counts.steps,
         macros: counts.compute_macro_rows,
         log_n,
@@ -407,6 +516,10 @@ fn measure(input: &Input) -> Result<AkitaExecution, String> {
 }
 
 #[cfg(test)]
+#[path = "akita_cut_tests.rs"]
+mod cuts;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::field_ext5::GOLDILOCKS_ORDER;
@@ -415,6 +528,44 @@ mod tests {
     };
     use crate::micro_vm::{ProgramBuilder, SPLIT_MODE_BYTE};
     use crate::v7_wire::V7FriParams;
+
+    #[test]
+    fn hop25_derives_exact_little_endian_claim_and_pinned_key_pair() {
+        let mut original = [0u8; 160];
+        original[0] = 1;
+        original[8] = 18;
+        let encoded = narrow_claim(&original).unwrap();
+        let mut expected = vec![1u64, 20, 1];
+        for x in v7_claim_digest64(&original[16..]) {
+            expected.extend([x & 0xffff_ffff, x >> 32]);
+        }
+        expected.extend([0, 0, 0]);
+        assert_eq!(
+            encoded.as_slice(),
+            expected
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert!(original_claim(&encoded).is_err());
+        original[16] = 1;
+        assert_ne!(encoded, narrow_claim(&original).unwrap());
+        original[16..24].copy_from_slice(&GOLDILOCKS_ORDER.to_le_bytes());
+        assert!(narrow_claim(&original).is_err());
+        let a = digest64_from_hex(AGGREGATION_V7_A_VK64_HEX);
+        let c = digest64_from_hex(AGGREGATION_V7_C_VK64_HEX_OPT.unwrap());
+        assert_eq!(
+            paired_auth(a).unwrap(),
+            digest64_from_hex(HOP25_TILING2_V7_A_VK64_HEX)
+        );
+        assert_eq!(
+            paired_auth(c).unwrap(),
+            digest64_from_hex(HOP25_TILING2_V7_C_VK64_HEX_OPT.unwrap())
+        );
+        assert_ne!(paired_auth(a).unwrap(), paired_auth(c).unwrap());
+        assert!(paired_auth([0; 8]).is_err());
+        assert!(paired_auth(paired_auth(a).unwrap()).is_err());
+    }
 
     #[test]
     fn claim_shape_and_canonical_words() {

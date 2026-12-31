@@ -118,7 +118,7 @@ theorem Profile.verifyCompactSingleBytesOfWith_mono {qlog qlog' : Circuit Goldil
   · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte, imp_self]
   simp only [hf, ↓reduceIte]
   cases decodeClaims claimsBytes <;> cases decodeCompactV6 key.compactShape compactBytes <;>
-    try simp only [imp_self]
+    simp only [imp_self]
   simp only [Profile.singleCheckOfWith, Bool.and_eq_true]
   exact fun h => ⟨⟨h.1.1, Profile.verifySingleOfWith_mono hq h.1.2⟩, h.2⟩
 
@@ -139,7 +139,7 @@ theorem Profile.verifyCompactSingleBytesWith_mono {qlog qlog' : Circuit Goldiloc
   · simp only [hf, ne_eq, not_false_eq_true, ↓reduceIte, imp_self]
   simp only [hf, ↓reduceIte]
   cases decodeClaims claimsBytes <;> cases decodeCompactV6 key.compactShape compactBytes <;>
-    try simp only [imp_self]
+    simp only [imp_self]
   simp only [Profile.singleCheckWith, Bool.and_eq_true]
   exact fun h => ⟨⟨h.1.1, Profile.verifySingleWith_mono hq h.1.2⟩, h.2⟩
 

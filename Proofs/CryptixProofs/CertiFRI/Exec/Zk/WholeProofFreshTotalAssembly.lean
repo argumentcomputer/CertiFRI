@@ -138,7 +138,7 @@ theorem inp_sampleBaseWithO : ∀ (n : ℕ) (s : ChallengerState) (l l' : Log By
           | some a => .pure (some (a, p.2))
           | none => sampleBaseWithO sep n p.2 := by
         simp only [sampleBaseWithO, hex, Bool.false_eq_true, ↓reduceIte]
-        try rfl
+        rfl
       have h' := h
       rw [e] at h'
       obtain ⟨p, l₁, h₁, h₂⟩ := outcome_bind.mp h'

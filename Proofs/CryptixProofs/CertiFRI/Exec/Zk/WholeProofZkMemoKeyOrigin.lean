@@ -243,7 +243,7 @@ theorem qokp_sampleBaseWithO : ∀ (n : ℕ) (s : ChallengerState) (l : Log Byte
           | some a => .pure (some (a, p.2))
           | none => sampleBaseWithO sep n p.2 := by
         simp only [sampleBaseWithO, hex, Bool.false_eq_true, ↓reduceIte]
-        try rfl
+        rfl
       rw [e]
       refine (qokp_sampleBytesO sep 8 0 0 s l h).bind fun p l₁ _ hp => ?_
       split

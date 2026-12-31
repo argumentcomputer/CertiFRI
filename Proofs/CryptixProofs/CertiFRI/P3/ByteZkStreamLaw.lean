@@ -375,7 +375,7 @@ theorem expect_sampleBaseWithO_bind (sep : DomainSep) {β : Type} (F : β → Lo
         | some a => .pure (some (a, p.2))
         | none => sampleBaseWithO sep n p.2 := by
       simp only [sampleBaseWithO, hs, Bool.false_eq_true, ↓reduceIte]
-      try rfl
+      rfl
     have hR : (rejW (n + 1)).run sep s = (sampleBytesO sep 8 0 0 s).bind fun p =>
         (match Goldilocks.ofCanonical? p.1 with
           | some a => WordProg.done (some a) | none => rejW n).run sep p.2 := rfl

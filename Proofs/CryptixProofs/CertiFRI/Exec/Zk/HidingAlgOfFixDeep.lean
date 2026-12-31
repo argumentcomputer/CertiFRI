@@ -103,7 +103,7 @@ theorem claimPtsL_openingClaimsZk (sys : System F D)
    congr 1
    congr 1
    funext x
-   split_ifs <;> (try cases List.idxOf? x (activeIndices p'.active)) <;>
+   split_ifs <;> cases List.idxOf? x (activeIndices p'.active) <;>
      simp [pts_matrixOpening, hpre])
 
 end Claims

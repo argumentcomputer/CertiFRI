@@ -88,7 +88,7 @@ theorem bind_fst_nodeFromTO_mmcs : ∀ dist h j,
     rw [← bind_fst_nodeFromTO_mmcs dist (h + 1) (2 * j),
       ← bind_fst_nodeFromTO_mmcs dist (h + 1) (2 * j + 1)]
     simp only [nodeFromTO, OracleComp.bind_assoc, OracleComp.pure_bind, OracleComp.bind_pure]
-    try rfl
+    rfl
 
 /-- **Counted freshness of a salted tree** is the fixed-count freshness of `mmcsNodeG`. -/
 theorem nfP_nodeFromTO (dist h j : ℕ) (l : Log ByteAns) :

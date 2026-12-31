@@ -495,7 +495,7 @@ theorem hidingMmcs_verifyMultiBatch_salted (hP : PrunedComplete)
   have hrows : (indices.toList.map (rowsAt (saltedMats ms salt))).toArray =
       indices.map (rowsAt (saltedMats ms salt)) := by
     apply Array.ext'
-    first | rfl | simp
+    simp
   unfold hidingMmcs
   dsimp only [hidingProofOf]
   rw [hext]
@@ -513,7 +513,8 @@ theorem hidingMmcs_verifyMultiBatch_salted (hP : PrunedComplete)
     · simp [List.getElem?_eq_getElem hi]
     · have : indices = #[] := Array.isEmpty_iff.mp hemp
       subst this
-      first | rfl | (simp [saltNodes]; try rfl)
+      simp [saltNodes]
+      rfl
   · rw [hrows]
     exact hroot
 

@@ -133,13 +133,13 @@ theorem run_nodeFromTO (ms : List (Matrix R)) : ∀ dist h j,
     simp only [nodeFromTO, OracleComp.run_bind, OracleComp.run_pure, run_injectAtO]
     refine ⟨?_, fun e he => ?_⟩
     · rw [ha1, hb1]
-      try rfl
+      rfl
     · simp only [List.mem_cons, List.mem_append] at he
       rcases he with rfl | he | he
       · refine ⟨le_rfl, by dsimp only; omega, ?_⟩
         dsimp only
         rw [show dist + 1 + h - h = dist + 1 by omega, ha1, hb1]
-        try rfl
+        rfl
       · obtain ⟨e1, e2, e3⟩ := ha2 e he
         refine ⟨by omega, by omega, ?_⟩
         rw [show dist + 1 + h - e.1.1 = dist + (h + 1) - e.1.1 by omega]
@@ -178,7 +178,7 @@ theorem run_saltedCommitTO_fst (ms : List (Matrix T)) (salt : SaltTape) :
     ((saltedCommitTO sep enc ms salt).run G).1 =
       Merkle.root (saltedHasherOf sep enc G) (saltedMats ms salt) := by
   rw [saltedCommitTO, (run_nodeFromTO sep G enc (saltedMats ms salt) _ 0 0).1]
-  try rfl
+  rfl
 
 theorem tableOk_saltedCommitTO (ms : List (Matrix T)) (salt : SaltTape) :
     TableOk (saltedHasherOf sep enc G) (saltedMats ms salt)
@@ -186,7 +186,7 @@ theorem tableOk_saltedCommitTO (ms : List (Matrix T)) (salt : SaltTape) :
   intro e he
   obtain ⟨-, -, h3⟩ := (run_nodeFromTO sep G enc (saltedMats ms salt) _ 0 0).2 e he
   rw [h3, Nat.add_zero]
-  try rfl
+  rfl
 
 /-- `prunedProofO` reading the nodes from the table. -/
 def prunedProofMO (ms : List (Matrix (T ⊕ Wire.Salt))) (t : NodeTable) (indices : Array ℕ) :
@@ -328,7 +328,7 @@ theorem run_friStepMO (alg : HidingAlg) (salts : HidingSalts) (ch : StarkChal)
   refine ⟨?_, ?_⟩
   · simp only [friStepMO, OracleComp.run_bind, run_saltedCommitTO_fst, run_powCheckMO,
       run_powCheckO, run_sampleExt3O, OracleComp.run_pure, friStep]
-    try rfl
+    rfl
   · simp only [friStepMO, OracleComp.run_bind, OracleComp.run_pure]
     exact tableOk_saltedCommitTO _ G _ _ _
 
@@ -351,9 +351,9 @@ theorem run_friRunMO (alg : HidingAlg) (salts : HidingSalts) (ch : StarkChal)
     obtain ⟨s1, s2⟩ := run_friStepMO G alg salts ch sched bits fuel i P.1
     refine ⟨?_, ?_, ?_⟩
     · rw [s1, h1]
-      try rfl
+      rfl
     · rw [List.length_append, h2]
-      try rfl
+      rfl
     · intro k hk d
       by_cases hki : k < i
       · rw [nthD_append_lt _ _ _ _ (by omega)]
@@ -404,9 +404,8 @@ theorem run_friOutMO (params : FriParams) (alg : HidingAlg) (salts : HidingSalts
       run_powCheckMO, run_powCheckO, run_sampleIndicesO]
     rw [(run_friRunMO G alg salts ch _ _ fuel _ _).1]
     simp only [friOut, observeAll_chalS]
-    try rfl
+    rfl
   · simp only [friOutMO, OracleComp.run_bind, run_scheduleO, OracleComp.run_pure]
-    try rfl
 
 end Fri
 

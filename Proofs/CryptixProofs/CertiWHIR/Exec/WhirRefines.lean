@@ -4999,7 +4999,6 @@ private theorem whirZkWithWeight_forIn_peel {H : WhirHashOracle} {p : WhirParams
         (glued ++ rd.gluedAdded) res (by omega) hrest
     exact ⟨curMid, chMid, claimMid, rootMid, foldsMid, gluedMid, ⟨.cons rd chain⟩, rdFin, hst⟩
 
-set_option maxHeartbeats 400000 in
 /-- **Full `R`-Round + Terminal Extraction for `verifyWhirZkWithWeightWith ... (some em)` (`F9 05`):**
 Unpacks ALL setup guards, 5-digest absorption, `(zookRho, batchGamma, betaMask, baseOods, combRand)`,
 exact `claim0` formula, ALL `R ≥ 2` WHIR rounds (`WhirInterChain` + `WhirFinalRoundData`), and

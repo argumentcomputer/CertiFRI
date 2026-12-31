@@ -113,7 +113,7 @@ theorem abs_avg_bind_sub_le_prob {β M Pf R R₂ : Type*} [Fintype R] [Fintype R
   constructor
   · rw [sub_le_iff_le_add', ← expect_add]
     refine expect_mono (fun b l' => ?_) pre l
-    try dsimp only
+    dsimp only
     by_cases hb : good b
     · have h := hgood b hb (fun x => expect F (post b x) l')
       beta_reduce at h
@@ -127,7 +127,7 @@ theorem abs_avg_bind_sub_le_prob {β M Pf R R₂ : Type*} [Fintype R] [Fintype R
       linarith
   · rw [sub_le_iff_le_add', ← expect_add]
     refine expect_mono (fun b l' => ?_) pre l
-    try dsimp only
+    dsimp only
     by_cases hb : good b
     · have h := hgood b hb (fun x => expect F (post b x) l')
       beta_reduce at h

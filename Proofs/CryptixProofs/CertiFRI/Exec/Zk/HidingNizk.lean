@@ -257,13 +257,11 @@ theorem hiding_nizk {C : Circuit F K d} (hC : ShapeOk C) (hk : 0 < k)
     congr 1
     funext hs
     simp only [hidingNext, hNext, dite_eq_left hk, avg_const]
-    try congr 1
   · rw [← avg_indicator,
       avg_prod (R := Fin k → H) (R' := ∀ c : (∀ j : Fin k, Ch j), Core C (dec c))]
     refine le_trans (le_of_eq ?_) (avg_first_handle_le ⟨0, hk⟩ msg)
     congr 1
     funext hs
     simp only [hidingSim, msgs_head_hNext hk, Option.some.injEq, avg_const]
-    try congr 1
 
 end Cryptix.CertiFRI.Zk.Hiding

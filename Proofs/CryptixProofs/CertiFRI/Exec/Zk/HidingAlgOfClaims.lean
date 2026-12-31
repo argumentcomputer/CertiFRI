@@ -71,7 +71,7 @@ theorem claimLogDegrees_openingClaimsZk (sys : System F D)
     ha, hl, hm, hc, List.map_filterMap] <;>
   (congr 1
    funext x
-   split_ifs <;> (try cases List.idxOf? x (activeIndices p'.active)) <;> rfl)
+   split_ifs <;> cases List.idxOf? x (activeIndices p'.active) <;> rfl)
 
 theorem claimShape_openingClaimsZk (sys : System F D)
     (p p' : Proof F EF D InputProof CommitProof) (z z' : EF)
@@ -108,7 +108,7 @@ theorem claimShape_openingClaimsZk (sys : System F D)
    congr 1
    congr 1
    funext x
-   split_ifs <;> (try cases List.idxOf? x (activeIndices p'.active)) <;>
+   split_ifs <;> cases List.idxOf? x (activeIndices p'.active) <;>
      simp [shape_matrixOpening, hpre])
 
 end Claims

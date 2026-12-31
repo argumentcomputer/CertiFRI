@@ -375,7 +375,7 @@ theorem degree_coordPoly_lt {ι : Type*} [Fintype ι] (e : Basis ι F K) (j : ι
     (hP : P.degree < n) : (coordPoly e j P).degree < n := by
   rw [degree_lt_iff_coeff_zero] at hP ⊢
   intro k hk
-  rw [coeff_coordPoly, hP k hk, map_zero, Finsupp.zero_apply]
+  rw [coeff_coordPoly, hP k hk, map_zero, zero_apply]
 
 end Proofs
 

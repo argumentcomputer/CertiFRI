@@ -8,3 +8,15 @@ import CryptixProofs.CertiWHIR.Qrom.WhirQrom
 import CryptixProofs.CertiWHIR.Qrom.WhirNonVacuity
 import CryptixProofs.CertiWHIR.Exec.WhirRefines
 import CryptixProofs.CertiWHIR.P3.WhirExt5Sound
+import CryptixProofs.CertiWHIR.Exec.WhirVerScheduleSound
+import CryptixProofs.CertiWHIR.Exec.TraceExtract
+import CryptixProofs.CertiWHIR.Exec.TraceExtract.ProductionDag
+import CryptixProofs.CertiWHIR.Exec.ProductionTrace
+import CryptixProofs.CertiWHIR.Exec.BridgedTrace
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Blake2bHashVal
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1ParseCore
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase2Claims
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Word
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1Entry
+import CryptixProofs.CertiWHIR.Exec.Hop3Rom.QuintMulLogup

@@ -135,7 +135,7 @@ holds it. -/
 theorem logHasher_compress_eq_known {a b : Dig T D} {y : D} :
     (logHasher l).compress a b = .known y ↔
       ∃ a' b', a = .known a' ∧ b = .known b' ∧ hashLookup l (.node a' b') = some y := by
-  cases a <;> cases b <;> try simp [logHasher]
+  cases a <;> cases b <;> simp [logHasher]
   next a' b' => cases hashLookup l (.node a' b') <;> simp
 
 /-- The hash of entries is a digest or the unevaluated term. -/
@@ -147,7 +147,7 @@ theorem logHasher_hashRows_cases (l : Log (MerkleAnswer Msg Chal T D)) (xs : Arr
 /-- A compression is a digest or the unevaluated term. -/
 theorem logHasher_compress_cases (l : Log (MerkleAnswer Msg Chal T D)) (a b : Dig T D) :
     (logHasher l).compress a b = .pair a b ∨ ∃ y, (logHasher l).compress a b = .known y := by
-  cases a <;> cases b <;> try simp [logHasher]
+  cases a <;> cases b <;> simp [logHasher]
   next a' b' => cases hashLookup l (.node a' b') <;> simp
 
 /-- The hasher of a log only collides on two logged queries with the same

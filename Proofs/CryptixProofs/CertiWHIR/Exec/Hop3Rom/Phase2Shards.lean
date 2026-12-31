@@ -2306,6 +2306,110 @@ theorem exec_emitP2ClLoop {pc s ccur0 vcur0 : Nat} {pcs : Hop3Phase2SubPcs}
         rw [hFrL a ⟨haApp, h1, h2, h6, h7, h8, h9, by rw [← hclsSz]; exact hao, by rw [← hclsSz]; exact hal, hcv⟩,
             hApp11 a haApp h5 h6 hoff hcnt]⟩, hrunL⟩
 
+/-- RAM occupied by the offsets, lengths and field cells of one shard. -/
+def claimSliceRange (c v : Nat) (xs : Array (Array Goldilocks)) (a : Nat) : Prop :=
+  (Hop3ProdRam.claimArgoff + c ≤ a ∧ a < Hop3ProdRam.claimArgoff + c + xs.size) ∨
+  (Hop3ProdRam.claimArglen + c ≤ a ∧ a < Hop3ProdRam.claimArglen + c + xs.size) ∨
+  (Hop3ProdRam.claimVals + v ≤ a ∧
+    a < Hop3ProdRam.claimVals + v + (xs.toList.flatMap Array.toList).length)
+
+/-- The Phase 3 reader uses each saved row length and offset. Flattened
+values alone would lose all row boundaries, including empty claims. -/
+def Hop3ClaimSlicesAt (m : Nat → GoldilocksExt5) (c v : Nat) (xs : Array (Array Goldilocks)) : Prop :=
+  ∀ i (hi : i < xs.size),
+    let row := xs[i]'hi
+    ∃ off, v ≤ off ∧ off + row.size ≤ v + (xs.toList.flatMap Array.toList).length ∧
+      m (Hop3ProdRam.claimArgoff + c + i) = GoldilocksExt5.embed (Goldilocks.ofNat off) ∧
+      m (Hop3ProdRam.claimArglen + c + i) = GoldilocksExt5.embed (Goldilocks.ofNat row.size) ∧
+      ∀ j (hj : j < row.size),
+        m (Hop3ProdRam.claimVals + off + j) = GoldilocksExt5.embed (row[j]'hj)
+
+theorem Hop3ClaimSlicesAt.congr {m m' : Nat → GoldilocksExt5}
+    {c v : Nat} {xs : Array (Array Goldilocks)} (h : Hop3ClaimSlicesAt m c v xs)
+    (frame : MemAgreeOn (claimSliceRange c v xs) m m') :
+    Hop3ClaimSlicesAt m' c v xs := by
+  intro i hi
+  obtain ⟨off, lo, hi', start, size, vals⟩ := h i hi
+  refine ⟨off, lo, hi', ?_, ?_, ?_⟩
+  · exact (frame _ (.inl ⟨by omega, by omega⟩)).trans start
+  · exact (frame _ (.inr (.inl ⟨by omega, by omega⟩))).trans size
+  · intro j hj
+    exact (frame _ (.inr (.inr ⟨by omega, by omega⟩))).trans (vals j hj)
+
+theorem hop3ClaimSlicesAt_of_claimValOffset {m : Nat → GoldilocksExt5} {c v : Nat}
+    {xs : Array (Array Goldilocks)}
+    (hArgOff : ∀ i (_hi : i < xs.size),
+      m (Hop3ProdRam.claimArgoff + c + i) =
+        GoldilocksExt5.embed (Goldilocks.ofNat (v + claimValOffset xs i)))
+    (hArgLen : ∀ i (hi : i < xs.size),
+      m (Hop3ProdRam.claimArglen + c + i) =
+        GoldilocksExt5.embed (Goldilocks.ofNat (xs[i]'hi).size))
+    (hCv : ∀ j (hj : j < (xs.toList.flatMap Array.toList).length),
+      m (Hop3ProdRam.claimVals + v + j) =
+        GoldilocksExt5.embed ((xs.toList.flatMap Array.toList)[j]'hj)) :
+    Hop3ClaimSlicesAt m c v xs := by
+  intro i hi
+  refine ⟨v + claimValOffset xs i, Nat.le_add_right _ _, ?_, hArgOff i hi, hArgLen i hi, ?_⟩
+  · have hle := claimValOffset_add_size_le hi
+    omega
+  · intro j hj
+    have hidx : Hop3ProdRam.claimVals + (v + claimValOffset xs i) + j =
+        Hop3ProdRam.claimVals + v + (claimValOffset xs i + j) := by omega
+    rw [hidx, hCv (claimValOffset xs i + j) (claimValOffset_add_lt hi hj),
+        claimVals_getElem_at_offset hi hj]
+
+/-- **Certified `p2_cl_loop` (`200` instrs) with per-row `Hop3ClaimSlicesAt`:**
+Reads `claims` for shard `s`, advancing `claim_cur` (`t[1]`) and `claim_val_cur` (`t[2]`),
+and exposing `Hop3ClaimSlicesAt` for Phase 3's per-row claim reader. -/
+theorem exec_emitP2ClLoop_with_slices {pc s ccur0 vcur0 : Nat} {pcs : Hop3Phase2SubPcs}
+    (hpcOrd : pc + 200 < Goldilocks.order)
+    (hmemOrd : memSize + 40000 < Goldilocks.order)
+    (hsLt : s < 8)
+    (hccur0 : ccur0 ≤ Hop3ProdRam.maxClaims)
+    (hvcur0 : vcur0 ≤ Hop3ProdRam.maxClaimVals)
+    (hSubs : Hop3Phase2SubsCode prog pcs)
+    (hcode : CodeAt prog pc (emitP2ClLoop pc pcs)) :
+    ExecLeadsP prog pubIo memSize tape pc (pc + 200)
+      (fun st =>
+        st.mem (Hop3ProdRam.t 0) = GoldilocksExt5.embed (Goldilocks.ofNat s) ∧
+        st.mem (Hop3ProdRam.t 1) = GoldilocksExt5.embed (Goldilocks.ofNat ccur0) ∧
+        st.mem (Hop3ProdRam.t 2) = GoldilocksExt5.embed (Goldilocks.ofNat vcur0))
+      (fun st0 st1 =>
+        ∃ claims : Array (Array Goldilocks),
+          ccur0 + claims.size ≤ Hop3ProdRam.maxClaims ∧
+          vcur0 + (claims.toList.flatMap Array.toList).length ≤ Hop3ProdRam.maxClaimVals ∧
+          st1.mem (Hop3ProdRam.t 1) = GoldilocksExt5.embed (Goldilocks.ofNat (ccur0 + claims.size)) ∧
+          st1.mem (Hop3ProdRam.t 2) = GoldilocksExt5.embed (Goldilocks.ofNat (vcur0 + (claims.toList.flatMap Array.toList).length)) ∧
+          st1.mem Ram.SP = st0.mem Ram.SP ∧
+          st1.mem Ram.B2_NEXT_H = st0.mem Ram.B2_NEXT_H ∧
+          st1.mem (Hop3ProdRam.claimsOff + s) = GoldilocksExt5.embed (Goldilocks.ofNat ccur0) ∧
+          st1.mem (Hop3ProdRam.claimsCnt + s) = GoldilocksExt5.embed (Goldilocks.ofNat claims.size) ∧
+          (∀ j (hj : j < (claims.toList.flatMap Array.toList).length),
+            st1.mem (Hop3ProdRam.claimVals + vcur0 + j) =
+              GoldilocksExt5.embed ((claims.toList.flatMap Array.toList)[j]'hj)) ∧
+          Hop3ClaimSlicesAt st1.mem ccur0 vcur0 claims ∧
+          MemAgreeOn (fun a =>
+            StdRam.APP_BASE ≤ a ∧
+            a ≠ Hop3ProdRam.t 1 ∧ a ≠ Hop3ProdRam.t 2 ∧ a ≠ Hop3ProdRam.t 5 ∧ a ≠ Hop3ProdRam.t 6 ∧
+            a ≠ Hop3ProdRam.t 7 ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9 ∧
+            a ≠ Hop3ProdRam.claimsOff + s ∧ a ≠ Hop3ProdRam.claimsCnt + s ∧
+            ¬ (Hop3ProdRam.claimArgoff + ccur0 ≤ a ∧ a < Hop3ProdRam.claimArgoff + ccur0 + claims.size) ∧
+            ¬ (Hop3ProdRam.claimArglen + ccur0 ≤ a ∧ a < Hop3ProdRam.claimArglen + ccur0 + claims.size) ∧
+            ¬ (Hop3ProdRam.claimVals + vcur0 ≤ a ∧ a < Hop3ProdRam.claimVals + vcur0 + (claims.toList.flatMap Array.toList).length)) st0.mem st1.mem) :=
+  execLeadsP_conseq (exec_emitP2ClLoop hpcOrd hmemOrd hsLt hccur0 hvcur0 hSubs hcode)
+    (fun _ h => h)
+    (fun _ _ _ ⟨claims, hcb, hvb, ht1, ht2, hsp, hb2, hoff, hcnt, hArgOff, hArgLen, hCv, hFr⟩ =>
+      ⟨claims, hcb, hvb, ht1, ht2, hsp, hb2, hoff, hcnt, hCv,
+        hop3ClaimSlicesAt_of_claimValOffset hArgOff hArgLen hCv, hFr⟩)
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.Hop3ClaimSlicesAt.congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Hop3ClaimSlicesAt.congr
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_emitP2ClLoop_with_slices' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_emitP2ClLoop_with_slices
+
 end Phase2ShardProofs
 
 end Cryptix.CertiWHIR.Exec.Hop3Rom

@@ -558,7 +558,7 @@ private theorem spongeLogHasher_compress_eq_known {l : Log (SpongeMerkleAnswer M
     {a b : Dig T D} {y : D} :
     (spongeLogHasher l).compress a b = .known y ↔
       ∃ a' b', a = .known a' ∧ b = .known b' ∧ spongeHashLookup l (.node a' b') = some y := by
-  cases a <;> cases b <;> try simp [spongeLogHasher]
+  cases a <;> cases b <;> simp [spongeLogHasher]
   next a' b' => cases spongeHashLookup l (.node a' b') <;> simp
 
 private theorem spongeLogCollision_of_collides {l : Log (SpongeMerkleAnswer Msg Chal T D)}

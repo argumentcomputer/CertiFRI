@@ -40,6 +40,12 @@ import CryptixProofs.CertiAkita.WeightedAcceptedAirAudit
 import CryptixProofs.CertiAkita.WeightedAdaptiveSeedAudit
 import CryptixProofs.CertiAkita.WeightedAirEventAudit
 import CryptixProofs.CertiAkita.WeightedAdaptiveAudit
+import CryptixProofs.CertiAkita.BlindedObserverAudit
+import CryptixProofs.CertiAkita.BlindedSaltAudit
+import CryptixProofs.CertiAkita.BlindedMerkleAudit
+import CryptixProofs.CertiAkita.BlindedLeafAudit
+import CryptixProofs.CertiAkita.BlindedKeyedAudit
+import CryptixProofs.CertiAkita.BlindedJointAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -101,6 +107,11 @@ rule of those two arrays or incur the separate term in `reduction`.
 `envelope_reduction` requires the exact request from the envelope,
 and counts the WHIR recorder. The two-experiment sum in
 `paired_reduction` retains the AFQ2 matrix-binding event.
+
+`BlindedHop.Joint.first_tree` compares a quantum observer's acceptance
+on the keyed M22 first tree with a simulated tree under independent
+algebraic challenges and a fixed opening set. It keeps the keyed salt
+distinguishing term. The weighted Fiat–Shamir view remains open.
 
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.

@@ -17,6 +17,7 @@ lake env bash -euc '
   do
     lean -DwarningAsError=true "$file"
   done
+  lean -DwarningAsError=true ../scripts/CheckAkitaWeighted.lean
 '
 LEAN_NUM_THREADS="${LEANCHECKER_THREADS:-1}" lake env leanchecker --verbose \
   Cryptix.CertiAkita CryptixTest.CertiAkita CryptixProofs.CertiAkita

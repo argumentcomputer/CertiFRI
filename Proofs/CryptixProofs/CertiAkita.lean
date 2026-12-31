@@ -8,6 +8,7 @@ import CryptixProofs.CertiAkita.Fp128Ext
 import CryptixProofs.CertiAkita.ShellProfile
 import CryptixProofs.CertiAkita.OuterDense
 import CryptixProofs.CertiAkita.OuterPinned
+import CryptixProofs.CertiAkita.AuditOuter
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
@@ -47,6 +48,11 @@ discloses the original grid. No hiding or uniqueness claim follows.
 `ColumnBatch.column_qrom_128` is a numerical bound on a separate fp128
 column check with exact evaluation replies. `checkThree_reduction`
 displays the remaining false-opening probability for a PCS verifier.
+`OuterRound.verify_reduction` accounts for one quadratic sum-check stage
+and its remaining final-evaluation error. `OuterPinned.false_sum_128`
+instantiates the exact byte predicate on a fixed degree-five product.
+`OuterGkr.layer_reduction` bounds the one-layer mixed-claim event with
+an explicit point or child residual. See `AuditOuter` for statement locks.
 These results leave Fiat–Shamir knowledge soundness, a 128-bit QROM
 theorem for the full PCS, and the Ix application theorem open.
 -/

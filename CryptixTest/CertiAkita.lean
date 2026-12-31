@@ -18,6 +18,10 @@ import Cryptix.CertiWHIR.Zkml.ThalerSumcheck
 import CryptixTest.CertiAkita.Fp128Ext
 import CryptixTest.CertiAkita.UnitShell
 import CryptixTest.CertiAkita.OuterPinned
+import CryptixTest.CertiAkita.OuterGoldilocks
+import CryptixTest.CertiAkita.OuterLogUp
+import CryptixTest.CertiAkita.OuterGkr
+import CryptixTest.CertiAkita.Shallow
 
 /-!
 # CertiAkita transcript, retry and encoding checks

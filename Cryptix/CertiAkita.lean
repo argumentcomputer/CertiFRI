@@ -16,6 +16,9 @@ import Cryptix.CertiAkita.Fp128ExtCodec
 import Cryptix.CertiAkita.ShellProfile
 import Cryptix.CertiAkita.OuterDense
 import Cryptix.CertiAkita.OuterPinned
+import Cryptix.CertiAkita.OuterGoldilocks
+import Cryptix.CertiAkita.OuterGkrProver
+import Cryptix.CertiAkita.Shallow
 
 /-!
 # CertiAkita
@@ -51,6 +54,13 @@ The independent `RootBatch` public certificate checks native responses
 on common paths. Its extractor can reveal the entire source table.
 Do not use it for secret inputs.
 The finite quantum experiments are in `CryptixProofs.CertiAkita`.
+
+The quadratic candidate adds canonical `Fp128.Ext` arithmetic with
+u² = 7. `Shallow` binds one or two nonterminal shell selections and the
+terminal. `OuterRound` verifies a full sum-check chain, `OuterGkr`
+reduces the public LogUp boundary to leaf claims, and `OuterGoldilocks`
+checks one multiplication row. `OuterPinned` tests the chain on a fixed
+public polynomial. No Ix statement or production PCS is accepted here.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,
 first opening, first challenge draw, fold algebra and full wire framing.

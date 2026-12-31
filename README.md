@@ -86,8 +86,11 @@ The [quadratic candidate](docs/certiakita-quadratic.md) includes a
 checked extension field, four signed shell samplers, a Goldilocks
 multiplication row, a GKR prover and a QROM reduction for a complete
 sum-check stage. `lake exe akita-outer-check` reproduces the public
-22-round, 3,640-byte polynomial fixture. Production Akita certification
-and the Ix application theorem remain open.
+22-round, 3,640-byte polynomial fixture. [Indexed GKR V2](docs/certiakita-gkr-v2.md)
+bounds the entire tree with an explicit leaf-opening error. Run
+`lake exe akita-gkr-check --v2-fixture` for the direct public-table
+example. Production Akita certification and the Ix application theorem
+remain open.
 
 For Rust interoperability, the [fp128_dense quickstart test](CryptixTest/CertiAkita/RustQuickstart.lean)
 reconstructs the commitment and first opening, replays the first fold draw,

@@ -17,6 +17,9 @@ The [quadratic component track](certiakita-quadratic.md) now has an
 adaptive theorem for one complete sum-check chain, with a pinned
 public example that checks the final evaluation directly. It also has
 a one-layer GKR reduction and verified signed challenge sampling.
+The [indexed V2 theorem](certiakita-gkr-v2.md) covers the complete GKR
+tree. It charges a single final-leaf error for an external opening check.
+The public 32-group example verifies that leaf directly.
 Keep the production schedule and the Tier C1 computational bridge
 as separate release gates.
 

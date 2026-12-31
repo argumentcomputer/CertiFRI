@@ -338,6 +338,13 @@ and the executable GKR codec. At outer height 22 it leaves 65,991 bytes
 for the entire PCS and envelope under the existing cap. The rest of
 this section models the original base-field proposal.
 
+The [indexed GKR V2 alternative](certiakita-gkr-v2.md#verifier-costs)
+adds 144 bytes of mixing and folding nonces at this height. Its whole-tree
+theorem covers 168 challenge draws. This leaves 65,847 bytes for all
+other proof data if the modeled AIR and shift counts hold. The
+application still needs to authenticate the last leaf against the
+committed trace.
+
 Start with the actual message counts of the transparent 20-column
 [Lean AIR verifier](../Cryptix/CertiWHIR/Hop4Air.lean). The following
 worksheet assumes those counts survive the field port, with 16 bytes
@@ -649,6 +656,14 @@ checks 3,640 bytes, including canonical 128-bit limbs, quadratic
 arithmetic and 22 BLAKE2b-512 draws. Its verifier and acceptance theorem
 are pinned to the public product example. The full application verifier
 and PCS remain separate milestones.
+
+### Indexed GKR artifact
+
+The [multi-layer verifier](certiakita-gkr-v2.md#ixcc-client) also passed
+Route D. It exercises all three layers of the 32-group example, uses
+a variable claim from stdin and checks the leaf directly. Its pins are
+specific to that example. The original quadratic product-sum client
+remains the default.
 
 ### Production verifier requirements
 

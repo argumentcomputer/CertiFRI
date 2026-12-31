@@ -17,7 +17,9 @@ independently of the Rust revision.
 
 The [quadratic track](certiakita-quadratic.md) records the separate
 fp128² transcript and fold sampler, exact stage error, one-layer GKR
-reduction and byte budget. Its candidate parameters do not modify the
+reduction and byte budget. An [opt-in indexed version](certiakita-gkr-v2.md)
+now proves an all-layer reduction and an adaptive bound for a public
+32-group verifier. Its candidate parameters do not modify the
 reference profile or the pinned Rust catalog.
 
 The first executable profile now runs through Fig. 7 for one packing

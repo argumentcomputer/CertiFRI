@@ -5,6 +5,11 @@ The new Lean code certifies specific components. It does not introduce
 a new Ix wire tag or change the existing Rust profile. The public
 sum-check below is independent of the AKR1 disclosure experiment.
 
+The [indexed GKR V2 extension](certiakita-gkr-v2.md) now handles mixing,
+sum-checks and folding across the whole tree. V2 has its own transcript,
+size worksheet and public byte example. The one-layer results and
+benchmarks below describe the original quadratic profile.
+
 ## What a verifier can check today
 
 The [pinned verifier](../Cryptix/CertiAkita/OuterPinned.lean) checks a

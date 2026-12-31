@@ -9,6 +9,7 @@ import Cryptix.CertiAkita.Fp128Transcript
 import Cryptix.CertiAkita.ColumnBatch
 import Cryptix.CertiAkita.ColumnCheck
 import Cryptix.CertiAkita.TerminalExtract
+import Cryptix.CertiAkita.TerminalProver
 import Cryptix.CertiAkita.FusedTree
 
 /-!
@@ -38,6 +39,9 @@ bound for a fixed incorrect target vector and uniform column point.
 It requires an opening verifier for the same commitment at all points.
 `TerminalExtract`, `FusedTree`, `FoldRows` and `FoldExtract` recover
 weak openings from consistent families of interactive transcripts.
+For the full-disclosure terminal, `TerminalBatch.extractBytes?` attempts
+a checked direct solve on the original bytes. `verifyPacket` separately
+checks the optional indexed responses appended by `augment?`.
 The finite quantum experiments are in `CryptixProofs.CertiAkita`.
 
 Separately, `Fp128` implements the pinned Rust quickstart commitment,

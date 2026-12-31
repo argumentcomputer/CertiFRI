@@ -31,7 +31,7 @@ theorem polynomial_eval (cs : List Ext) (r : Ext) :
     (polynomial cs).eval r = (horner r cs) := by
   induction cs <;> simp [polynomial, horner, *]
 
-private theorem polynomial_degree (x : Ext) (cs : List Ext) :
+theorem polynomial_degree (x : Ext) (cs : List Ext) :
     (polynomial (x :: cs)).natDegree ≤ cs.length := by
   induction cs generalizing x with
   | nil => simp [polynomial]

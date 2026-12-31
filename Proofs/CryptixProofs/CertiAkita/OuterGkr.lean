@@ -227,35 +227,36 @@ theorem summand_sum (fan : Fan) (r : List Ext) (lam : Ext) (f : ℕ → Node) :
 
 /-! ## Univariate degree of one round -/
 
-private def D (d : ℕ) (f : Ext → Ext) : Prop :=
+/-- The function admits a univariate polynomial of degree at most `d`. -/
+def D (d : ℕ) (f : Ext → Ext) : Prop :=
   ∃ p : Polynomial Ext, p.natDegree ≤ d ∧ ∀ x, p.eval x = f x
 
 namespace D
 
 variable {d e : ℕ} {f g : Ext → Ext}
 
-private theorem const (c : Ext) : D d (fun _ => c) :=
+theorem const (c : Ext) : D d (fun _ => c) :=
   ⟨C c, by simp, fun _ => eval_C⟩
 
-private theorem add (hf : D d f) (hg : D d g) : D d (fun x => f x + g x) := by
+theorem add (hf : D d f) (hg : D d g) : D d (fun x => f x + g x) := by
   obtain ⟨p,hp,ep⟩ := hf
   obtain ⟨q,hq,eq⟩ := hg
   exact ⟨p+q, (natDegree_add_le ..).trans (max_le hp hq),
     fun x => by rw [eval_add, ep, eq]⟩
 
-private theorem mul (hf : D d f) (hg : D e g) : D (d+e) (fun x => f x * g x) := by
+theorem mul (hf : D d f) (hg : D e g) : D (d+e) (fun x => f x * g x) := by
   obtain ⟨p,hp,ep⟩ := hf
   obtain ⟨q,hq,eq⟩ := hg
   exact ⟨p*q, natDegree_mul_le.trans (Nat.add_le_add hp hq),
     fun x => by rw [eval_mul, ep, eq]⟩
 
-private theorem left (c : Ext) (hf : D d f) : D d (fun x => c * f x) := by
+theorem left (c : Ext) (hf : D d f) : D d (fun x => c * f x) := by
   simpa only [zero_add] using (const (d := 0) c).mul hf
 
-private theorem right (hf : D d f) (c : Ext) : D d (fun x => f x * c) :=
+theorem right (hf : D d f) (c : Ext) : D d (fun x => f x * c) :=
   hf.mul (const (d := 0) c)
 
-private theorem blend (a b : Ext) : D 1 (fun x => (1-x)*a + x*b) := by
+theorem blend (a b : Ext) : D 1 (fun x => (1-x)*a + x*b) := by
   refine ⟨C a + X * C (b-a), ?_, ?_⟩
   · exact (natDegree_add_le ..).trans (max_le (by simp) (natDegree_mul_le.trans
       (by simp)))
@@ -265,7 +266,7 @@ private theorem blend (a b : Ext) : D 1 (fun x => (1-x)*a + x*b) := by
 
 end D
 
-private theorem eq_degree (r pre post : List Ext) :
+theorem eq_degree (r pre post : List Ext) :
     D 1 (fun x => equality r (pre ++ x :: post)) := by
   induction pre generalizing r with
   | nil =>

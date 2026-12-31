@@ -122,6 +122,35 @@ import CryptixProofs.CertiAkita.V7WireGameAudit
 import CryptixProofs.CertiAkita.V7WireAbortAudit
 import CryptixProofs.CertiAkita.ShellJointAudit
 import CryptixProofs.CertiAkita.ShellJointSitesAudit
+import CryptixProofs.CertiAkita.LinkedBoundAudit
+import CryptixProofs.CertiAkita.LinkedPathAudit
+import CryptixProofs.CertiAkita.LinkedReplayAudit
+import CryptixProofs.CertiAkita.OracleComplementAudit
+import CryptixProofs.CertiAkita.ShellAdvantageAudit
+import CryptixProofs.CertiAkita.V7ChainBoundAudit
+import CryptixProofs.CertiAkita.V7ChainDomainAudit
+import CryptixProofs.CertiAkita.V7ChainMarkAudit
+import CryptixProofs.CertiAkita.V7ChainReplayAudit
+import CryptixProofs.CertiAkita.V7DrawLabelAudit
+import CryptixProofs.CertiAkita.V7DrawPinsAudit
+import CryptixProofs.CertiAkita.V7DrawPinsBalanceAudit
+import CryptixProofs.CertiAkita.V7LookupDrawAudit
+import CryptixProofs.CertiAkita.V7MainChainAudit
+import CryptixProofs.CertiAkita.V7MainDrawAudit
+import CryptixProofs.CertiAkita.V7MainPortAudit
+import CryptixProofs.CertiAkita.V7MainPriceAudit
+import CryptixProofs.CertiAkita.V7MainRateAudit
+import CryptixProofs.CertiAkita.V7MainReadAudit
+import CryptixProofs.CertiAkita.V7MainResidualAudit
+import CryptixProofs.CertiAkita.V7MainScoreAudit
+import CryptixProofs.CertiAkita.V7OpeningDrawAudit
+import CryptixProofs.CertiAkita.V7PinAccessAudit
+import CryptixProofs.CertiAkita.V7PinAdaptiveAudit
+import CryptixProofs.CertiAkita.V7PinPriceAudit
+import CryptixProofs.CertiAkita.V7PinResidualAudit
+import CryptixProofs.CertiAkita.V7PinTestsAudit
+import CryptixProofs.CertiAkita.V7PcsPartAudit
+import CryptixProofs.CertiAkita.V7PcsStepAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

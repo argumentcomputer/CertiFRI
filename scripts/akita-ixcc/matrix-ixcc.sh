@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--compile' >&2
+  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--compile|--measure' >&2
   echo '       bash matrix-ixcc.sh IX_ROOT DIRECTORY --closures-only|--route-d CHECKERS TARGET ENV THM_B2M16 THEOREM' >&2
   exit 2
 }
@@ -33,6 +33,26 @@ case "$action" in
     target=--closures-only
     if [[ $action == --route-d ]]; then target=$out/request.elf; fi
     exec "$consumer" --large-theorem "${budget[@]}" "$target" "$out/bin.ixe" "$out/thm.ixe" "$@"
+    ;;
+  --measure)
+    [[ $# == 0 ]] || usage
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cp "$ix/lean-toolchain" "$work/"
+    cp "$src/CheckMatrixWork.lean" "$work/CheckMatrixWork.lean"
+    cd "$work"
+    python3 -B - "$ix/IxCC" <<'PY'
+import json
+from pathlib import Path
+import sys
+Path("lakefile.toml").write_text(
+    'name = "matrix-work"\n[[require]]\nname = "ix-cc"\npath = ' + json.dumps(sys.argv[1]) +
+    '\n[[lean_exe]]\nname = "CheckMatrixWork"\nroot = "CheckMatrixWork"\n')
+PY
+    lake update
+    lake build CheckMatrixWork
+    .lake/build/bin/CheckMatrixWork "$out/bin.ixe"
+    exit 0
     ;;
   --compile)
     [[ $# == 0 ]] || usage

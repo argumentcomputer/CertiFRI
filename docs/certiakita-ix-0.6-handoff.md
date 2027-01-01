@@ -7,6 +7,13 @@ Keep the 0.6 verifier, tags, keys, rejection tests and release pins
 intact. Run experiments separately on the CPU build server. GPU
 testing is on hold.
 
+On the shared Xeon, use a unique directory under `/var/tmp` or
+`/home/john/tmp` for repositories, Lake trees, Cargo targets, scratch
+and proof files. Set `TMPDIR` and `CARGO_TARGET_DIR` there explicitly.
+The [reproduction steps](certiakita-matrix-fold.md#reproduction)
+include a shell example. Check for other users of shared dependencies
+before discarding a staging tree.
+
 Akita changes the objective. Today the last WHIR proof must be small
 enough to send. If Akita proves the inner verifier accepted, **only the
 outer proof goes on the wire**. An internal proof can be larger if it
@@ -111,6 +118,56 @@ the upstream columns and a fresh proof connecting them to the same Ix
 `CheckEnv` claim. Measure it from the common *upstream* input and include
 all witness generation. For private inputs the analogous experiment
 must blind before crossing into the transparent prover.
+
+## New public benchmark after Hop 2.5
+
+The [p275 matrix run](certiakita-matrix-fold.md) on the pinned Init A
+claim now goes through a fresh commitment, AIR, quadratic link and
+first challenge with **zero WHIR proof hops**. The prover checked
+both first-fold equations against its source. The four sections take
+77,620 bytes before recursive authentication. The 100,000-byte target
+and full security certification remain open.
+
+The largest CPU cost in that run was the external AIR, 945 seconds
+after loading, versus 6.8 seconds for the source commitment. The full
+separate response diagnostic took 53.54 seconds, including 11.75
+seconds for the fold itself. These numbers exclude the earlier v7 and
+Hop 2.5 proof generation. For the fixed-C comparison please retain
+the cut-specific macro counts, timings and peak memory alongside the
+WHIR timings. A change in the outer AIR height can dominate a change
+in the inner proof byte count.
+
+Cryptix commit `e74b6444` is the independent CPU memory change.
+It defers the GKR leaf columns and the bank tables on large external
+transparent proofs. Peak memory on the new Init A AIR was 67.6 GiB.
+The ordinary WHIR, ZOOK and CUDA callers retain their previous paths.
+Compare the `compact_cpu_` parity tests before applying this idea to
+any other caller. Both archived Mathlib and pinned Init A cut tests
+passed separately on the server.
+
+### IxCC notes for the parallel session
+
+On the isolated 0.7 worktree a C2 failure in `cast` at `Eq.rec`
+traced to `String.toNat?` while parsing the key manifest. The
+list-based `entryNat?` in local Ix commit `b0a8e7e2f3` has a Lean proof
+of equality for every input string. `Scripts/Akita/CheckEntries.lean`
+covers separators, malformed indices, duplicate entries and the
+original manifest bytes. The 128-byte literal split at `bcf114b77b`
+also brings the matrix request under the counted-cell closure
+conversion work limit. Recheck all addresses after either change.
+
+A separate issue involved `IxStringEquations.String_length` and two
+lemmas it uses. Generating those proofs independently with different
+imports left three declarations out of the theorem environment. The
+[matrix export script](../scripts/akita-ixcc/matrix-ixcc.sh) imports
+the same length proof before loading the proof-side dependencies.
+A passing closure check exits 5. Only the full Route D path on the
+exact ELF can certify an executable.
+
+On `bcf114b77b` all four changed pins were rejected. The native build
+stopped at the [verified array layout check](certiakita-matrix-fold.md#verification-results)
+for the `natToLimbs` binding `f8.x2`. The function and variable numbers
+are specific to the matrix export. No executable was produced.
 
 ## What the 0.6 session can return now
 

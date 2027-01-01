@@ -1,5 +1,13 @@
 # CertiAkita for Ix 0.7
 
+The [p275 first-fold run](certiakita-matrix-fold.md) on pinned Init A
+regenerates the AIR from a compressed commitment, binds the partial
+evaluations and checks the response against the source. The public
+request uses 77,620 bytes before recursive authentication. Its
+single-oracle reduction covers the ten link and first-fold hash
+domains. The public verifier still needs a recursive opening proof
+and a reviewed computational budget. Route B privacy is separate.
+
 The [linked Route A benchmark](certiakita-linked-opening.md) now passes
 Rust and Lean on pinned Init A after Hop 2.5 without WHIR proof hops.
 Its four sections total 153,328 bytes. The remaining release work

@@ -1,5 +1,9 @@
 # Pinned public Hop 2.5 opening requests
 
+The [linked CPU verifier](certiakita-linked-opening.md) supersedes the
+two earlier public checks described here. It verifies four sections
+against the original statement and uses no earlier proof body.
+
 The [direct opening verifier](certiakita-direct-opening.md) now checks
 the lattice proof in Lean. This page documents the earlier
 `checkOpeningRequest` theorem and the CPU producer. The newer
@@ -187,8 +191,8 @@ args=(--hop25 "$FIXTURE/aggr.vk.bin" "$FIXTURE/root_claims.bin"
 "$worker" request-bytes "$RESULT" > "$RESULT/request.bin"
 ```
 
-The `profiles` command regenerates all four input-independent headers
-from the catalog using a zero group. The `prove-pcs` and `resume-air`
+The `profiles` command regenerates the original four headers and the
+linked 32-variable header from the catalog using a zero group. The `prove-pcs` and `resume-air`
 commands can separate the runs at the PCS boundary. The latter
 recomputes the context and commitment before accepting the checkpoint.
 

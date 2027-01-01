@@ -1,5 +1,10 @@
 # Direct Akita opening verification in the public Ix CPU route
 
+The [linked CPU experiment](certiakita-linked-opening.md) now checks
+the relationship between the 20 columns and the commitment on pinned
+Init A. The measurements and theorem here describe the earlier pair
+of independent checks.
+
 The public Init A benchmark now has a pure Lean checker for both
 the Akita opening and the wide AIR. Its five input files are the
 trusted aggregation key, original public claim, public context, PCS

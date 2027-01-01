@@ -1,5 +1,9 @@
 # Public aggregation-v7 and APQ2 in one QROM experiment
 
+The [linked Init A benchmark](certiakita-linked-opening.md) now checks
+an Akita opening of the wide AIR columns on public inputs. The APQ2
+experiment below retains its own separate verification premise.
+
 The [public Hop 2.5 CPU path](certiakita-wide-route.md) now runs
 the complete wide AIR and produces a separately checked Ix opening
 request. Its IxCK theorem and the APQ2 comparison below have

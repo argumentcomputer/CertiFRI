@@ -57,19 +57,24 @@ authenticators as a pair. This leaves the direct verifier's budgets
 unchanged. Inner v7 lookups and the 4,096-row verifier XOR table count
 different things.
 
-The [pinned Init A CPU prover run](certiakita-wide-route.md) after
-Hop 2.5 now gives one measured point for the public route. On 12
-CPU threads, the outer prover and its checks took 1,257 s, including
-1,195 s for the AIR and 23 s for Akita. The AIR and PCS sections
-total 133,855 bytes. This excludes generating Hop 2.5 and still
-requires the v7 witness at full verification. The next comparison
-needs actual time for the retained stage and the same fixed-C claim.
+The [linked Init A run](certiakita-linked-opening.md) after Hop 2.5
+provides a measured **zero-WHIR public route**. The verifier accepts
+a 280-byte context, 56,708-byte AIR, 18,932-byte cross-field argument
+and 77,408-byte Akita packet against the key and original statement.
+The four sections total **153,328 bytes**. Rust and Lean verified them
+without the earlier v7 proof. The outer prover and its checks took
+1,244.30 s on the CPU server, excluding generation of Hop 2.5. The
+AIR step accounted for 1,099.52 s. Reducing the amount of verifier
+computation sent to the AIR matters more in this run than optimizing
+the 9.50 s for projections and the new sumcheck.
 
-The [newer Lean check](certiakita-direct-opening.md) verifies the
-direct Akita opening and replays the AIR from the public input and
-two sections alone. The opening point over fp128 and the 20 AIR
-column targets still require a proof of correspondence. Keep that
-cost visible in the comparison.
+For fixed-C, compare the original v7 verifier, Hop 2.5 verifier and
+a retained short WHIR verifier on the **same claim**. Include the cost
+of producing each retained proof. The old 133,855-byte AIR and PCS
+measurement lacks the cross-field argument and excludes its context.
+Use the four-section total for architecture comparisons. Size, full
+QROM soundness and executable certification remain open. Private
+claims still need a separate privacy boundary.
 
 The [pure Lean probe](../scripts/akita-ixcc/CheckHop25.lean) additionally
 checked the full pinned A root key, the manifest endorsement and
@@ -198,11 +203,12 @@ The recipient must verify **one** proof with the expected statement
 and reviewed pins, without the inner envelope, disclosed columns or
 a second replay. Count all framing, setup openings and proof-specific
 data toward **< 100,000 decimal bytes**. Report the transport size too.
-The [CPU results](certiakita-cpu-route.md) so far are a 74,153-byte
-tape packet for fixed-C and a 123,548-byte AIR packet for a smaller
-fixture. Both require the original v7 body. Packing Goldilocks values
-into fp128 does not prove their extension-field arithmetic. The stock
-k = 1 timings establish no 128-bit QROM result. The production schedule,
+The [linked public result](certiakita-linked-opening.md) reaches
+standalone verification of the four experimental sections on pinned
+Init A. It misses the wire cap by at least 53,329 bytes. The older
+[fixed-C tape and synthetic AIR packets](certiakita-cpu-route.md)
+still require the original v7 body. Neither benchmark gives a 128-bit
+QROM result. The production schedule,
 full bound and Route D artifact remain separate gates in the
 [0.7 integration plan](certiakita-ix-0.7.md).
 

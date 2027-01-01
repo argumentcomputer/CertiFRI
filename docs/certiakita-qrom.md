@@ -1,5 +1,10 @@
 # CertiAkita and the 128-bit QROM proof target
 
+The [linked public verifier](certiakita-linked-opening.md) checks all
+20 AIR columns through one fp128 opening. The new algebraic error bound
+assumes uniform interactive draws. The actual hash transcript, hidden
+folds and joint security budget remain open.
+
 See the [recorded-history theorem](certiakita-recorded.md) for the
 full physical challenge path, row residual and address cost, and
 the [five-draw comparison](certiakita-prefix.md) for its opening terms.

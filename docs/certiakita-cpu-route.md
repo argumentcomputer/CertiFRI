@@ -1,5 +1,9 @@
 # Route A CPU benchmark
 
+See the [four-section benchmark](certiakita-linked-opening.md) for the
+newer verification path that needs only public inputs. The commands
+below cover the earlier replay measurements.
+
 The [wide public benchmark](certiakita-wide-route.md) now runs GKR
 and Akita on a pinned Init A input after Hop 2.5. The two sections
 total 133,855 bytes. The measurements below also cover the direct

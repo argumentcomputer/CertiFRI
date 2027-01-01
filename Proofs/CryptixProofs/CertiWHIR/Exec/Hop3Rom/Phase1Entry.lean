@@ -279,7 +279,7 @@ structure First (m : Nat → GoldilocksExt5) (romB2Start : Nat)
   prefix_bound : h.lkpPrefRaw.toNat ≤ h.nodeLenRaw.toNat
 
 def frame (ci a : Nat) : Prop :=
-  StdRam.APP_BASE ≤ a ∧ ¬ (Hop3ProdRam.tBase+6 ≤ a ∧ a < Hop3ProdRam.tBase+13) ∧
+  (StdRam.APP_BASE ≤ a ∨ a = Ram.CONST_ONE) ∧ ¬ (Hop3ProdRam.tBase+6 ≤ a ∧ a < Hop3ProdRam.tBase+13) ∧
     ¬ (Hop3ProdRam.circMeta+16*ci ≤ a ∧ a < Hop3ProdRam.circMeta+16*ci+16)
 
 def initialFrame (a : Nat) : Prop :=
@@ -351,9 +351,9 @@ private theorem Live.keep {m n : Mem} (input : Live m romB2Start innerVk claimDi
     keep_fri keep input.fri_ok,keep_pow keep input.pow2_ok,input.ncirc_pos,input.ncirc_le,
     (app _ (lower _ (by decide))).trans input.mem_nCirc⟩
 
-private theorem after_setup {m : Mem} {a : Nat} (ha : StdRam.APP_BASE ≤ a)
+private theorem after_setup {m : Mem} {a : Nat} (ha : StdRam.APP_BASE ≤ a ∨ a = Ram.CONST_ONE)
     (ne : a ≠ t 12) : nodeStart m a = m a := by
-  unfold StdRam.APP_BASE at ha
+  unfold StdRam.APP_BASE Ram.CONST_ONE at ha
   rw [nodeStart,memWrite_ne ne,memWrite_ne (by unfold StdRam.S9; omega),
     memWrite_ne (by unfold StdRam.S8; omega)]
 
@@ -417,14 +417,14 @@ theorem ProductionRom.circuit_start (ok : ProductionRom.checkEntry prog = true) 
       (fun s => Hop3StartupRamInv s.mem romB2Start innerVk claimDig fri)
       (fun s u => ∃ count, Live u.mem romB2Start innerVk claimDig fri count ∧
         (∀ i < 7, u.mem (Hop3ProdRam.t i) = GoldilocksExt5.embed (Goldilocks.ofNat 0)) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.nCirc ∧
+        MemAgreeOn (fun a => (StdRam.APP_BASE ≤ a ∨ a = Ram.CONST_ONE) ∧ a ≠ Hop3ProdRam.nCirc ∧
           ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase+7)) s.mem u.mem) := by
   intro f s hp init run
   obtain ⟨g,u,hg,hu,pu,⟨num,pos,lim,read,cursors,app⟩,ru⟩ :=
     exec_reset (Entry.checked ok) f s hp trivial run
   refine ⟨g,u,hg,hu,pu,⟨num,from_startup init pos lim read app,cursors,?_⟩,ru⟩
   intro a ha
-  unfold StdRam.APP_BASE at ha
+  unfold StdRam.APP_BASE Ram.CONST_ONE at ha
   exact app _ ⟨ha.2.1,by unfold Ram.ARG0; omega,by unfold Ram.ARG1; omega,ha.2.2⟩
 
 /-- The executed guard terminates at the preprocessing branch exactly on
@@ -449,7 +449,7 @@ private theorem parse (rom : Checked prog) (index : ci < count)
         MemAgreeOn (frame ci) s.mem u.mem) := by
   intro f s hp ⟨live,idx,cur,prep⟩ run
   obtain ⟨g,u,hg,hu,pu,⟨h,h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16,h17,h18,
-      h19,h20,h21,h22,h23,stack,handles,app⟩,ru⟩ :=
+      h19,h20,h21,h22,h23,stack,handles,one,app⟩,ru⟩ :=
     exec_emitP1CircHeader (sp := Ram.CALL_STACK_BASE) (fri := fri) (pc := 1235)
       (by decide) (index.trans_le live.ncirc_le) bound rank le_rfl (by decide) rom.sub rom.header
       f s hp ⟨live.mem_sp,idx,cur,prep,live.fri_ok,live.pow2_ok⟩ run
@@ -457,10 +457,12 @@ private theorem parse (rom : Checked prog) (index : ci < count)
     ⟨h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11,h12,h13,h14,h15,h16,h17,h18,h19,h20,h21,h22,h23⟩,
     stack,handles,?_⟩,ru⟩
   intro a ha
-  apply app
-  unfold frame at ha
-  unfold Hop3ProdRam.t
-  exact ⟨ha.1,by omega,by omega,by omega,by omega,by omega,by omega,by omega,ha.2.2⟩
+  rcases ha.1 with high | rfl
+  · apply app
+    unfold frame at ha
+    unfold Hop3ProdRam.t
+    exact ⟨high,by omega,by omega,by omega,by omega,by omega,by omega,by omega,ha.2.2⟩
+  · exact one
 
 private theorem before_nodes {m n : Mem} {h : P1CircHeaderRes}
     (live : Live m romB2Start innerVk claimDig fri count)
@@ -531,7 +533,7 @@ theorem ProductionRom.first_circuit (ok : ProductionRom.checkEntry prog = true) 
     exact (app _ (in_frame hi)).trans (cursors i (by omega))
   · intro a ha
     unfold initialFrame at ha
-    rw [app _ ⟨ha.1,by omega,ha.2.2.2⟩,first _ ⟨ha.1,ha.2.1,by omega⟩]
+    rw [app _ ⟨.inl ha.1,by omega,ha.2.2.2⟩,first _ ⟨.inl ha.1,ha.2.1,by omega⟩]
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.Entry.main_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

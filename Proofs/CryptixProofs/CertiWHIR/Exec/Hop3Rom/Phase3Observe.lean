@@ -124,7 +124,11 @@ private theorem dirty_test {dirty : Nat} (small : dirty < Goldilocks.order)
   · rcases branch with ⟨_, ev⟩ | ⟨_, ev⟩ <;> rw [ev, eu, et] <;> exact ⟨rfl, rfl⟩
 
 private def kept (sp a : Nat) : Prop :=
-  (Ram.CALL_STACK_BASE ≤ a ∧ a < sp) ∨ (76 ≤ a ∧ a ≤ 99) ∨ StdRam.APP_BASE ≤ a
+  (Ram.CALL_STACK_BASE ≤ a ∧ (a < sp ∨ a = 42)) ∨ (76 ≤ a ∧ a ≤ 99) ∨ StdRam.APP_BASE ≤ a
+
+private theorem kept_app {a sp : Nat} (ha : a = 42 ∨ StdRam.APP_BASE ≤ a) : kept sp a := by
+  unfold kept Ram.CALL_STACK_BASE
+  omega
 
 private theorem safe {a : Nat} (hi : sp ≤ 42) (ha : kept sp a) :
     ¬ B2PushWordFootprint sp a := by
@@ -182,7 +186,7 @@ private theorem start_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
       (fun s u => u.r3 = Goldilocks.ofNat (observePc + 24) ∧
         stack u.mem (sp+1) ∧ u.mem sp = cell 6568 ∧ u.mem Ram.CH_S0 = cell 5 ∧
         handle u.mem = handle s.mem ∧
-        MemAgreeOn (fun a => (76 ≤ a ∧ a ≤ 95) ∨ StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (76 ≤ a ∧ a ≤ 95) ∨ (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   unfold observeVal at subCode
   obtain ⟨cd, rest⟩ := codeAt_split subCode (n := 4) rfl
   obtain ⟨_, slowcode⟩ := codeAt_split rest (n := 1) rfl
@@ -339,7 +343,7 @@ theorem exec_observe_to_digest (lo : 10 ≤ sp) (hi : sp + 8 < 42)
       (fun s => stack s.mem sp ∧ Hop3Phase3Initialized tape s.mem fri ∧
         8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => u.r3 = Goldilocks.ofNat (beginPc+57) ∧ DigestArgs tape u.mem sp fri ∧
-        handle u.mem ≤ handle s.mem + 208 ∧ MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        handle u.mem ≤ handle s.mem + 208 ∧ MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   intro fuel s hp ⟨ss,init,budget⟩ run
   obtain ⟨f,t,hf,ht,pt,⟨ra, st, mainRet, value, nt, ft⟩,rt⟩ :=
     start_first lo hi mainCode obs fuel s hp ⟨ss,init.dirty⟩ run
@@ -364,7 +368,7 @@ theorem exec_observe_to_digest (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     · rw [fv _ (.inr (.inl (by decide))), rnd]
     · rw [same _ (by decide), init.pending]
   · intro a ha
-    rw [fv _ (.inr (.inr ha)), fu _ ⟨.inr (.inr ha),
+    rw [fv _ (kept_app ha), fu _ ⟨kept_app ha,
       by unfold StdRam.APP_BASE at ha; unfold Ram.CH_ROUND_ID; omega⟩, ft _ (.inr ha)]
 
 /-- Round one begins with its little-endian counter followed by the
@@ -416,7 +420,7 @@ private theorem finish_begin {original : Mem} (lo : 10 ≤ sp) (hi : sp + 8 < 42
         MemAgreeOn (kept (sp+2)) original s.mem)
       (fun s u => stack u.mem (sp+1) ∧ u.mem sp = cell 6568 ∧ u.mem Ram.CH_S0 = cell 5 ∧
         Hop3Phase3Absorbing tape u.mem fri [] ∧ handle u.mem = handle s.mem ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   have c := codeAt_append_right code
   unfold finish at c
   obtain ⟨cd, c1⟩ := codeAt_split c (n := 6) rfl
@@ -467,7 +471,7 @@ private theorem finish_begin {original : Mem} (lo : 10 ≤ sp) (hi : sp + 8 < 42
     rw [mw, memWrite_ne (by decide), same _ (.inl (by decide))]
   · intro a ha
     unfold StdRam.APP_BASE at ha
-    rw [mw, memWrite_ne (by unfold Ram.SP; omega), same _ (.inr (by omega))]
+    rw [mw, memWrite_ne (by unfold Ram.SP; omega), same _ (by omega)]
 
 private theorem apply_value {m : Mem} {seen : List UInt8} {value : Nat}
     (lo : 10 ≤ sp) (hi : sp + 5 < 42)
@@ -513,7 +517,7 @@ private theorem restore_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
         Hop3Phase3Absorbing tape s.mem fri [] ∧ 8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208 ∧
         Hop3Phase3Absorbing tape u.mem fri (Wire.encU64 5) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   have c := codeAt_append_right (codeAt_append_right (codeAt_append_right obs))
   unfold restore at c
   obtain ⟨cm, rest⟩ := codeAt_split c (n := 4) rfl
@@ -529,7 +533,7 @@ private theorem restore_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
   obtain ⟨j,w,hj,hw,pw,mw,rw'⟩ :=
     exec_emitPopRaAndRet_at (sp := sp) (retPc := 6568) lo (by unfold Ram.CALL_STACK_BASE; omega)
       (by decide) pop i v pv ⟨sv,by rw [frame _ (.inl ⟨lo,by omega⟩), stored]; rfl⟩ rv
-  have same (a : Nat) (ha : 46 ≤ a) : w.mem a = v.mem a := by
+  have same (a : Nat) (ha : 42 ≤ a) : w.mem a = v.mem a := by
     rw [mw, memWrite_ne (by unfold Ram.SP; omega)]
   refine ⟨j,w,by omega,by omega,pw,⟨?_,?_,?_,?_⟩,rw'⟩
   · unfold stack
@@ -538,9 +542,9 @@ private theorem restore_first (lo : 10 ≤ sp) (hi : sp + 8 < 42)
     rw [mw, memWrite_ne (by decide)]
     exact cost
   · exact change_stream state' (fun a l _ => same a (by omega))
-      (unchanged state'.stream (fun a l _ => same a l))
+      (unchanged state'.stream (fun a l _ => same a (by omega)))
   · intro a ha
-    rw [same _ (by unfold StdRam.APP_BASE at ha; omega), frame _ (.inr (.inr ha))]
+    rw [same _ (by unfold StdRam.APP_BASE at ha; omega), frame _ (kept_app ha)]
 
 /-- Once the stream is dirty, the branch transfers directly to the
 existing word streamer and returns to the next caller instruction. -/
@@ -555,7 +559,7 @@ theorem exec_observe_more {seen : List UInt8} {value : Nat}
         8 * (handle s.mem + 208) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 208 ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ Wire.encU64 value) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   intro fuel s hp ⟨ss,state,budget⟩ run
   obtain ⟨f,t,hf,ht,pt,⟨ra,mt⟩,rt⟩ := call_imm caller fuel s hp trivial run
   obtain ⟨g,u,hg,hu,pu,⟨mu,r3⟩,ru⟩ :=
@@ -567,7 +571,7 @@ theorem exec_observe_more {seen : List UInt8} {value : Nat}
     apply_value lo hi sub ord small len state i v pv
       ⟨by rw [ev, r3, ra], by rw [ev, mu, mt], ss, budget⟩ rv
   exact ⟨j,w,by omega,by omega,pw,
-    ⟨sw,cost,state',fun a ha => frame a (.inr (.inr ha))⟩,rw'⟩
+    ⟨sw,cost,state',fun a ha => frame a (kept_app ha)⟩,rw'⟩
 
 /-- Batch transcript immediately before the verifying key digest. -/
 def batchPrefix (fri : FriParams) : V7BatchChState :=
@@ -595,7 +599,7 @@ private theorem continue_observations (lo : 10 ≤ sp) (hi : sp + 8 < 42)
         8 * (handle s.mem + 416) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 416 ∧
         Hop3Phase3Absorbing tape u.mem fri (batchPrefix fri).inner.pending.data.toList ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   obtain ⟨_, tail⟩ := codeAt_split mainCode (n := 7) rfl
   obtain ⟨one, three⟩ := codeAt_split tail (n := 7) rfl
   intro fuel s hp ⟨ss,state,budget⟩ run
@@ -618,7 +622,7 @@ private theorem resume {m : Mem} (lo : 10 ≤ sp) (hi : sp + 8 < 42)
         MemAgreeOn (kept (sp+2)) m s.mem ∧ 8 * (handle s.mem + 624) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 624 ∧
         Hop3Phase3Absorbing tape u.mem fri (batchPrefix fri).inner.pending.data.toList ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   intro fuel s hp ⟨ss,stream,frame,budget⟩ run
   obtain ⟨f,t,hf,ht,pt,⟨st,ra,saved,start,cost,ft⟩,rt⟩ :=
     finish_begin lo hi args beginCode fuel s hp ⟨ss,stream,frame⟩ run
@@ -641,7 +645,7 @@ theorem ProductionRom.observe_prefix (ok : ProductionRom.checkObserve prog = tru
       (fun s u => u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 2496 ∧
         Hop3Phase3Absorbing tape u.mem fri (batchPrefix fri).inner.pending.data.toList ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   simp only [ProductionRom.checkObserve, Bool.and_eq_true, checkAt_iff] at ok
   obtain ⟨⟨⟨⟨checked, caller⟩, obs⟩, beginCode⟩, hashCode⟩ := ok
   obtain ⟨_, _, _, _, _, sub, _⟩ := ProductionRom.checked checked
@@ -665,7 +669,7 @@ theorem ProductionRom.observe_prefix (ok : ProductionRom.checkObserve prog = tru
   unfold handle at used
   refine ⟨j,v,by omega,by omega,pv,⟨sv,by omega,last,?_⟩,rv⟩
   intro a ha
-  rw [fv _ ha, frame _ (.inr (.inr ha)), ft _ ha]
+  rw [fv _ ha, frame _ (kept_app ha), ft _ ha]
 
 private theorem room_init {x : Nat} (room : 8 * (x + 140062) + 8 < Goldilocks.order) :
     8 * (x + 137540) + 8 < Goldilocks.order :=
@@ -706,8 +710,8 @@ theorem ProductionRom.through_observations_with_tables {sys : System Goldilocks 
           Hop3Phase3Absorbing tape u.mem sys.fri (batchPrefix sys.fri).inner.pending.data.toList ∧
           (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 140062 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) s.mem u.mem) := by
   have base := ok
@@ -718,7 +722,7 @@ theorem ProductionRom.through_observations_with_tables {sys : System Goldilocks 
       base.1.1.1.1 lo (by clear * - hi; omega) fuel s hp ⟨ss,room_init budget,input,digest⟩ run
   obtain ⟨g,u,hg,hu,pu,⟨su,used,observed,fu⟩,ru⟩ :=
     ProductionRom.observe_prefix (fri := sys.fri) ok lo hi f t pt ⟨st,init,room_observe budget cost⟩ rt
-  have saved : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) t.mem u.mem :=
+  have saved : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) t.mem u.mem :=
     fun a ha => fu a ha.1
   refine ⟨g,u,hg.trans hf,ht.trans hu,pu,
     ⟨pre,ProductionRom.keep_claims saved rows,ProductionRom.keep_messages saved tables,
@@ -746,8 +750,8 @@ theorem ProductionRom.through_observations {sys : System Goldilocks Digest64}
           Hop3Phase3Absorbing tape u.mem sys.fri (batchPrefix sys.fri).inner.pending.data.toList ∧
           (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 140062 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) s.mem u.mem) := by
   intro fuel s hp init run

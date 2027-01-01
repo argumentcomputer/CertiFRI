@@ -188,6 +188,20 @@ impl V7FriParams {
                     && self.num_queries == 136))
     }
 
+    /// Transparent profile limits from `PureVerifierV7.v7MaxLogDegree` and
+    /// `stark_key::security::v7_max_log_degree(log_blowup, false)`.
+    /// Small CPU tests use non-production parameters, including log_blowup 3.
+    fn production_degree_cap(&self) -> Option<usize> {
+        if !self.meets_cdhz25_floor() {
+            return None;
+        }
+        match self.log_blowup {
+            3 => Some(25),
+            4 => Some(23),
+            _ => None,
+        }
+    }
+
     /// Exact 89-byte `GoldilocksV7Config` challenger seed matching `SystemDeserializeV7.lean` & `PureVerifierV7.lean`.
     pub fn challenger_seed(&self) -> [u8; 89] {
         let mut out = [0u8; 89];
@@ -228,7 +242,9 @@ pub struct DecodedV7System {
 impl DecodedV7System {
     #[inline]
     pub fn max_log_degree(&self) -> usize {
-        32 - self.params.log_blowup
+        self.params
+            .production_degree_cap()
+            .unwrap_or_else(|| 32usize.saturating_sub(self.params.log_blowup))
     }
 
     #[inline]
@@ -762,7 +778,8 @@ pub fn decode_v7_key_bytes(
         query_pow_bits,
         stage_1_pinning: true,
     };
-    if enforce_cdhz25_floor && !params.meets_cdhz25_floor() {
+    let degree_cap = params.production_degree_cap();
+    if enforce_cdhz25_floor && degree_cap.is_none() {
         return Err(WireError::InvalidParams("v7 key violates CDHZ25 floor"));
     }
 
@@ -776,6 +793,11 @@ pub fn decode_v7_key_bytes(
         let main_width = c.u16()? as usize;
         let preprocessed_width = c.u16()? as usize;
         let preprocessed_height = c.u32()? as usize;
+        if degree_cap.is_some_and(|cap| preprocessed_height > (1usize << cap)) {
+            return Err(WireError::InvalidEnvelope(
+                "v7 preprocessed height exceeds transparent degree cap",
+            ));
+        }
         let max_constraint_degree = c.u16()? as usize;
         let lookup_group_size = c.u8()? as usize;
         let node_count = c.u16()? as usize;
@@ -1478,9 +1500,8 @@ pub fn v7_coset_point(n: usize, j: usize, idx: usize) -> Val {
     Val::new(GOLDILOCKS_GENERATOR) * v7_domain_point(n, j, idx)
 }
 
-/// Pure-Rust reference verifier for a decoded Protocol `v7` `System` + `PinnedBatchProof`,
-/// matching `Cryptix.CertiFRI.Stark.verifyBatchPinned` & `multi-stark::System::verify_batch`
-/// **100% bit-for-bit** (used to pre-validate before tracegen and to cross-check `PROG_VERIFY_BATCH_V7`).
+/// Host-side verification of a transparent v7 batch before Hop 3 trace generation.
+/// Production degree caps are determined by the authenticated key parameters.
 pub fn verify_v7_batch_ref(
     sys: &DecodedV7System,
     pb: &V7PinnedBatchProof,
@@ -1490,18 +1511,30 @@ pub fn verify_v7_batch_ref(
     if s_cnt == 0 || pb.proofs.len() != s_cnt || pb.pinned.len() != s_cnt {
         return Err(err());
     }
-    // Check `pinsOk`:
-    for (h, pins) in pb.headers.iter().zip(&pb.pinned) {
+    // Check the header degrees before observing them, and bind the proof to
+    // the same active circuits and degrees before using them in domain arithmetic.
+    let max_ld = sys.max_log_degree();
+    for ((h, proof), pins) in pb.headers.iter().zip(&pb.proofs).zip(&pb.pinned) {
+        if h.active.len() != sys.circuits.len()
+            || h.active != proof.active
+            || h.stage1_commit != proof.stage1_commit
+            || h.log_degrees != proof.log_degrees
+        {
+            return Err(err());
+        }
         let act: Vec<usize> = h
             .active
             .iter()
             .enumerate()
             .filter_map(|(i, &b)| b.then_some(i))
             .collect();
-        if pins.len() != act.len() {
+        if act.is_empty() || h.log_degrees.len() != act.len() || pins.len() != act.len() {
             return Err(err());
         }
-        for (&ci, row) in act.iter().zip(pins.iter()) {
+        for ((&ci, &ld), row) in act.iter().zip(&h.log_degrees).zip(pins) {
+            if ld == 0 || usize::from(ld) > max_ld {
+                return Err(WireError::InvalidEnvelope("invalid shard circuit log_degree"));
+            }
             if row.len() != sys.pinned_width(ci) {
                 return Err(err());
             }
@@ -1592,36 +1625,21 @@ pub fn verify_v7_batch_ref(
         .zip(&pb.pinned)
         .enumerate()
     {
-        if header.active != proof.active
-            || header.stage1_commit != proof.stage1_commit
-            || header.log_degrees != proof.log_degrees
-            || proof.active.len() != sys.circuits.len()
-        {
-            return Err(err());
-        }
         let act: Vec<usize> = proof
             .active
             .iter()
             .enumerate()
             .filter_map(|(i, &b)| b.then_some(i))
             .collect();
-        if act.is_empty()
-            || proof.log_degrees.len() != act.len()
-            || proof.stage1_opened.len() != act.len()
+        if proof.stage1_opened.len() != act.len()
             || proof.stage2_opened.len() != act.len()
             || proof.quotient_opened.len() != act.len()
             || proof.intermediate_accumulators.len() != act.len()
         {
             return Err(err());
         }
-        // P1-4: validate exact opened-matrix row counts, widths, and `log_degrees` bounds fail-closed!
-        let max_ld = sys.max_log_degree();
         for (pos, &ci) in act.iter().enumerate() {
             let circ = &sys.circuits[ci];
-            let ld = proof.log_degrees[pos] as usize;
-            if ld == 0 || ld > max_ld {
-                return Err(WireError::InvalidEnvelope("invalid shard circuit log_degree"));
-            }
             let s1 = &proof.stage1_opened[pos];
             if s1.len() != 2 || s1.iter().any(|r| r.len() != circ.main_width) {
                 return Err(WireError::InvalidEnvelope("stage1_opened shape mismatch"));

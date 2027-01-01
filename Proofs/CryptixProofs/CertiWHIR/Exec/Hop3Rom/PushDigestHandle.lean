@@ -174,7 +174,7 @@ private theorem exec_stage {i : Nat} (lim : i < 8) (code : CodeAt prog pc (stage
       rw [mu, memWrite_ne ha.1]
 
 private def fixed (sp a : Nat) : Prop :=
-  (10 ≤ a ∧ a < sp ∧ a < 42) ∨ (76 ≤ a ∧ a ≤ 99) ∨ StdRam.APP_BASE ≤ a
+  (10 ≤ a ∧ (a < sp ∨ a = 42) ∧ a ≤ 42) ∨ (76 ≤ a ∧ a ≤ 99) ∨ StdRam.APP_BASE ≤ a
 
 private theorem outside_fixed {a : Nat} (h : fixed sp a) : outside a := by
   unfold fixed StdRam.APP_BASE at h
@@ -350,7 +350,7 @@ open DigestHandle
 
 
 /-- Stream the 64 bytes of the tape digest selected by ARG0 and return to the caller.
-The outer stack, all challenger cells and the application region survive the call. -/
+The outer stack, the constant at address 42, all challenger cells and the application region survive the call. -/
 theorem exec_subB2PushDigestH
     (sub : Hop3B2SubsCode prog pcs) (lo : Ram.CALL_STACK_BASE ≤ sp)
     (hi : sp+6 < Ram.CALL_STACK_BASE+32) (ord : pc+232 < Goldilocks.order)
@@ -365,7 +365,7 @@ theorem exec_subB2PushDigestH
       (fun s u => u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 1664 ∧
         B2StreamInv tape u.mem domId (bs ++ d.toBytes.data.toList) ∧
-        MemAgreeOn (fun a => (Ram.CALL_STACK_BASE ≤ a ∧ a < sp) ∨
+        MemAgreeOn (fun a => (Ram.CALL_STACK_BASE ≤ a ∧ (a < sp ∨ a = 42)) ∨
           (76 ≤ a ∧ a ≤ 99) ∨ StdRam.APP_BASE ≤ a) s.mem u.mem) := by
   unfold emitSubB2PushDigestH at code
   obtain ⟨entry, tail⟩ := codeAt_split code (n := 22) rfl

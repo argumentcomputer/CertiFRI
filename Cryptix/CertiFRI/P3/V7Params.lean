@@ -47,7 +47,18 @@ def meetsCdhz25Floor (p : Cdhz25Params) : Bool :=
   p.logFinalPolyLen == 8 &&
   ((p.logBlowup == 3 && (p.maxLogArity == 3 || p.maxLogArity == 4) && p.numQueries >= 187) ||
    (p.logBlowup == 4 && (p.maxLogArity == 3 || p.maxLogArity == 4) && p.numQueries >= 142) ||
-   (p.logBlowup == 4 && p.maxLogArity == 3 && p.numQueries >= 136))
+   (p.logBlowup == 4 && p.maxLogArity == 3 && p.numQueries == 136))
+
+/-- The single-shard EP1 exception uses exactly 136 queries.
+Larger inner batches with blowup log four start at 142. -/
+theorem ep1_query_boundary :
+    meetsCdhz25Floor ep1Lb4Params = true ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 135 } = false ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 137 } = false ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 141 } = false ∧
+    meetsCdhz25Floor { ep1Lb4Params with numQueries := 142 } = true ∧
+    meetsCdhz25Floor { innerLb3Params with maxLogArity := 1, logFinalPolyLen := 0 } = false := by
+  decide
 
 theorem locked_cdhz25_ok :
     meetsCdhz25Floor innerLb3Params = true ∧

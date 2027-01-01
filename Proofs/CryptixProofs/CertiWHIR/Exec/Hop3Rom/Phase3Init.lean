@@ -135,7 +135,7 @@ private theorem exec_readByte {addr b : Nat} (ha : addr < Goldilocks.order)
   rfl
 
 private def fixed (sp a : Nat) : Prop :=
-  (10 ≤ a ∧ a < sp ∧ a < 42) ∨ (76 ≤ a ∧ a ≤ 77) ∨ StdRam.APP_BASE ≤ a
+  (10 ≤ a ∧ a < sp ∧ a < 42) ∨ (76 ≤ a ∧ a ≤ 77) ∨ (a = 42 ∨ StdRam.APP_BASE ≤ a)
 
 private def held (sp a : Nat) : Prop := fixed sp a ∨ a = Ram.CH_TMP0 ∨ a = Ram.CH_TMP1
 
@@ -362,7 +362,7 @@ private theorem exec_header {fri : FriParams} (sub : Hop3B2SubsCode prog pcs)
         u.mem Ram.CH_ABS_DOM = cell 14 ∧ u.mem Ram.CH_SQZ_DOM = cell 15 ∧
         u.mem Ram.CH_TMP0 = cell Hop3ProdRam.seedBytes ∧ u.mem Ram.CH_TMP1 = cell 89 ∧
         u.mem Ram.CH_TMP2 = cell 0 ∧ B2StreamInv tape u.mem 14 [] ∧
-        handle u.mem = handle s.mem ∧ MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        handle u.mem = handle s.mem ∧ MemAgreeOn (fun a => a = 42 ∨ StdRam.APP_BASE ≤ a) s.mem u.mem) := by
   unfold header at code
   obtain ⟨cp, c1⟩ := codeAt_split code (n := 14) rfl
   obtain ⟨ca, c2⟩ := codeAt_split c1 (n := 8) rfl
@@ -376,7 +376,7 @@ private theorem exec_header {fri : FriParams} (sub : Hop3B2SubsCode prog pcs)
     exec_emitPushRa_at (retPc := ret) lo (by omega) cp fuel s hp ⟨ra, ss⟩ run
   have spLo : 10 ≤ sp := lo
   have spHi : sp < 42 := by unfold Ram.CALL_STACK_BASE at hi; omega
-  have app (a : Nat) (ha : 76 ≤ a) : t0.mem a = s.mem a := by
+  have app (a : Nat) (ha : 42 ≤ a) : t0.mem a = s.mem a := by
     rw [m0, memWrite_ne (by omega), memWrite_ne (by unfold Ram.SP; omega)]
   obtain ⟨f1, t1, l1, h1, p1, m1, r1⟩ := exec_copy (by decide) (by decide) ca f0 t0 p0 trivial r0
   rw [app _ (by decide), args.absorb] at m1
@@ -392,7 +392,7 @@ private theorem exec_header {fri : FriParams} (sub : Hop3B2SubsCode prog pcs)
   obtain ⟨f6, t6, l6, h6, p6, e6, r6⟩ := exec_jal (target := pcs.initPc)
     (by have := sub.initOrd; omega) (codeAt_head cj) f5 t5 p5 trivial r5
   have m6 : t6.mem = t5.mem := by rw [e6]
-  have same (a : Nat) (ha : a < 76 ∨ StdRam.APP_BASE ≤ a) : t6.mem a = t0.mem a := by
+  have same (a : Nat) (ha : a < 76 ∨ (a = 42 ∨ StdRam.APP_BASE ≤ a)) : t6.mem a = t0.mem a := by
     unfold StdRam.APP_BASE at ha
     rw [m6, m5, memWrite_ne (by unfold Ram.ARG0; omega), memWrite_ne (by unfold Ram.CH_TMP1; omega),
       memWrite_ne (by unfold Ram.CH_TMP0; omega), memWrite_ne (by unfold Ram.CH_SQZ_DOM; omega),
@@ -491,7 +491,7 @@ private theorem exec_finish {fri : FriParams} (sub : Hop3B2SubsCode prog pcs)
         8 * handle s.mem + 8 < Goldilocks.order ∧
         B2StreamInv tape s.mem 14 (List.replicate 72 0 ++ (v7BatchSeedBytes 0 fri).data.toList))
       (fun s u => Hop3Phase3Initialized tape u.mem fri ∧ stack u.mem sp ∧
-        handle u.mem = handle s.mem + 26 ∧ MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        handle u.mem = handle s.mem + 26 ∧ MemAgreeOn (fun a => a = 42 ∨ StdRam.APP_BASE ≤ a) s.mem u.mem) := by
   unfold finish at code
   obtain ⟨cj, c1⟩ := codeAt_split code (n := 1) rfl
   obtain ⟨cc, c2⟩ := codeAt_split c1 (n := 8) rfl
@@ -523,7 +523,7 @@ private theorem exec_finish {fri : FriParams} (sub : Hop3B2SubsCode prog pcs)
     exec_zero (by decide) cp f5 t5 p5 z5 r5
   obtain ⟨f7, t7, l7, h7, p7, ⟨m7, _⟩, r7⟩ :=
     exec_set (by decide) co f6 t6 p6 trivial r6
-  have same (a : Nat) (ha : a < 78 ∨ StdRam.APP_BASE ≤ a) : t7.mem a = t1.mem a := by
+  have same (a : Nat) (ha : a < 78 ∨ (a = 42 ∨ StdRam.APP_BASE ≤ a)) : t7.mem a = t1.mem a := by
     unfold StdRam.APP_BASE at ha
     rw [m7, m6, m5, m4, m3, m2, memWrite_ne (by unfold Ram.CH_OUT_POS; omega),
       memWrite_ne (by unfold Ram.CH_PEND_LEN; omega), memWrite_ne (by unfold Ram.CH_DIRTY; omega),
@@ -569,7 +569,7 @@ theorem exec_subChInitFromBytes {fri : FriParams} (sub : Hop3B2SubsCode prog pcs
       (fun s u => Hop3Phase3Initialized tape u.mem fri ∧
         u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 4212 ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => a = 42 ∨ StdRam.APP_BASE ≤ a) s.mem u.mem) := by
   unfold emitSubChInitFromBytes at code
   obtain ⟨headCode, rest⟩ := codeAt_split code (n := 61) rfl
   obtain ⟨wordCode, tail⟩ := codeAt_split rest (n := 24) rfl
@@ -584,7 +584,7 @@ theorem exec_subChInitFromBytes {fri : FriParams} (sub : Hop3B2SubsCode prog pcs
       ⟨st, z, by rw [cost]; unfold handle; omega, stream⟩ rt
   let seed := (v7BatchSeedBytes 0 fri).data.toList
   have seedLen : seed.length = 89 := args.size
-  have appU : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem := by
+  have appU : MemAgreeOn (fun a => a = 42 ∨ StdRam.APP_BASE ≤ a) s.mem u.mem := by
     intro a ha
     rw [frame _ (.inl (.inr (.inr ha))), app _ ha]
   have inputs : inputBytes u.mem Hop3ProdRam.seedBytes seed := by

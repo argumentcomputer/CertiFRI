@@ -194,6 +194,40 @@ theorem appAddr_not_callStack {a : Nat} (ha : StdRam.APP_BASE ≤ a) :
     ¬ (Ram.CALL_STACK_BASE ≤ a ∧ a < Ram.CALL_STACK_BASE + 32) := by
   unfold StdRam.APP_BASE Ram.CALL_STACK_BASE at *; omega
 
+/-- The key decoder hands off both the read-only one cell (42) and application
+RAM. They lie outside the entire BLAKE2b scratch and call-stack footprint. -/
+abbrev VkSaved (a : Nat) : Prop := a = Ram.CONST_ONE ∨ StdRam.APP_BASE ≤ a
+
+theorem VkSaved.not_push {sp a : Nat} (ha : VkSaved a) : ¬ B2PushFootprint sp a := by
+  rcases ha with rfl | app
+  · have low : ¬ B2PushFootprint 0 Ram.CONST_ONE := by
+      unfold B2PushFootprint B2PushWordFootprint B2PushByteFootprint B2StreamFootprint
+      decide
+    exact fun h => low (b2PushFootprint_mono (Nat.zero_le sp) h)
+  · exact not_b2PushFootprint_of_ge app
+
+theorem VkSaved.not_word {sp a : Nat} (ha : VkSaved a) : ¬ B2PushWordFootprint sp a :=
+  fun h => VkSaved.not_push ha (Or.inl h)
+
+theorem VkSaved.not_byte {sp a : Nat} (ha : VkSaved a) : ¬ B2PushByteFootprint sp a :=
+  fun h => VkSaved.not_word ha (Or.inl h)
+
+theorem VkSaved.not_stream {a : Nat} (ha : VkSaved a) : ¬ B2StreamFootprint a :=
+  fun h => VkSaved.not_byte (sp := 0) ha (Or.inl h)
+
+theorem VkSaved.not_stack {a : Nat} (ha : VkSaved a) :
+    ¬ (Ram.CALL_STACK_BASE ≤ a ∧ a < Ram.CALL_STACK_BASE + 32) := by
+  unfold VkSaved Ram.CONST_ONE StdRam.APP_BASE Ram.CALL_STACK_BASE at *
+  omega
+
+theorem VkSaved.ne_arg {a : Nat} (ha : VkSaved a) : a ≠ Ram.ARG0 := by
+  unfold VkSaved Ram.CONST_ONE StdRam.APP_BASE Ram.ARG0 at *
+  omega
+
+theorem VkSaved.ne_sp {a : Nat} (ha : VkSaved a) : a ≠ Ram.SP := by
+  unfold VkSaved Ram.CONST_ONE StdRam.APP_BASE Ram.SP at *
+  omega
+
 private theorem pushWord64_data_toList_length (ba : ByteArray) (u : UInt64) :
     (LittleEndian.pushWord64 ba u).data.toList.length = ba.data.toList.length + 8 := by
   unfold LittleEndian.pushWord64
@@ -497,7 +531,7 @@ private theorem exec_vkAuth_headerParams {pc sp : Nat} {pcs : Hop3B2SubPcs}
           Wire.encU64 sys.fri.maxLogArity ++ Wire.encU64 sys.fri.numQueries ++
           Wire.encU64 sys.fri.commitPowBits ++ Wire.encU64 sys.fri.queryPowBits ++
           Wire.encU64 sys.circuits.size) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
+        MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSP, hhOrd, hP1, hInv0⟩ hrun0
   have hlen : (emitB2PushValAddr Hop3ProdRam.pLb pcs.pushValPc ++
       emitB2PushValAddr Hop3ProdRam.pLfp pcs.pushValPc ++ emitB2PushValAddr Hop3ProdRam.pMla pcs.pushValPc ++
@@ -527,7 +561,7 @@ private theorem exec_vkAuth_headerParams {pc sp : Nat} {pcs : Hop3B2SubPcs}
         stOut.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (stOut.mem Ram.B2_NEXT_H).c0.toNat ≤ (stIn.mem Ram.B2_NEXT_H).c0.toNat + 208 ∧
         B2StreamInv tape stOut.mem 24 (bs ++ Wire.encU64 val) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) stIn.mem stOut.mem ∧
+        MemAgreeOn VkSaved stIn.mem stOut.mem ∧
         runMicroVmFuel prog pubIo memSize tape fOut stOut = some true := by
     intro pcA addr val bs fIn stIn hpcA haddrLt hvalLt hLenA hcA hpcIn hSPIn hValIn hhIn hInvIn hrunIn
     obtain ⟨fO, stO, hfO, hsO, hpcO, ⟨hSPO, hBO, hInvO, hFrO⟩, hrunO⟩ :=
@@ -541,7 +575,7 @@ private theorem exec_vkAuth_headerParams {pc sp : Nat} {pcs : Hop3B2SubPcs}
     rw [hValIn] at hInvO; dsimp only [GoldilocksExt5.embed] at hInvO
     rw [encFelt_ofNat_eq (lt_ord_va hvalLt)] at hInvO
     exact ⟨fO, stO, hfO, hsO, hpcO, hSPO, hBO, hInvO,
-      fun a ha => hFrO a (appAddr_not_b2PushWordFootprint hspHi ha), hrunO⟩
+      fun a ha => hFrO a (VkSaved.not_word ha), hrunO⟩
   rcases hP1.fri_ok with ⟨hMLb, hMLfp, hMMla, hMNq, hMCp, hMQp, _, _, _, hLbLe, hLfpLe, _, _, _, hMlaLe, _, hNqLe, hCpLe, hQpLe, _⟩
   have hE8 : ∀ x, (Wire.encU64 x).length = 8 := fun _ => rfl
   obtain ⟨fg1, stg1, hfg1, hsg1, hpcg1, hSPg1, hBg1, hInvg1, hFrg1, hrung1⟩ :=
@@ -626,7 +660,7 @@ private theorem exec_vkAuth_header {pc sp : Nat} {pcs : Hop3B2SubPcs}
         st1.mem (Hop3ProdRam.t 0) = GoldilocksExt5.embed (Goldilocks.ofNat 0) ∧
         (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 3400 ∧
         B2StreamInv tape st1.mem 24 prefBytes ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
+        MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSP, hhOrd, hP1, hVkDig⟩ hrun0
   have hHdrR : CodeAt prog pc (
       ([insMoviNat 24] ++ emitStoreR0Abs Ram.ARG0 ++ [insJal pcs.initPc] ++
@@ -669,10 +703,10 @@ private theorem exec_vkAuth_header {pc sp : Nat} {pcs : Hop3B2SubPcs}
       ⟨hma2.1, by rw [hma2.2, memWrite_same], by rw [hma2.2, memWrite_ne (by decide), hSP]⟩ hruna2
   have hSP0' : stb0.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) := by
     rw [hSP0, hma2.2, memWrite_ne (by decide), hSP]
-  have hApp0 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st0.mem stb0.mem := fun a ha => by
-    rw [hFr0 a ⟨by unfold Ram.SP StdRam.APP_BASE at *; omega, appAddr_not_b2StreamFootprint ha,
-        fun ⟨h1, h2⟩ => appAddr_not_callStack ha ⟨by clear * - hspLo h1; omega, h2⟩⟩,
-        hma2.2, memWrite_ne (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega)]
+  have hApp0 : MemAgreeOn VkSaved st0.mem stb0.mem := fun a ha => by
+    rw [hFr0 a ⟨VkSaved.ne_sp ha, VkSaved.not_stream ha,
+        fun ⟨h1, h2⟩ => VkSaved.not_stack ha ⟨by clear * - hspLo h1; omega, h2⟩⟩,
+        hma2.2, memWrite_ne (VkSaved.ne_arg ha)]
   have hB0 : (stb0.mem Ram.B2_NEXT_H).c0.toNat = (st0.mem Ram.B2_NEXT_H).c0.toNat := by
     rw [hB2N0, hma2.2, memWrite_ne (by decide)]
   -- Step 2: `sub_b2_push_digest_limbs(v7VkDig)` (`pc + 7 .. pc + 14`):
@@ -684,8 +718,8 @@ private theorem exec_vkAuth_header {pc sp : Nat} {pcs : Hop3B2SubPcs}
   have hInvC2 : B2StreamInv tape stc2.mem 24 [] :=
     b2StreamInv_congr_mem (fun a ha => by rw [hmc2.2, memWrite_ne (fun h => not_b2StreamFootprint_of_eq (Or.inl h) ha)]) hInv0
   have hDigC2 : DigestLimbsAt stc2.mem Hop3ProdRam.v7VkDig vkDig := fun w hw => by
-    have h0 := hApp0 (Hop3ProdRam.v7VkDig + 2 * w) (by unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega)
-    have h1 := hApp0 (Hop3ProdRam.v7VkDig + 2 * w + 1) (by unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega)
+    have h0 := hApp0 (Hop3ProdRam.v7VkDig + 2 * w) (by right; unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega)
+    have h1 := hApp0 (Hop3ProdRam.v7VkDig + 2 * w + 1) (by right; unfold Hop3ProdRam.v7VkDig StdRam.APP_BASE; omega)
     rw [hmc2.2, memWrite_ne (by unfold Hop3ProdRam.v7VkDig Ram.ARG0; omega),
         memWrite_ne (by unfold Hop3ProdRam.v7VkDig Ram.ARG0; omega), h0, h1]
     exact hVkDig w hw
@@ -706,9 +740,9 @@ private theorem exec_vkAuth_header {pc sp : Nat} {pcs : Hop3B2SubPcs}
       ⟨hmc2.1, by rw [hmc2.2, memWrite_ne (by decide), hSP0'], by rw [hmc2.2, memWrite_same], hOrdC2, hDigC2, hInvC2⟩ hrunc2
   have hB1' : (std0.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 1664 := by
     rw [hmc2.2, memWrite_ne (by decide), hB0] at hB1; exact hB1
-  have hApp1 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st0.mem std0.mem := fun a ha => by
-    rw [hFr1 a (appAddr_not_b2PushDigFootprint hspHi ha), hmc2.2,
-        memWrite_ne (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega), hApp0 a ha]
+  have hApp1 : MemAgreeOn VkSaved st0.mem std0.mem := fun a ha => by
+    rw [hFr1 a (VkSaved.not_push ha), hmc2.2,
+        memWrite_ne (VkSaved.ne_arg ha), hApp0 a ha]
   -- Step 3: `push_byte(1)`, `push_val(0)` (`pc + 14 .. pc + 28`):
   have hDigL := digest64_toBytes_length vkDig
   have hE1 : (Wire.encU8 1).length = 1 := rfl
@@ -729,14 +763,14 @@ private theorem exec_vkAuth_header {pc sp : Nat} {pcs : Hop3B2SubPcs}
       (by simp only [List.length_append, List.nil_append, hDigL, hE1]; omega)
       hcCap hSubs.cPushVal hSubs.cPushUW hSubs.cPushB hSubs.cFlush hSubs.cZero hSubs.cFeed8 hSubs.cFeed5
       fe1 ste1 hpce1 ⟨hSP2, by clear * - hhOrd hB1' hB2; omega, hInv2⟩ hrune1
-  have hApp3 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st0.mem ste2.mem := fun a ha => by
-    rw [hFr3 a (appAddr_not_b2PushWordFootprint hspHi ha), hFr2 a (appAddr_not_b2PushByteFootprint hspHi ha), hApp1 a ha]
+  have hApp3 : MemAgreeOn VkSaved st0.mem ste2.mem := fun a ha => by
+    rw [hFr3 a (VkSaved.not_word ha), hFr2 a (VkSaved.not_byte ha), hApp1 a ha]
   have hB3' : (ste2.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 1898 := by
     clear * - hB1' hB2 hB3; omega
   have hInv3' : B2StreamInv tape ste2.mem 24 (vkDig.toBytes.data.toList ++ Wire.encU8 1 ++ Wire.encU64 0) := by
     simpa only [List.nil_append] using hInv3
   have hP1E2 : Hop3Phase1MemInv ste2.mem sys vkMeta :=
-    hop3Phase1MemInv_congr_va (fun a ha _ => hApp3 a ha) hP1
+    hop3Phase1MemInv_congr_va (fun a ha _ => hApp3 a (Or.inr ha)) hP1
   -- Step 4: Push the 7 params `pLb..nCirc` + `t[0] := 0` (`pc + 28 .. pc + 97`):
   obtain ⟨fg, stg, hfg, hsg, hpcg, ⟨hSPg, hT0g, hBg, hInvg, hFrg⟩, hrung⟩ :=
     exec_vkAuth_headerParams (pc := pc + 28) (sp := sp) (pcs := pcs) (sys := sys) (vkMeta := vkMeta)
@@ -778,7 +812,7 @@ private theorem exec_vkAuth_circLoop {pc sp : Nat} {pcs : Hop3B2SubPcs}
         st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 624 * sys.circuits.size ∧
         B2StreamInv tape st1.mem 24 (hdrBytes ++ (List.range sys.circuits.size).flatMap circBytes) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
+        MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSP0, hT00, hhOrd, hP1, hInv0⟩ hrun0
   have hlen : (emitLoadAbs Hop3ProdRam.nCirc ++ [insMovFromR0 2] ++ emitLoadAbs (Hop3ProdRam.t 0) ++ [insBeq 2 (pc + 49)] ++
       emitLoadCm Hop3ProdRam.circMeta (Hop3ProdRam.t 0) CmOff.PREP_H ++ emitStoreR0Abs Ram.ARG0 ++ [insJal pcs.pushValPc] ++
@@ -823,12 +857,12 @@ private theorem exec_vkAuth_circLoop {pc sp : Nat} {pcs : Hop3B2SubPcs}
       st.mem (Hop3ProdRam.t 0) = GoldilocksExt5.embed (Goldilocks.ofNat ci) ∧
       (st.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 624 * ci ∧
       B2StreamInv tape st.mem 24 (hdrBytes ++ circPref ci) ∧
-      MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st.mem
+      MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st.mem
   let LDone : VmState → Prop := fun st =>
     st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
     (st.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 624 * sys.circuits.size ∧
     B2StreamInv tape st.mem 24 (hdrBytes ++ circPref sys.circuits.size) ∧
-    MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st.mem
+    MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st.mem
   have hLoopStep : ∀ (f : Nat) (st : VmState),
       st.pc = pc → LInv st →
       runMicroVmFuel prog pubIo memSize tape f st = some true →
@@ -873,7 +907,7 @@ private theorem exec_vkAuth_circLoop {pc sp : Nat} {pcs : Hop3B2SubPcs}
       obtain ⟨fb2, stb2, hfb2, hsb2, hpcb2, hqb2, hrunb2⟩ := exec_jal (pc := pc + 19) (by clear * - hSubs; have := hSubs.pushValOrd; omega) (codeAt_head hcLPhJ) fb1 stb1 hpcb1 trivial hrunb1
       have hPhMem : st.mem (Hop3ProdRam.circMeta + 16 * ci + CmOff.PREP_H) =
           GoldilocksExt5.embed (Goldilocks.ofNat (sys.circuits[ci]'hciLt).preprocessedHeight) := by
-        rw [hFrL _ ⟨by unfold Hop3ProdRam.circMeta CmOff.PREP_H StdRam.APP_BASE; omega,
+        rw [hFrL _ ⟨by right; unfold Hop3ProdRam.circMeta CmOff.PREP_H StdRam.APP_BASE; omega,
             by unfold Hop3ProdRam.circMeta CmOff.PREP_H Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩]
         exact hCirc.cm_prepH
       have hPhLtOrd : (sys.circuits[ci]'hciLt).preprocessedHeight < Goldilocks.order := by
@@ -901,14 +935,14 @@ private theorem exec_vkAuth_circLoop {pc sp : Nat} {pcs : Hop3B2SubPcs}
           fb2 stb2 hpcb2 ⟨hmb2.1, by rw [hmb2.2, memWrite_ne (by decide), hSPL], by rw [hmb2.2, memWrite_same],
             by rw [hmb2.2, memWrite_ne (by decide)]; clear * - hhOrd hBL hciLt hncMax; omega, hInvB2⟩ hrunb2
       rw [encFelt_ofNat_eq hPhLtOrd] at hInvb3
-      have hAppB3 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st.mem stb3.mem := fun a ha => by
-        rw [hFrb3 a (appAddr_not_b2PushWordFootprint hspHi ha), hmb2.2, memWrite_ne (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega)]
+      have hAppB3 : MemAgreeOn VkSaved st.mem stb3.mem := fun a ha => by
+        rw [hFrb3 a (VkSaved.not_word ha), hmb2.2, memWrite_ne (VkSaved.ne_arg ha)]
       -- Push `CM_PREP_IDX`:
       let prepIdxNat : Nat := match sys.preprocessedIndices.getD ci none with | some idx => idx | none => 0xFFFF
       have hIdxMem : stb3.mem (Hop3ProdRam.circMeta + 16 * ci + CmOff.PREP_IDX) =
           GoldilocksExt5.embed (Goldilocks.ofNat prepIdxNat) := by
-        rw [hAppB3 _ (by unfold Hop3ProdRam.circMeta CmOff.PREP_IDX StdRam.APP_BASE; omega),
-            hFrL _ ⟨by unfold Hop3ProdRam.circMeta CmOff.PREP_IDX StdRam.APP_BASE; omega,
+        rw [hAppB3 _ (by right; unfold Hop3ProdRam.circMeta CmOff.PREP_IDX StdRam.APP_BASE; omega),
+            hFrL _ ⟨by right; unfold Hop3ProdRam.circMeta CmOff.PREP_IDX StdRam.APP_BASE; omega,
               by unfold Hop3ProdRam.circMeta CmOff.PREP_IDX Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩]
         rcases hCirc.prep_spec with ⟨_, _, hNone, hIdxEq, _⟩ | ⟨_, ridx, _, _, _, _, hSome, _, hIdxEq, _⟩
         · simp only [prepIdxNat, hNone]; exact hIdxEq
@@ -959,10 +993,10 @@ private theorem exec_vkAuth_circLoop {pc sp : Nat} {pcs : Hop3B2SubPcs}
           (by simp only [List.length_append, hHdrLen, hCircPrefLen, hEnc8]; clear * - hciLt hncMax; omega)
           hcL20 hSubs.cPushVal hSubs.cPushUW hSubs.cPushB hSubs.cFlush hSubs.cZero hSubs.cFeed8 hSubs.cFeed5
           fc3 stc3 hpcc3 ⟨hSPc3, by clear * - hhOrd hBc3' hciLt hncMax; omega, hInvc3⟩ hrunc3
-      have hAppD0 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st.mem std0.mem := fun a ha => by
-        rw [hFrd0 a (appAddr_not_b2PushWordFootprint hspHi ha),
-            hFrc3 a (appAddr_not_b2PushWordFootprint hspHi ha), hmc2.2,
-            memWrite_ne (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega), hAppB3 a ha]
+      have hAppD0 : MemAgreeOn VkSaved st.mem std0.mem := fun a ha => by
+        rw [hFrd0 a (VkSaved.not_word ha),
+            hFrc3 a (VkSaved.not_word ha), hmc2.2,
+            memWrite_ne (VkSaved.ne_arg ha), hAppB3 a ha]
       obtain ⟨fe0, ste0, hfe0, hse0, hpce0, hqe0, hrune0⟩ := exec_emitLoadAbs (lt_ord_va (by decide)) hcLLd2 fd0 std0 hpcd0 trivial hrund0
       obtain ⟨fe1, ste1, hfe1, hse1, hpce1, hqe1, hrune1⟩ := exec_addi 1 (codeAt_head hcLAdd) fe0 ste0 hpce0 trivial hrune0
       obtain ⟨fe2, ste2, hfe2, hse2, hpce2, hqe2, hrune2⟩ := exec_emitStoreR0Abs (lt_ord_va (by decide)) hcLSt fe1 ste1 hpce1 trivial hrune1
@@ -1030,7 +1064,7 @@ private theorem exec_vkAuth_prepAndFin {pc sp : Nat} {pcs : Hop3B2SubPcs}
         v7VkAuthDigest64Of sys vkDig = innerVk ∧
         st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 2000 ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
+        MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSPL, hhOrd, hP1, hInnerVk, hInvL⟩ hrun0
   have hlen : (emitLoadAbs Hop3ProdRam.hasPrep ++ emitStoreR0Abs Ram.ARG0 ++ [insJal pcs.pushBytePc] ++
       emitLoadAbs Hop3ProdRam.hasPrep ++ emitBeqImm 0 (pc + 23) ++
@@ -1100,9 +1134,9 @@ private theorem exec_vkAuth_prepAndFin {pc sp : Nat} {pcs : Hop3B2SubPcs}
       hSubs.cPushB hSubs.cFlush hSubs.cZero hSubs.cFeed8 hSubs.cFeed5 fp2 stp2 hpcp2
       ⟨hmp2.1, by rw [hmp2.2, memWrite_ne (by decide), hSPL], by rw [hmp2.2, memWrite_same],
        by rw [hmp2.2, memWrite_ne (by decide)]; clear * - hhOrd; omega, hInvP2⟩ hrunp2
-  have hAppP3 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st0.mem stp3.mem := fun a ha => by
-    rw [hFrp3 a (appAddr_not_b2PushByteFootprint hspHi ha), hmp2.2,
-        memWrite_ne (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega)]
+  have hAppP3 : MemAgreeOn VkSaved st0.mem stp3.mem := fun a ha => by
+    rw [hFrp3 a (VkSaved.not_byte ha), hmp2.2,
+        memWrite_ne (VkSaved.ne_arg ha)]
   have hBp3' : (stp3.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 26 := by
     rw [hmp2.2, memWrite_ne (by decide)] at hBp3; exact hBp3
   obtain ⟨fp4, stp4, hfp4, hsp4, hpcp4, hqp4, hrunp4⟩ := exec_emitLoadAbs (lt_ord_va (by decide)) hcHpLd2 fp3 stp3 hpcp3 trivial hrunp3
@@ -1151,7 +1185,7 @@ private theorem exec_vkAuth_prepAndFin {pc sp : Nat} {pcs : Hop3B2SubPcs}
       stF.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
       (stF.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 1700 ∧
       B2StreamInv tape stF.mem 24 (v7VkAuthPreimageOf sys vkDig).data.toList ∧
-      MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st0.mem stF.mem ∧
+      MemAgreeOn VkSaved st0.mem stF.mem ∧
       runMicroVmFuel prog pubIo memSize tape fF stF = some true := by
     have hhp5 : stp4.r0 = Goldilocks.ofNat hasPrepByte ∧ stp4.mem = stp3.mem := by
       have hHp3 : stp3.mem Hop3ProdRam.hasPrep = GoldilocksExt5.embed (Goldilocks.ofNat hasPrepByte) := by
@@ -1183,8 +1217,8 @@ private theorem exec_vkAuth_prepAndFin {pc sp : Nat} {pcs : Hop3B2SubPcs}
           intro w hw
           rw [hmq2.2, memWrite_ne (by unfold Hop3ProdRam.prepCommit Ram.ARG0; omega),
               memWrite_ne (by unfold Hop3ProdRam.prepCommit Ram.ARG0; omega),
-              hAppP3 _ (by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE; omega),
-              hAppP3 _ (by unfold Hop3ProdRam.prepCommit StdRam.APP_BASE; omega)]
+              hAppP3 _ (by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE; omega),
+              hAppP3 _ (by right; unfold Hop3ProdRam.prepCommit StdRam.APP_BASE; omega)]
           exact hp.2.1 w hw
         have hInvQ2 : B2StreamInv tape stq2.mem 24 ((hdrBytes ++ circPref sys.circuits.size) ++ [UInt8.ofNat 1]) := by
           rw [hhb1] at hInvp3
@@ -1206,8 +1240,8 @@ private theorem exec_vkAuth_prepAndFin {pc sp : Nat} {pcs : Hop3B2SubPcs}
             ⟨hmq2.1, by rw [hmq2.2, memWrite_ne (by decide), hSPp3], by rw [hmq2.2, memWrite_same], hOrdQ2, hDigPc, hInvQ2⟩ hrunq2
         refine ⟨fq3, stq3, by clear * - hfq0 hfq1 hfq2 hfq3; omega, by clear * - hsq0 hsq1 hsq2 hsq3; omega,
           hpcq3, hSPq3, by rw [hmq2.2, memWrite_ne (by decide)] at hBq3; clear * - hBp3' hBq3; omega, ?_,
-          fun a ha => by rw [hFrq3 a (appAddr_not_b2PushDigFootprint hspHi ha), hmq2.2,
-            memWrite_ne (by unfold Ram.ARG0 StdRam.APP_BASE at *; omega), hAppP3 a ha], hrunq3⟩
+          fun a ha => by rw [hFrq3 a (VkSaved.not_push ha), hmq2.2,
+            memWrite_ne (VkSaved.ne_arg ha), hAppP3 a ha], hrunq3⟩
         rw [hPreEq, hpcOpt]
         simpa only [Wire.encU8, Wire.encLE, List.append_assoc] using hInvq3
   -- `sub_b2_finalize` + `emit_assert_b2_eq_limbs(t[0], pubInnerVk, fail)`:
@@ -1227,14 +1261,14 @@ private theorem exec_vkAuth_prepAndFin {pc sp : Nat} {pcs : Hop3B2SubPcs}
   obtain ⟨fr3, str3, hfr3, hsr3, hpcr3, hqr3, hrunr3⟩ := exec_emitStoreR0Abs (lt_ord_va (by decide)) hcFinSt fr2 str2 hpcr2 trivial hrunr2
   have hmr3 : str3.mem = memWrite str1.mem (Hop3ProdRam.t 0) (GoldilocksExt5.embed (str1.mem Ram.RET0).c0) := by
     simp only [hqr3, hqr2]
-  have hAppR1 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) st0.mem str1.mem := fun a ha => by
-    rw [hFrFin a ⟨by unfold Ram.SP StdRam.APP_BASE at *; omega, appAddr_not_b2StreamFootprint ha,
-        fun ⟨h1, h2⟩ => appAddr_not_callStack ha ⟨by clear * - hspLo h1; omega, h2⟩⟩, hmr0.2, hFrF a ha]
+  have hAppR1 : MemAgreeOn VkSaved st0.mem str1.mem := fun a ha => by
+    rw [hFrFin a ⟨VkSaved.ne_sp ha, VkSaved.not_stream ha,
+        fun ⟨h1, h2⟩ => VkSaved.not_stack ha ⟨by clear * - hspLo h1; omega, h2⟩⟩, hmr0.2, hFrF a ha]
   have hExpInner : DigestLimbsAt str3.mem Hop3ProdRam.pubInnerVk innerVk := fun w hw => by
     rw [hmr3, memWrite_ne (by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.t Hop3ProdRam.tBase; omega),
         memWrite_ne (by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.t Hop3ProdRam.tBase; omega),
-        hAppR1 _ (by unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega),
-        hAppR1 _ (by unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega)]
+        hAppR1 _ (by right; unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega),
+        hAppR1 _ (by right; unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega)]
     exact hInnerVk w hw
   obtain ⟨fr4, str4, hfr4, hsr4, hpcr4, ⟨hAuthEq, hFr4⟩, hrunr4⟩ :=
     exec_emitAssertB2EqLimbs (pc := pc + 32) (hAddr := Hop3ProdRam.t 0) (expBase := Hop3ProdRam.pubInnerVk)
@@ -1254,7 +1288,7 @@ private theorem exec_vkAuth_prepAndFin {pc sp : Nat} {pcs : Hop3B2SubPcs}
     ⟨hVkAuthFinal,
      by rw [hFr4 Ram.SP (by decide), hmr3, memWrite_ne (by decide), hSPFin, hmr0.2, hSPF],
      by rw [hFr4 Ram.B2_NEXT_H (by decide), hmr3, memWrite_ne (by decide), hBFin, hmr0.2]; clear * - hBF; omega,
-     fun a ha => by rw [hFr4 a (by unfold Ram.SCRATCH0 StdRam.APP_BASE at *; omega), hmr3, memWrite_ne ha.2, hAppR1 a ha.1]⟩, hrunr4⟩
+     fun a ha => by rw [hFr4 a (by clear * - ha; unfold VkSaved Ram.CONST_ONE Ram.SCRATCH0 StdRam.APP_BASE at *; omega), hmr3, memWrite_ne ha.2, hAppR1 a ha.1]⟩, hrunr4⟩
 
 /-- **Certified Option 1A `DOM_V7_VK_AUTH` Authentication (`exec_emitPhase1VkAuth`, `378` instrs, `4463..4841`):**
 Given `Hop3Phase1MemInv st0.mem sys vkMeta`, `DigestLimbsAt st0.mem pubInnerVk innerVk`, and
@@ -1277,7 +1311,7 @@ theorem exec_emitPhase1VkAuth {pc sp : Nat} {pcs : Hop3B2SubPcs}
         v7VkAuthDigest64Of sys vkDig = innerVk ∧
         st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (st1.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 26000 ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
+        MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSP, hhOrd, hP1, hVkDig, hInnerVk⟩ hrun0
   have hcodeR : CodeAt prog pc (
       ([insMoviNat 24] ++ emitStoreR0Abs Ram.ARG0 ++ [insJal pcs.initPc] ++
@@ -1320,20 +1354,20 @@ theorem exec_emitPhase1VkAuth {pc sp : Nat} {pcs : Hop3B2SubPcs}
     exec_vkAuth_header hpcOrd hspLo hspHi hSubs hcHdr fuel st0 hpc
       ⟨hSP, b2h_ord_mono (c := 0) (le_refl _) hhOrd (by decide), hP1, hVkDig⟩ hrun0
   have hP1H : Hop3Phase1MemInv stH.mem sys vkMeta :=
-    hop3Phase1MemInv_congr_va (fun a ha hne => hFrH a ⟨ha, hne⟩) hP1
+    hop3Phase1MemInv_congr_va (fun a ha hne => hFrH a ⟨Or.inr ha, hne⟩) hP1
   -- 2. Circuit loop (`pc + 97 .. pc + 146`):
   obtain ⟨fL, stL, hfL, hsL, hpcL, ⟨hSPL, hBL, hInvL, hFrL⟩, hrunL⟩ :=
     exec_vkAuth_circLoop (pc := pc + 97) (sp := sp) (pcs := pcs) (sys := sys) (vkMeta := vkMeta)
       (by clear * - hpcOrd; omega) hHdrLen hspLo hspHi hSubs hcLoop fH stH hpcH
       ⟨hSPH, hT0H, b2h_ord_mono hBH hhOrd (by decide), hP1H, hInvH⟩ hrunH
   have hncMax : sys.circuits.size ≤ 32 := hP1.ncirc_le
-  have hFrHL : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 0) st0.mem stL.mem := fun a ha => by
+  have hFrHL : MemAgreeOn (fun a => VkSaved a ∧ a ≠ Hop3ProdRam.t 0) st0.mem stL.mem := fun a ha => by
     rw [hFrL a ha, hFrH a ha]
   have hP1L : Hop3Phase1MemInv stL.mem sys vkMeta :=
-    hop3Phase1MemInv_congr_va (fun a ha hne => hFrHL a ⟨ha, hne⟩) hP1
+    hop3Phase1MemInv_congr_va (fun a ha hne => hFrHL a ⟨Or.inr ha, hne⟩) hP1
   have hInnerL : DigestLimbsAt stL.mem Hop3ProdRam.pubInnerVk innerVk := fun w hw => by
-    rw [hFrHL _ ⟨by unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega, by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩,
-        hFrHL _ ⟨by unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega, by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩]
+    rw [hFrHL _ ⟨by right; unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega, by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩,
+        hFrHL _ ⟨by right; unfold Hop3ProdRam.pubInnerVk StdRam.APP_BASE; omega, by unfold Hop3ProdRam.pubInnerVk Hop3ProdRam.t Hop3ProdRam.tBase; omega⟩]
     exact hInnerVk w hw
   have hBHL : (stL.mem Ram.B2_NEXT_H).c0.toNat ≤ (st0.mem Ram.B2_NEXT_H).c0.toNat + 23400 := by
     clear * - hBH hBL hncMax; omega

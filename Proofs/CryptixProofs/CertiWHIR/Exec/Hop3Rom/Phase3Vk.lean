@@ -23,7 +23,7 @@ open ProductionRom (b2 checkAt checkAt_iff)
 open Observe (beginPc observePc observeVal beginStream)
 open private Initialize.exec_set Initialize.exec_test Initialize.exec_copy
   from CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Init
-open private kept call_addr dirty_test safe unchanged apply_value change_stream prefix_length pending_eq
+open private kept kept_app call_addr dirty_test safe unchanged apply_value change_stream prefix_length pending_eq
   from CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Observe
 
 variable {prog : Array VmInstr} {pubIo : PubIoMap} {memSize : Nat} {tape : VmTape}
@@ -158,7 +158,7 @@ private theorem call_digest (lo : 10 ≤ sp) (hi : sp + 7 < 42)
     rw [mz, memWrite_ne argNe, fy _ ⟨spNe,nextNe⟩, mx, mw, memWrite_ne tmpNe,
       mv, memWrite_ne slotNe, memWrite_ne spNe, mu, mt, memWrite_ne argNe]
 
-private theorem app_saved (hi : sp + 7 < 42) {a : Nat} (ha : StdRam.APP_BASE ≤ a) :
+private theorem app_saved (hi : sp + 7 < 42) {a : Nat} (ha : (a = 42 ∨ StdRam.APP_BASE ≤ a)) :
     saved sp a := by
   unfold saved Ram.SP Ram.CH_S0 Ram.ARG0
   unfold StdRam.APP_BASE at ha
@@ -245,7 +245,7 @@ private theorem stream_vk (lo : 10 ≤ sp) (hi : sp + 7 < 42)
         8 * (handle s.mem + 1664) + 8 < Goldilocks.order)
       (fun s u => stack u.mem sp ∧ handle u.mem ≤ handle s.mem + 1664 ∧
         Hop3Phase3Absorbing tape u.mem fri (v7BatchInit (v7BatchSeedBytes 0 fri) d).inner.pending.data.toList ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   intro fuel s hp ⟨ss,digest,state,budget⟩ run
   obtain ⟨f,t,hf,ht,pt,⟨ra,st,slot,arg,ft⟩,rt⟩ :=
     call_digest lo hi caller code beginCode fuel s hp ⟨ss,state.dirty⟩ run
@@ -301,7 +301,7 @@ private theorem stream_vk (lo : 10 ≤ sp) (hi : sp + 7 < 42)
       exact unchanged buf (fun a l _ => by rw [mv, memWrite_ne (by unfold Ram.SP; omega)])
   · intro a ha
     rw [mv, memWrite_ne (by unfold StdRam.APP_BASE at ha; unfold Ram.SP; omega),
-      fu _ (not_b2PushFootprint_of_ge ha), ft _ (app_saved hi ha)]
+      fu _ (VkSaved.not_push ha), ft _ (app_saved hi ha)]
 
 end ObserveVk
 
@@ -321,7 +321,7 @@ theorem exec_observe_addr {addr value : Nat} {seen : List UInt8}
       (fun s u => u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 208 ∧
         Hop3Phase3Absorbing tape u.mem fri (seen ++ Wire.encU64 value) ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   intro fuel s hp ⟨ss,read,state,budget⟩ run
   obtain ⟨f,t,hf,ht,pt,⟨ra,mt⟩,rt⟩ := call_addr atOrd (by decide) caller fuel s hp trivial run
   rw [read] at mt
@@ -334,7 +334,7 @@ theorem exec_observe_addr {addr value : Nat} {seen : List UInt8}
     apply_value lo hi sub ord small len state i v pv
       ⟨by rw [ev,r3,ra], by rw [ev,mu,mt],ss,budget⟩ rv
   exact ⟨j,w,by omega,by omega,pw,
-    ⟨sw,cost,state',fun a ha => frame a (.inr (.inr ha))⟩,rw'⟩
+    ⟨sw,cost,state',fun a ha => frame a (kept_app ha)⟩,rw'⟩
 
 open ObserveVk
 
@@ -357,7 +357,7 @@ theorem ProductionRom.observe_vk (ok : ProductionRom.checkVk prog = true)
       (fun s u => u.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
         (u.mem Ram.B2_NEXT_H).c0.toNat ≤ (s.mem Ram.B2_NEXT_H).c0.toNat + 1872 ∧
         Hop3Phase3Absorbing tape u.mem sys.fri (withCount sys d).inner.pending.data.toList ∧
-        MemAgreeOn (fun a => StdRam.APP_BASE ≤ a) s.mem u.mem) := by
+        MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a)) s.mem u.mem) := by
   simp only [ProductionRom.checkVk, ProductionRom.checkObserve, Bool.and_eq_true, checkAt_iff] at ok
   obtain ⟨⟨⟨⟨⟨⟨base,_⟩,obs⟩,beginCode⟩,_⟩,caller⟩,code⟩ := ok
   obtain ⟨_,_,_,_,_,sub,_⟩ := ProductionRom.checked base
@@ -411,8 +411,8 @@ theorem ObserveVk.buffer {m : Nat → GoldilocksExt5}
 /-- Application frame passed through the claim decoder, seed initialization
 and all observations preceding the circuit loop. -/
 def ObserveVk.frame (a : Nat) : Prop :=
-  StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-    a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+    a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
     ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧ phase3SeedFrame a
 
 private theorem frame_digest {m n : Nat → GoldilocksExt5}
@@ -422,7 +422,7 @@ private theorem frame_digest {m n : Nat → GoldilocksExt5}
   intro j hj
   apply app
   unfold ObserveVk.frame phase3SeedFrame StdRam.APP_BASE Hop3ProdRam.v7VkDig Hop3ProdRam.hdrActive
-    Hop3ProdRam.nShards Hop3ProdRam.nMsgs Hop3ProdRam.totalClaimVals Hop3ProdRam.tBase
+    Hop3ProdRam.nShards Hop3ProdRam.nMsgs Hop3ProdRam.totalClaims Hop3ProdRam.totalClaimVals Hop3ProdRam.tBase
     Ram.ARG0 Ram.ARG3 Hop3ProdRam.seedBytes Hop3ProdRam.constX
   omega
 
@@ -472,7 +472,7 @@ theorem ProductionRom.through_vk_with_tables (ok : ProductionRom.checkVk prog = 
   obtain ⟨g,u,hg,hu,pu,⟨su,used,observed,fu⟩,ru⟩ :=
     ProductionRom.observe_vk (sys := sys) (vkMeta := vkMeta) (d := d)
       ok lo (by omega) f t pt ⟨st,p1,vt,started,room_right (b := 1872) budget cost⟩ rt
-  have preserve : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) t.mem u.mem :=
+  have preserve : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) t.mem u.mem :=
     fun a ha => fu a ha.1
   have app : MemAgreeOn ObserveVk.frame s.mem u.mem := fun a ha => (fu a ha.1).trans (ft a ha)
   exact ⟨g,u,hg.trans hf,ht.trans hu,pu,
@@ -516,7 +516,7 @@ private theorem claim_saved {a : Nat}
     ObserveVk.authFrame a := by
   unfold ObserveVk.authFrame ObserveVk.frame phase3SeedFrame StdRam.APP_BASE
     Hop3ProdRam.v7VkDig Hop3ProdRam.hdrActive Hop3ProdRam.nShards Hop3ProdRam.nMsgs
-    Hop3ProdRam.totalClaimVals Hop3ProdRam.tBase Ram.ARG0 Ram.ARG3 Hop3ProdRam.seedBytes
+    Hop3ProdRam.totalClaims Hop3ProdRam.totalClaimVals Hop3ProdRam.tBase Ram.ARG0 Ram.ARG3 Hop3ProdRam.seedBytes
     Hop3ProdRam.constX
   unfold Hop3ProdRam.pubClaimDig at lo hi
   omega
@@ -526,7 +526,7 @@ private theorem inner_saved {a : Nat}
     ObserveVk.authFrame a := by
   unfold ObserveVk.authFrame ObserveVk.frame phase3SeedFrame StdRam.APP_BASE
     Hop3ProdRam.v7VkDig Hop3ProdRam.hdrActive Hop3ProdRam.nShards Hop3ProdRam.nMsgs
-    Hop3ProdRam.totalClaimVals Hop3ProdRam.tBase Ram.ARG0 Ram.ARG3 Hop3ProdRam.seedBytes
+    Hop3ProdRam.totalClaims Hop3ProdRam.totalClaimVals Hop3ProdRam.tBase Ram.ARG0 Ram.ARG3 Hop3ProdRam.seedBytes
     Hop3ProdRam.constX
   unfold Hop3ProdRam.pubInnerVk at lo hi
   omega

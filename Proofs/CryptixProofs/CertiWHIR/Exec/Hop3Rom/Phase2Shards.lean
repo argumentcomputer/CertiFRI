@@ -4,18 +4,18 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1VkHashFinal
 # `Hop 3` Phase 2 Per-Shard Preamble Decoding & Soundness Guards (`Phase2Shards`)
 
 Certifies the three inner per-shard loops of `PROG_VERIFY_BATCH_V7` Phase 2
-(`whir-prover/src/hop3_v7_aggr_air.rs:3156-3315`, exact `469e747` bytecode):
+(`whir-prover/src/hop3_v7_aggr_air.rs:3156-3315`, production bytecode):
 
 1. `emitP2ActLoop` (`96` instrs): reads `active[0..n_circ] ∈ {0, 1}`, enforces `n_act ≥ 1`,
    and enforces **`Admissible.fixedActiveOk`** (`p2_act_zero`: `active[ci] = 0 → CM_PREP_H = 0`).
 2. `emitP2LdLoop` (`214` instrs): reads `log_degrees[0..n_act]`, enforcing all 4 P0/P1
    soundness guards (`k ≤ 32`, `lfp ≤ k`, `k + lb ≤ 32`, `k + lb + Nat.log2 c.quotientDegree ≤ 32`)
    and preprocessed-height equality (`prep_h > 0 → 2^k = prep_h`).
-3. `emitP2ClLoop` (`200` instrs): reads `claims[0..n_claims]` and flattens all claim scalars
-   into `CLAIM_VALS[vcur0 .. vcur1]` (`vcur1 ≤ 512`), ruling out mod-`p` wraparound via
+3. `emitP2ClLoop` (`200` instrs): reads `claims[0..n_claims]` and saves row lengths and offsets
+   alongside `CLAIM_VALS[vcur0 .. vcur1]` (`vcur1 ≤ 512`), ruling out mod-`p` wraparound via
    bounded `memSize` OOB trapping.
 
-Zero `sorry`, zero `admit`, zero `native_decide`, zero custom axioms.
+Each saved offset points to the exact start of its row in the value table.
 -/
 
 set_option autoImplicit false
@@ -701,7 +701,7 @@ private theorem exec_p2_ld_active_guards {pc ci sp : Nat} {pcs : Hop3Phase2SubPc
           st1.mem (Hop3ProdRam.t 8) = GoldilocksExt5.embed (Goldilocks.ofNat k) ∧
           st1.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
           st1.mem Ram.B2_NEXT_H = st0.mem Ram.B2_NEXT_H ∧
-          MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9) st0.mem st1.mem) := by
+          MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9) st0.mem st1.mem) := by
   intro fuel st0 hpc ⟨hSP0, hT50, hFri0, hncLe, hC0⟩ hrun0
   have ⟨a7, hcA3Le, la7⟩ := codeAt_peel_p2 hcG123 (by simp [emitLoadAbs, emitStoreR0Abs, emitStoreAbs, emitAssertLeImm, emitAssertLtImm, emitAssertLeAddr, emitSetReg]) (nx := 52) (ny := 15) (emitAssertLeImm_length _ _ _)
   have ⟨a6, hcA3St9, la6⟩ := codeAt_peel_p2 a7 la7 (nx := 47) (ny := 5) (emitStoreR0Abs_len _)
@@ -769,7 +769,7 @@ private theorem exec_p2_ld_active_guards {pc ci sp : Nat} {pcs : Hop3Phase2SubPc
     dsimp only [GoldilocksExt5.embed] at hklbLe32'
     rw [gl_toNat_ofNat_of_lt (lt_ord_p2 (by omega))] at hklbLe32'
     exact hklbLe32'
-  have hAppA9 : ∀ a, StdRam.APP_BASE ≤ a → a ≠ Hop3ProdRam.t 8 → a ≠ Hop3ProdRam.t 9 → sta9.mem a = st0.mem a :=
+  have hAppA9 : ∀ a, (a = 42 ∨ StdRam.APP_BASE ≤ a) → a ≠ Hop3ProdRam.t 8 → a ≠ Hop3ProdRam.t 9 → sta9.mem a = st0.mem a :=
     fun a ha h8 h9 => by
       rw [hFra9 a ⟨by unfold Ram.ARG0 StdRam.APP_BASE at *; omega, by unfold Ram.ARG1 StdRam.APP_BASE at *; omega⟩,
           hma8, memWrite_ne h9,
@@ -825,7 +825,7 @@ private theorem exec_p2_ld_active_guards {pc ci sp : Nat} {pcs : Hop3Phase2SubPc
     dsimp only [GoldilocksExt5.embed] at hklbqLe32'
     rw [gl_toNat_ofNat_of_lt (lt_ord_p2 (by omega)), hLogQdEq] at hklbqLe32'
     exact hklbqLe32'
-  have hAppB9 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9) st0.mem stb9.mem :=
+  have hAppB9 : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9) st0.mem stb9.mem :=
     fun a ⟨ha, h8, h9⟩ => by
       rw [hFrb9 a ⟨by unfold Ram.ARG0 StdRam.APP_BASE at *; omega, by unfold Ram.ARG1 StdRam.APP_BASE at *; omega⟩,
           hmb8, memWrite_ne h9,
@@ -941,7 +941,7 @@ theorem exec_emitP2LdLoop {pc s sp : Nat} {pcs : Hop3Phase2SubPcs}
             st1.mem (Hop3ProdRam.hdrLogDeg + s * Hop3ProdRam.maxCirc + pos) =
               GoldilocksExt5.embed (Goldilocks.ofNat (logDegs[pos]'hp))) ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧
             a ≠ Hop3ProdRam.t 5 ∧ a ≠ Hop3ProdRam.t 6 ∧ a ≠ Hop3ProdRam.t 7 ∧
             a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9 ∧
             ¬ (Hop3ProdRam.hdrLogDeg + s * Hop3ProdRam.maxCirc ≤ a ∧
@@ -989,7 +989,7 @@ theorem exec_emitP2LdLoop {pc s sp : Nat} {pcs : Hop3Phase2SubPcs}
   clear hcInit hcGuard hcChk hcStore hcNxt in1 lin1 g2 lg2 g1 lg1 c4 lc4 c3 lc3 c2 lc2 c1 lc1 c0 lc0
     s6 ls6 s5 ls5 s4 ls4 s3 ls3 s2 ls2 s1 ls1 s0 ls0 n2 ln2 n1 ln1
   let LdFrame : Nat → Prop := fun a =>
-    StdRam.APP_BASE ≤ a ∧
+    (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧
     a ≠ Hop3ProdRam.t 5 ∧ a ≠ Hop3ProdRam.t 6 ∧ a ≠ Hop3ProdRam.t 7 ∧
     a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9 ∧
     ¬ (Hop3ProdRam.hdrLogDeg + s * Hop3ProdRam.maxCirc ≤ a ∧
@@ -1152,7 +1152,7 @@ theorem exec_emitP2LdLoop {pc s sp : Nat} {pcs : Hop3Phase2SubPcs}
             · rw [hb] at hNe0; exact absurd rfl hNe0
             · rfl
           have hmc6 : stc6.mem = stc4.mem := by rw [hstc6, hmc5]
-          have hAgC6 : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.tBase) st0.mem stc6.mem :=
+          have hAgC6 : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.tBase) st0.mem stc6.mem :=
             fun a ⟨ha1, ha2⟩ => by
               rw [hmc6, hmc4, memWrite_ne (by unfold Hop3ProdRam.t Hop3ProdRam.tBase at *; omega),
                   hFrL a ⟨ha1, by unfold Hop3ProdRam.t Hop3ProdRam.tBase at *; omega,
@@ -1267,7 +1267,7 @@ theorem exec_emitP2LdLoop {pc s sp : Nat} {pcs : Hop3Phase2SubPcs}
               fc6 stc6 (by rw [hstc6])
               ⟨by rw [hmc6, hmc4, memWrite_ne (by decide), hSPL],
                by rw [hmc6, hmc4, memWrite_ne (by decide), hT5L], hFriC6, hncLe, hC6⟩ hrunc6
-          have hAppSC : ∀ a, StdRam.APP_BASE ≤ a → a ≠ Hop3ProdRam.t 7 → a ≠ Hop3ProdRam.t 8 → a ≠ Hop3ProdRam.t 9 → stS.mem a = st.mem a :=
+          have hAppSC : ∀ a, (a = 42 ∨ StdRam.APP_BASE ≤ a) → a ≠ Hop3ProdRam.t 7 → a ≠ Hop3ProdRam.t 8 → a ≠ Hop3ProdRam.t 9 → stS.mem a = st.mem a :=
             fun a ha h7 h8 h9 => by rw [hAppS a ⟨ha, h8, h9⟩, hmc6, hmc4, memWrite_ne h7]
           -- `p2_ld_store` (`pc + 170 .. pc + 204`): write `hdrLogDeg[s*32 + pos] := k`, `t[6] += 1`:
           have hT3S : stS.mem (Hop3ProdRam.t 3) = GoldilocksExt5.embed (Goldilocks.ofNat (s * Hop3ProdRam.maxCirc)) := by
@@ -1797,7 +1797,7 @@ private theorem exec_p2_cl_loop_body {lpPc nClaims ccur0 vcur0 : Nat} {pcs : Hop
             st1.mem (Hop3ProdRam.claimVals + vcur0 + j) =
               GoldilocksExt5.embed ((cls.toList.flatMap Array.toList)[j]'hj)) ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧
             a ≠ Hop3ProdRam.t 1 ∧ a ≠ Hop3ProdRam.t 2 ∧ a ≠ Hop3ProdRam.t 6 ∧
             a ≠ Hop3ProdRam.t 7 ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9 ∧
             ¬ (Hop3ProdRam.claimArgoff + ccur0 ≤ a ∧ a < Hop3ProdRam.claimArgoff + ccur0 + nClaims) ∧
@@ -1830,7 +1830,7 @@ private theorem exec_p2_cl_loop_body {lpPc nClaims ccur0 vcur0 : Nat} {pcs : Hop
   have ⟨hcTLd1, hcTAdd1, _⟩ := codeAt_peel_p2 t1 lt1 (nx := 3) (ny := 1) rfl
   clear hcLoopAll p2 l2 p1 l1 hcGuard hcHdr hcTail g2 lg2 g1 lg1 h9 lh9 h8 lh8 h7 lh7 h6 lh6 h5 lh5 h4 lh4 h3 lh3 h2 lh2 h1 lh1 h0 lh0 t5 lt5 t4 lt4 t3 lt3 t2 lt2 t1 lt1
   let ClFrame (vLen : Nat) : Nat → Prop := fun a =>
-    StdRam.APP_BASE ≤ a ∧
+    (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧
     a ≠ Hop3ProdRam.t 1 ∧ a ≠ Hop3ProdRam.t 2 ∧ a ≠ Hop3ProdRam.t 6 ∧
     a ≠ Hop3ProdRam.t 7 ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9 ∧
     ¬ (Hop3ProdRam.claimArgoff + ccur0 ≤ a ∧ a < Hop3ProdRam.claimArgoff + ccur0 + nClaims) ∧
@@ -1945,7 +1945,7 @@ private theorem exec_p2_cl_loop_body {lpPc nClaims ccur0 vcur0 : Nat} {pcs : Hop
       obtain ⟨f14, st14, hf14, hs14, hpc14, hq14, hrun14⟩ := exec_moviNat 0 (codeAt_head hcHM0) f13 st13 hpc13 trivial hrun13
       obtain ⟨f15, st15, hf15, hs15, hpc15, hq15, hrun15⟩ := exec_emitStoreR0Abs (lt_ord_p2 (by decide)) hcHSt8 f14 st14 hpc14 trivial hrun14
       have hm15 : st15.mem = memWrite st13.mem (Hop3ProdRam.t 8) (GoldilocksExt5.embed (Goldilocks.ofNat 0)) := by rw [hq15, hq14]
-      have hKeep15 : ∀ a, StdRam.APP_BASE ≤ a → a ≠ Hop3ProdRam.t 7 → a ≠ Hop3ProdRam.t 8 →
+      have hKeep15 : ∀ a, (a = 42 ∨ StdRam.APP_BASE ≤ a) → a ≠ Hop3ProdRam.t 7 → a ≠ Hop3ProdRam.t 8 →
           a ≠ ccur0 + k + Hop3ProdRam.claimArgoff → a ≠ ccur0 + k + Hop3ProdRam.claimArglen → st15.mem a = st.mem a := fun a ha h7 h8 ho hl => by
         rw [hm15, memWrite_ne h8, hFr13 a ⟨by unfold Ram.ARG0 StdRam.APP_BASE at *; omega, by unfold Ram.ARG1 StdRam.APP_BASE at *; omega⟩,
             hm12, memWrite_ne (by unfold StdRam.S0 StdRam.APP_BASE at *; omega), hKeep7 a h7 ho hl]
@@ -2163,7 +2163,7 @@ theorem exec_emitP2ClLoop {pc s ccur0 vcur0 : Nat} {pcs : Hop3Phase2SubPcs}
             st1.mem (Hop3ProdRam.claimVals + vcur0 + j) =
               GoldilocksExt5.embed ((claims.toList.flatMap Array.toList)[j]'hj)) ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧
             a ≠ Hop3ProdRam.t 1 ∧ a ≠ Hop3ProdRam.t 2 ∧ a ≠ Hop3ProdRam.t 5 ∧ a ≠ Hop3ProdRam.t 6 ∧
             a ≠ Hop3ProdRam.t 7 ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9 ∧
             a ≠ Hop3ProdRam.claimsOff + s ∧ a ≠ Hop3ProdRam.claimsCnt + s ∧
@@ -2222,7 +2222,7 @@ theorem exec_emitP2ClLoop {pc s ccur0 vcur0 : Nat} {pcs : Hop3Phase2SubPcs}
   obtain ⟨fa10, sta10, hfa10, hsa10, hpca10, hqa10, hruna10⟩ := exec_moviNat 0 (codeAt_head hcShM0) fa9 sta9 hpca9 trivial hruna9
   obtain ⟨fa11, sta11, hfa11, hsa11, hpca11, hqa11, hruna11⟩ := exec_emitStoreR0Abs (lt_ord_p2 (by decide)) hcShSt6 fa10 sta10 hpca10 trivial hruna10
   have hma11 : sta11.mem = memWrite sta9.mem (Hop3ProdRam.t 6) (GoldilocksExt5.embed (Goldilocks.ofNat 0)) := by rw [hqa11, hqa10]
-  have hApp11 : ∀ a, StdRam.APP_BASE ≤ a → a ≠ Hop3ProdRam.t 5 → a ≠ Hop3ProdRam.t 6 →
+  have hApp11 : ∀ a, (a = 42 ∨ StdRam.APP_BASE ≤ a) → a ≠ Hop3ProdRam.t 5 → a ≠ Hop3ProdRam.t 6 →
       a ≠ Hop3ProdRam.claimsOff + s → a ≠ Hop3ProdRam.claimsCnt + s → sta11.mem a = st0.mem a := fun a ha h5 h6 hoff hcnt => by
     rw [hma11, memWrite_ne h6, hFra9 a ⟨by unfold Ram.ARG0 StdRam.APP_BASE at *; omega, by unfold Ram.ARG1 StdRam.APP_BASE at *; omega⟩,
         hma8, memWrite_ne (by unfold StdRam.S0 StdRam.APP_BASE at *; omega),
@@ -2336,31 +2336,29 @@ theorem Hop3ClaimSlicesAt.congr {m m' : Nat → GoldilocksExt5}
   · intro j hj
     exact (frame _ (.inr (.inr ⟨by omega, by omega⟩))).trans (vals j hj)
 
-theorem hop3ClaimSlicesAt_of_claimValOffset {m : Nat → GoldilocksExt5} {c v : Nat}
+/-- The canonical framing offsets determine a complete slice for every
+row, including a row of length zero. Each value comes from the indexed
+cell read by the framed claim authenticator. -/
+theorem Hop3ClaimSlicesAt.of_layout {m : Nat → GoldilocksExt5} {c v : Nat}
     {xs : Array (Array Goldilocks)}
-    (hArgOff : ∀ i (_hi : i < xs.size),
-      m (Hop3ProdRam.claimArgoff + c + i) =
-        GoldilocksExt5.embed (Goldilocks.ofNat (v + claimValOffset xs i)))
-    (hArgLen : ∀ i (hi : i < xs.size),
-      m (Hop3ProdRam.claimArglen + c + i) =
-        GoldilocksExt5.embed (Goldilocks.ofNat (xs[i]'hi).size))
-    (hCv : ∀ j (hj : j < (xs.toList.flatMap Array.toList).length),
-      m (Hop3ProdRam.claimVals + v + j) =
-        GoldilocksExt5.embed ((xs.toList.flatMap Array.toList)[j]'hj)) :
+    (off : ∀ i (_hi : i < xs.size),
+      m (Hop3ProdRam.claimArgoff+c+i) = GoldilocksExt5.embed (Goldilocks.ofNat (v+claimValOffset xs i)))
+    (len : ∀ i (hi : i < xs.size),
+      m (Hop3ProdRam.claimArglen+c+i) = GoldilocksExt5.embed (Goldilocks.ofNat (xs[i]'hi).size))
+    (vals : ∀ j (hj : j < (xs.toList.flatMap Array.toList).length),
+      m (Hop3ProdRam.claimVals+v+j) = GoldilocksExt5.embed ((xs.toList.flatMap Array.toList)[j]'hj)) :
     Hop3ClaimSlicesAt m c v xs := by
   intro i hi
-  refine ⟨v + claimValOffset xs i, Nat.le_add_right _ _, ?_, hArgOff i hi, hArgLen i hi, ?_⟩
-  · have hle := claimValOffset_add_size_le hi
-    omega
-  · intro j hj
-    have hidx : Hop3ProdRam.claimVals + (v + claimValOffset xs i) + j =
-        Hop3ProdRam.claimVals + v + (claimValOffset xs i + j) := by omega
-    rw [hidx, hCv (claimValOffset xs i + j) (claimValOffset_add_lt hi hj),
-        claimVals_getElem_at_offset hi hj]
+  have bound := claimValOffset_add_size_le hi
+  refine ⟨v+claimValOffset xs i,Nat.le_add_right _ _,by omega,off i hi,len i hi,?_⟩
+  intro j hj
+  have atJ := vals _ (claimValOffset_add_lt hi hj)
+  rw [claimVals_getElem_at_offset hi hj] at atJ
+  rw [show Hop3ProdRam.claimVals+(v+claimValOffset xs i)+j =
+    Hop3ProdRam.claimVals+v+(claimValOffset xs i+j) by omega]
+  exact atJ
 
-/-- **Certified `p2_cl_loop` (`200` instrs) with per-row `Hop3ClaimSlicesAt`:**
-Reads `claims` for shard `s`, advancing `claim_cur` (`t[1]`) and `claim_val_cur` (`t[2]`),
-and exposing `Hop3ClaimSlicesAt` for Phase 3's per-row claim reader. -/
+/-- Preserve the slice interface used when observing each shard's rows. -/
 theorem exec_emitP2ClLoop_with_slices {pc s ccur0 vcur0 : Nat} {pcs : Hop3Phase2SubPcs}
     (hpcOrd : pc + 200 < Goldilocks.order)
     (hmemOrd : memSize + 40000 < Goldilocks.order)
@@ -2389,22 +2387,30 @@ theorem exec_emitP2ClLoop_with_slices {pc s ccur0 vcur0 : Nat} {pcs : Hop3Phase2
               GoldilocksExt5.embed ((claims.toList.flatMap Array.toList)[j]'hj)) ∧
           Hop3ClaimSlicesAt st1.mem ccur0 vcur0 claims ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧
             a ≠ Hop3ProdRam.t 1 ∧ a ≠ Hop3ProdRam.t 2 ∧ a ≠ Hop3ProdRam.t 5 ∧ a ≠ Hop3ProdRam.t 6 ∧
             a ≠ Hop3ProdRam.t 7 ∧ a ≠ Hop3ProdRam.t 8 ∧ a ≠ Hop3ProdRam.t 9 ∧
             a ≠ Hop3ProdRam.claimsOff + s ∧ a ≠ Hop3ProdRam.claimsCnt + s ∧
             ¬ (Hop3ProdRam.claimArgoff + ccur0 ≤ a ∧ a < Hop3ProdRam.claimArgoff + ccur0 + claims.size) ∧
             ¬ (Hop3ProdRam.claimArglen + ccur0 ≤ a ∧ a < Hop3ProdRam.claimArglen + ccur0 + claims.size) ∧
-            ¬ (Hop3ProdRam.claimVals + vcur0 ≤ a ∧ a < Hop3ProdRam.claimVals + vcur0 + (claims.toList.flatMap Array.toList).length)) st0.mem st1.mem) :=
-  execLeadsP_conseq (exec_emitP2ClLoop hpcOrd hmemOrd hsLt hccur0 hvcur0 hSubs hcode)
-    (fun _ h => h)
-    (fun _ _ _ ⟨claims, hcb, hvb, ht1, ht2, hsp, hb2, hoff, hcnt, hArgOff, hArgLen, hCv, hFr⟩ =>
-      ⟨claims, hcb, hvb, ht1, ht2, hsp, hb2, hoff, hcnt, hCv,
-        hop3ClaimSlicesAt_of_claimValOffset hArgOff hArgLen hCv, hFr⟩)
+            ¬ (Hop3ProdRam.claimVals + vcur0 ≤ a ∧ a < Hop3ProdRam.claimVals + vcur0 + (claims.toList.flatMap Array.toList).length)) st0.mem st1.mem) := by
+  intro fuel st hp init run
+  obtain ⟨f,t,hf,ht,pt,⟨claims,cb,vb,c,v,stack,next,off,count,starts,lens,vals,frame⟩,rt⟩ :=
+    exec_emitP2ClLoop hpcOrd hmemOrd hsLt hccur0 hvcur0 hSubs hcode fuel st hp init run
+  exact ⟨f,t,hf,ht,pt,⟨claims,cb,vb,c,v,stack,next,off,count,vals,
+    Hop3ClaimSlicesAt.of_layout starts lens vals,frame⟩,rt⟩
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.Hop3ClaimSlicesAt.congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Hop3ClaimSlicesAt.congr
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.Hop3ClaimSlicesAt.of_layout' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Hop3ClaimSlicesAt.of_layout
+
+/-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_emitP2ClLoop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms exec_emitP2ClLoop
 
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_emitP2ClLoop_with_slices' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

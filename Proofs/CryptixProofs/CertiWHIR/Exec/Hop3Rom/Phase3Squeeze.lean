@@ -149,7 +149,7 @@ private abbrev persistent (sp a : Nat) :=
   Sample.refillFrame sp a ∨ a = Ram.CH_SQZ_CTR
 
 private theorem location {a : Nat} (ha : persistent sp a) :
-    (10 ≤ a ∧ a < sp) ∨ (76 ≤ a ∧ a ≤ 82) ∨ a = 95 ∨ 110 ≤ a := by
+    (10 ≤ a ∧ (a < sp ∨ a = 42)) ∨ (76 ≤ a ∧ a ≤ 82) ∨ a = 95 ∨ 110 ≤ a := by
   unfold persistent Sample.refillFrame Sample.frame Ram.CALL_STACK_BASE Ram.STD_S0
     StdRam.APP_BASE Ram.CH_ABS_DOM Ram.CH_ROUND_ID Ram.CH_DIRTY Ram.CH_PEND_LEN Ram.CH_SQZ_CTR at ha
   omega
@@ -598,7 +598,7 @@ theorem ProductionRom.sample_block {sys : System Goldilocks Digest64}
       reader sub.cFeed5 (codeAt_append_right sq) f u pu
       ⟨saved.pointer,saved.block,done.round,done.ctr,done.squeeze,done.state,by omega⟩ ru
   have stackSlot (a : Nat) (lower : sp ≤ a) (upper : a < sp+3) : v.mem a = u.mem a :=
-    app _ (.inl (.inl ⟨by unfold Ram.CALL_STACK_BASE; omega,upper⟩))
+    app _ (.inl (.inl ⟨by unfold Ram.CALL_STACK_BASE; omega,.inl upper⟩))
   refine ⟨g,v,hg.trans hf,hu.trans hv,pv,
     ⟨⟨sv,(stackSlot _ (by omega) (by omega)).trans saved.extension,
       (stackSlot _ (by omega) (by omega)).trans saved.base,

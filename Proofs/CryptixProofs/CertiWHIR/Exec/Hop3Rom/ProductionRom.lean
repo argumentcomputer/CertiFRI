@@ -24,6 +24,19 @@ open Cryptix.CertiWHIR.Exec.TraceExtract (progWellFormed)
 /-- The first instruction of Phase 2 is 41 slots before `p2_sh_loop`. -/
 def start : Nat := 4841
 def initPc : Nat := 24041
+def checkAt (prog : Array VmInstr) (pc : Nat) (code : List VmInstr) : Bool :=
+  let expected := code.toArray
+  (List.range expected.size).all fun i => decide (prog[pc + i]? = expected[i]?)
+
+theorem checkAt_iff {prog : Array VmInstr} {pc : Nat} {code : List VmInstr} :
+    checkAt prog pc code = true ↔ CodeAt prog pc code := by
+  simp only [checkAt, List.all_eq_true, List.mem_range, List.size_toArray,
+    List.getElem?_toArray, decide_eq_true_eq]
+  constructor
+  · intro ok i hi
+    simpa [hi] using ok i hi
+  · intro placed i hi
+    simpa [hi] using placed i hi
 
 def b2 : Hop3B2SubPcs where
   feed5Pc := 21313
@@ -41,25 +54,11 @@ def b2 : Hop3B2SubPcs where
   failPc := 24868
 
 def addresses : Hop3Phase2SubPcs where
-  failPc := b2.failPc
+  failPc := 24868
   assertU32LtPc := 20926
   log2Pow2Pc := 17844
   readDig16Pc := 17748
   b2 := b2
-
-def checkAt (prog : Array VmInstr) (pc : Nat) (code : List VmInstr) : Bool :=
-  let expected := code.toArray
-  (List.range expected.size).all fun i => decide (prog[pc + i]? = expected[i]?)
-
-theorem checkAt_iff {prog : Array VmInstr} {pc : Nat} {code : List VmInstr} :
-    checkAt prog pc code = true ↔ CodeAt prog pc code := by
-  simp only [checkAt, List.all_eq_true, List.mem_range, List.size_toArray,
-    List.getElem?_toArray, decide_eq_true_eq]
-  constructor
-  · intro ok i hi
-    simpa [hi] using ok i hi
-  · intro placed i hi
-    simpa [hi] using placed i hi
 
 def checkCalls (prog : Array VmInstr) : Bool :=
   checkAt prog b2.feed5Pc emitSubB2Feed5Pairs &&
@@ -86,6 +85,7 @@ def checkBlocks (prog : Array VmInstr) : Bool :=
     (emitSubH3Log2Pow2 addresses.log2Pow2Pc addresses.failPc) &&
   checkAt prog addresses.readDig16Pc
     (emitSubH3ReadDigest16 addresses.readDig16Pc addresses.failPc) &&
+  checkCalls prog &&
   checkAt prog start mainCode
 
 /-- Check the field and byte representation in addition to the pinned
@@ -93,26 +93,8 @@ length and digest. Encoding alone reduces instruction operands modulo 256. -/
 def check (prog : Array VmInstr) : Bool :=
   decide (prog.size = hop3Cdhz25ProdConfig.romLen) &&
   prog.all (fun x => decide (x.op < 256 ∧ x.a0 < 256 ∧ x.a1 < 256 ∧ x.a2 < 256)) &&
-  checkBlocks prog && checkCalls prog &&
+  checkBlocks prog &&
   decide (progRomDigest64 prog = hop3Cdhz25ProdConfig.progRomDigest64)
-
-theorem failTrap {prog : Array VmInstr} (ok : checkBlocks prog = true) :
-    FailTrap prog addresses.failPc := by
-  simp only [checkBlocks, Bool.and_eq_true, checkAt_iff] at ok
-  obtain ⟨⟨⟨⟨trap, _⟩, _⟩, _⟩, _⟩ := ok
-  refine ⟨?_, ?_, by decide⟩
-  · simpa using trap 0 (by decide)
-  · exact trap 1 (by decide)
-
-theorem blocks {prog : Array VmInstr} (ok : checkBlocks prog = true)
-    (sub : Hop3B2SubsCode prog b2) :
-    Hop3Phase2SubsCode prog addresses ∧ CodeAt prog start mainCode := by
-  simp only [checkBlocks, Bool.and_eq_true, checkAt_iff] at ok
-  obtain ⟨⟨⟨⟨trap, lt⟩, lg⟩, rd⟩, main⟩ := ok
-  refine ⟨⟨⟨?_, ?_, by decide⟩, by decide, by decide, by decide,
-    lt, lg, rd, sub⟩, main⟩
-  · simpa using trap 0 (by decide)
-  · exact trap 1 (by decide)
 
 theorem calls {prog : Array VmInstr} (ok : checkCalls prog = true)
     (trap : FailTrap prog addresses.failPc) :
@@ -123,16 +105,25 @@ theorem calls {prog : Array VmInstr} (ok : checkCalls prog = true)
     by decide, by decide, by decide, by decide, by decide, by decide,
     feed5, feed8, zero, init, flush, pushByte, pushU32W, pushVal, pushU32, pushDig, fin, ltBool⟩, body⟩
 
+theorem blocks {prog : Array VmInstr} (ok : checkBlocks prog = true) :
+    Hop3Phase2SubsCode prog addresses ∧ CodeAt prog start mainCode := by
+  simp only [checkBlocks, Bool.and_eq_true, checkAt_iff] at ok
+  obtain ⟨⟨⟨⟨⟨trap, lt⟩, lg⟩, rd⟩, hs⟩, main⟩ := ok
+  have hf : FailTrap prog addresses.failPc :=
+    ⟨by simpa using trap 0 (by decide),trap 1 (by decide),by decide⟩
+  exact ⟨⟨hf,by decide,by decide,by decide,lt,lg,rd,(calls hs hf).1⟩,main⟩
+
 theorem checked {prog : Array VmInstr} (ok : check prog = true) :
     prog.size = hop3Cdhz25ProdConfig.romLen ∧
     progRomDigest64 prog = hop3Cdhz25ProdConfig.progRomDigest64 ∧
     progWellFormed prog ∧ Hop3Phase2SubsCode prog addresses ∧ CodeAt prog start mainCode ∧
     Hop3B2SubsCode prog b2 ∧ CodeAt prog initPc (emitSubChInitFromBytes initPc b2) := by
   simp only [check, Bool.and_eq_true, decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨⟨size, form⟩, code⟩, sub⟩, dig⟩ := ok
-  obtain ⟨streaming, body⟩ := calls sub (failTrap code)
-  obtain ⟨phase, here⟩ := blocks code streaming
-  refine ⟨size, dig, ⟨?_, ?_, ?_, ?_⟩, phase, here, streaming, body⟩
+  obtain ⟨⟨⟨size, form⟩, code⟩, dig⟩ := ok
+  have sub := code
+  simp only [checkBlocks, Bool.and_eq_true] at sub
+  obtain ⟨phase, here⟩ := blocks code
+  refine ⟨size, dig, ⟨?_, ?_, ?_, ?_⟩, phase, here, calls sub.1.2 phase.failTrap⟩
   · rw [size]; decide
   · rw [size]; decide
   · rw [size]; decide
@@ -148,7 +139,7 @@ theorem through_seed {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {
     ExecLeadsP prog pubIo hop3Cdhz25ProdConfig.memSize tape start initPc
       (fun st =>
         st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
-        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 133354) + 8 < Goldilocks.order ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 140000) + 8 < Goldilocks.order ∧
         Hop3Phase1MemInv st.mem sys vkMeta ∧ DigestLimbsAt st.mem Hop3ProdRam.pubClaimDig claimDig)
       (fun st out =>
         ∃ pre : BatchPreamble Goldilocks Digest64,
@@ -159,8 +150,8 @@ theorem through_seed {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {
           Hop3Phase3SeedArgs out.mem sys.fri ∧
           out.r3 = Goldilocks.ofNat (start + 1720) ∧ out.r3.toNat = start + 1720 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
   obtain ⟨_, _, _, subs, code, _⟩ := checked ok
@@ -181,7 +172,7 @@ private theorem total_used {x y z : Nat} (first : y ≤ x + 133354) (last : z �
   _ = _ := Nat.add_assoc x 133354 4212
 
 theorem keep_claims {m n : Nat → GoldilocksExt5} {hs : Array (ShardHeader Goldilocks Digest64)}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m n)
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m n)
     (stored : Hop3Phase2ClaimsAt m hs) : Hop3Phase2ClaimsAt n hs := by
   apply stored.congr
   intro a ha
@@ -193,7 +184,7 @@ theorem keep_claims {m n : Nat → GoldilocksExt5} {hs : Array (ShardHeader Gold
 
 /-- Both the initializer and observation calls preserve each decoded message cell. -/
 theorem keep_messages {m n : Nat → GoldilocksExt5} {msgs : Array (BatchMessage Goldilocks)}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m n)
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m n)
     (stored : Hop3Phase2MessagesAt m msgs) : Hop3Phase2MessagesAt n msgs := by
   apply stored.congr
   intro a ha
@@ -206,7 +197,7 @@ theorem keep_messages {m n : Nat → GoldilocksExt5} {msgs : Array (BatchMessage
 /-- On an accepting run at the start of Phase 2 the checked production
 program authenticates the claims and initializes the challenger before
 the first observation. The single counter premise covers the 133354-handle
-increase during framed Phase 2 and the initializer's 4186-handle input bound.
+increase during Phase 2 and the initializer's 4186-handle input bound.
 No intermediate state, code placement or initializer result is assumed. -/
 theorem through_init_with_tables {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {sp : Nat}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta} {claimDig : Digest64}
@@ -228,8 +219,8 @@ theorem through_init_with_tables {prog : Array VmInstr} {pubIo : PubIoMap} {tape
           Hop3Phase3Initialized tape out.mem sys.fri ∧
           (out.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 137566 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
   intro fuel st hpc initial run
@@ -239,13 +230,10 @@ theorem through_init_with_tables {prog : Array VmInstr} {pubIo : PubIoMap} {tape
   obtain ⟨f, mid, hf, hm, pm, ⟨cost, pre, rows, tables, p2, p1, active, claim, stack, keep⟩, rm⟩ :=
     exec_emitPhase2Claims_with_tables (pc := start) (memSize := hop3Cdhz25ProdConfig.memSize)
       (sys := sys) (vkMeta := vkMeta) (claimDig := claimDig)
-      (by decide) (by decide) spLo (Nat.lt_of_succ_lt spHi) subs (codeAt_append_left here)
-      fuel st hpc
-      ⟨stack0,
-       Nat.lt_of_le_of_lt
-         (Nat.add_le_add_right (Nat.mul_le_mul_left 8 (Nat.add_le_add_left (by decide) _)) 8)
-         room,
-       input, publicIo⟩ run
+      (by decide) (by decide) spLo (by omega) subs (codeAt_append_left here)
+      fuel st hpc ⟨stack0, Nat.lt_of_le_of_lt
+        (Nat.add_le_add_right (Nat.mul_le_mul_left 8
+          (Nat.add_le_add_left (by decide : 133354 ≤ 137540) _)) 8) room, input, publicIo⟩ run
   have seed := codeAt_append_right here
   rw [emitPhase2Claims_length] at seed
   obtain ⟨g, jump, hg, hj, pj, ⟨_, ret, _, _, args, frame⟩, rj⟩ :=
@@ -259,7 +247,7 @@ theorem through_init_with_tables {prog : Array VmInstr} {pubIo : PubIoMap} {tape
     exec_subChInitFromBytes (ret := start + 1720) (pc := initPc) (fri := sys.fri)
       streaming spLo spHi (by decide) (by decide) body g jump pj
       ⟨ret, stackJ, args, init_room atJump room⟩ rj
-  have preserved : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a)
+  have preserved : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a)
       mid.mem out.mem := fun a ha => (saved a ha.1).trans (frame a ha.2)
   refine ⟨last, out, hl.trans (hg.trans hf), (hm.trans hj).trans ho, po,
     ⟨pre, keep_claims preserved rows, keep_messages preserved tables,
@@ -289,8 +277,8 @@ theorem through_init_with_messages {prog : Array VmInstr} {pubIo : PubIoMap} {ta
           Hop3Phase3Initialized tape out.mem sys.fri ∧
           (out.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 137566 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
   intro fuel s hp init run
@@ -317,8 +305,8 @@ theorem through_init {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape} {
           Hop3Phase3Initialized tape out.mem sys.fri ∧
           (out.mem Ram.B2_NEXT_H).c0.toNat ≤ (st.mem Ram.B2_NEXT_H).c0.toNat + 137566 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
   intro fuel s hp init run

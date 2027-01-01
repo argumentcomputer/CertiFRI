@@ -50,10 +50,10 @@ use crate::micro_vm::{
 };
 use crate::transcript::WhirDomain;
 use crate::v7_wire::{
-    DecodedV7System, V7BatchChallenger, V7Node, V7PinnedBatchProof, check_v7_fixed_active_ok,
-    decode_v7_key_bytes, decode_v7_pinned_batch_proof, hash_v7_domain as v7_hash_domain,
-    tensor_num_challenges, tensor_weights, trace_v7_pruned_mmcs, v7_coset_point, v7_fold_schedule,
-    verify_v7_batch_ref,
+    DecodedV7System, V7BatchChallenger, V7KeyCircuit, V7Node, V7PinnedBatchProof,
+    check_v7_fixed_active_ok, decode_v7_key_bytes, decode_v7_pinned_batch_proof,
+    hash_v7_domain as v7_hash_domain, tensor_num_challenges, tensor_weights, trace_v7_pruned_mmcs,
+    v7_coset_point, v7_fold_schedule, verify_v7_batch_ref,
 };
 use crate::whir::WhirParams;
 use crate::wire::{HEADER_TRANSPARENT, WireError};
@@ -7614,6 +7614,80 @@ fn push_digest16_u32pair_order(out: &mut Vec<Val>, dig: &Digest64) {
     }
 }
 
+/// Check the key-dependent storage used by the first phase of the installed
+/// ROM. These tables contain every circuit, including inactive circuits.
+/// A larger trace tier changes the row budget but leaves this layout intact.
+/// The proof-dependent limits and execution are checked separately.
+pub fn check_hop3_key_capacity(
+    sys: &DecodedV7System,
+    enforce_cdhz25_floor: bool,
+) -> Result<(), WireError> {
+    let lay = Hop3RamLayout::new(enforce_cdhz25_floor);
+    check_key_tables(&sys.circuits, &lay)
+}
+
+fn check_key_tables(circuits: &[V7KeyCircuit], lay: &Hop3RamLayout) -> Result<(), WireError> {
+    if circuits.is_empty() || circuits.len() > lay.max_circ as usize {
+        return Err(WireError::InvalidParams(
+            "Hop 3 circuit count outside ROM capacity for every tier",
+        ));
+    }
+    let mut nodes = lay.max_nodes as usize;
+    let mut constants = lay.max_consts as usize;
+    let mut zeros = lay.max_zeros as usize;
+    let mut lookups = lay.max_lookups as usize;
+    let mut arguments = lay.max_lkp_args as usize;
+    let width = lay.max_width as usize;
+    let charge = |left: &mut usize, n: usize, error: &'static str| {
+        *left = left.checked_sub(n).ok_or(WireError::InvalidParams(error))?;
+        Ok::<(), WireError>(())
+    };
+    for c in circuits {
+        if c.main_width == 0
+            || c.main_width > width
+            || c.preprocessed_width > width
+            || c.lookup_groups() > width / 5
+            || c.max_constraint_degree > width
+            || c.quotient_degree() > width / 5
+        {
+            return Err(WireError::InvalidParams(
+                "Hop 3 circuit width outside ROM capacity",
+            ));
+        }
+        charge(
+            &mut nodes,
+            c.nodes.len(),
+            "Hop 3 ROM node capacity exceeded",
+        )?;
+        charge(
+            &mut constants,
+            c.nodes
+                .iter()
+                .filter(|n| matches!(n, V7Node::Const(_)))
+                .count(),
+            "Hop 3 ROM constant capacity exceeded",
+        )?;
+        charge(
+            &mut zeros,
+            c.zeros.len(),
+            "Hop 3 ROM zero capacity exceeded",
+        )?;
+        charge(
+            &mut lookups,
+            c.lookups.len(),
+            "Hop 3 ROM lookup capacity exceeded",
+        )?;
+        for lookup in &c.lookups {
+            charge(
+                &mut arguments,
+                lookup.args.len(),
+                "Hop 3 ROM lookup argument capacity exceeded",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Validates `(sys, pb)` via `verify_v7_batch_ref` and encodes the exact `(wit_s, wit_e)`
 /// witness tapes consumed 1-to-1 by [`build_prog_verify_batch_v7`].
 pub fn encode_hop3_witness_tapes(
@@ -7624,6 +7698,7 @@ pub fn encode_hop3_witness_tapes(
     if enforce_cdhz25_floor && !sys.params.meets_cdhz25_floor() {
         return Err(WireError::InvalidParams("v7 system violates CDHZ25 floor"));
     }
+    check_hop3_key_capacity(sys, enforce_cdhz25_floor)?;
     if !check_v7_fixed_active_ok(sys, pb_proof) {
         return Err(WireError::InvalidEnvelope(
             "Hop 3 violates Admissible.fixedActiveOk (inactive preprocessed circuit)",
@@ -8434,6 +8509,84 @@ pub fn verify_hop3_transparent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hop3_key_capacity_follows_rom_tables_across_circuits() {
+        use crate::v7_wire::V7Lookup;
+        let small = V7KeyCircuit {
+            main_width: 1,
+            preprocessed_width: 0,
+            preprocessed_height: 0,
+            max_constraint_degree: 2,
+            lookup_group_size: 8,
+            lookup_prefix_len: 1,
+            nodes: vec![V7Node::Const(Val::ONE)],
+            zeros: vec![],
+            lookups: vec![],
+        };
+        let prod = Hop3RamLayout::new(true);
+        let test = Hop3RamLayout::new(false);
+        let accepts = |cs: &[V7KeyCircuit]| check_key_tables(cs, &prod).is_ok();
+        assert!(!accepts(&[]));
+        assert!(accepts(&vec![small.clone(); 32]));
+        assert!(!accepts(&vec![small.clone(); 33]));
+        for count in [62, 68, 70] {
+            assert!(!accepts(&vec![small.clone(); count]));
+        }
+        assert!(check_key_tables(&vec![small.clone(); 8], &test).is_ok());
+        assert!(check_key_tables(&vec![small.clone(); 9], &test).is_err());
+
+        // Hit each cumulative boundary exactly, then cross it in circuit two.
+        let mut full = small.clone();
+        full.main_width = 512;
+        full.preprocessed_width = 512;
+        full.nodes = vec![V7Node::Const(Val::ONE); 256];
+        full.nodes.resize(2048, V7Node::IsFirstRow);
+        full.zeros = vec![0; 512];
+        full.lookups = vec![
+            V7Lookup {
+                multiplicity: 0,
+                args: vec![0; 4]
+            };
+            256
+        ];
+        let pair = |c| accepts(&[full.clone(), c]);
+        assert!(pair(full.clone()));
+        let mut bad = full.clone();
+        bad.nodes.push(V7Node::IsFirstRow);
+        assert!(!pair(bad));
+        let mut bad = full.clone();
+        bad.nodes[256] = V7Node::Const(Val::ONE);
+        assert!(!pair(bad));
+        let mut bad = full.clone();
+        bad.zeros.push(0);
+        assert!(!pair(bad));
+        let mut bad = full.clone();
+        bad.lookups.push(V7Lookup {
+            multiplicity: 0,
+            args: vec![],
+        });
+        assert!(!pair(bad));
+        let mut bad = full.clone();
+        bad.lookups[0].args.push(0);
+        assert!(!pair(bad));
+        for width in [513, 1264] {
+            let mut bad = full.clone();
+            bad.main_width = width;
+            assert!(!pair(bad));
+        }
+        let mut bad = full.clone();
+        bad.preprocessed_width = 513;
+        assert!(!pair(bad));
+        let mut bad = full.clone();
+        bad.lookup_group_size = 1;
+        assert!(!pair(bad));
+        for degree in [66, usize::MAX] {
+            let mut bad = full.clone();
+            bad.max_constraint_degree = degree;
+            assert!(!pair(bad));
+        }
+    }
 
     /// Compares the `4×256` byte-LUT `sub_h3_domain_point` & `sub_h3_domain_point_fwd` inside
     /// `PROG_VERIFY_BATCH_V7` against naive `two_adic_root(h)^{bitrev(idx, h)}` across all

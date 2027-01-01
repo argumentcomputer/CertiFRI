@@ -78,9 +78,7 @@ pub const V7_INNER_COMMIT_PARAMS: CommitmentParameters = CommitmentParameters {
     cap_height: 0,
 };
 
-/// Canonical Protocol `v7` inner-layer FRI parameters (128-bit QROM-Q1 under
-/// `CDHZ25` up to `4,096` shards): contractive 16-ary folding (`max_log_arity = 4`),
-/// `log_final_poly_len = 8`, `num_queries = 187`, `query_proof_of_work_bits = 28`.
+/// Transparent and hiding v7 inner profile for log blowup 3.
 pub const V7_INNER_FRI_PARAMS: FriParameters = FriParameters {
     log_final_poly_len: 8,
     max_log_arity: 4,
@@ -95,15 +93,10 @@ pub const V7_INNER_LB4_COMMIT_PARAMS: CommitmentParameters = CommitmentParameter
     cap_height: 0,
 };
 
-/// Canonical Protocol `v7` inner-layer `log_blowup = 4` CDHZ25 FRI parameters:
-/// contractive 16-ary folding (`max_log_arity = 4`), `log_final_poly_len = 8`,
-/// `num_queries = 142`, `query_proof_of_work_bits = 28`.
+/// Same 16-ary folding and final polynomial for log blowup 4.
 pub const V7_INNER_LB4_FRI_PARAMS: FriParameters = FriParameters {
-    log_final_poly_len: 8,
-    max_log_arity: 4,
     num_queries: 142,
-    commit_proof_of_work_bits: 0,
-    query_proof_of_work_bits: 28,
+    ..V7_INNER_FRI_PARAMS
 };
 
 /// Canonical Protocol `v7` Endpoint 1 commitment parameters: `log_blowup = 4`,
@@ -1248,18 +1241,18 @@ where
     }
 
     /// Canonical Protocol `v7` inner-layer preset (IxVM, Recursion, Aggregation):
-    /// `(lb=3, q=174, cpow=0, qpow=28, max_log_arity=1, lfp=0, cap=0)`, pinned.
+    /// `(lb=3, q=187, cpow=0, qpow=28, max_log_arity=4, lfp=8, cap=0)`, pinned.
     pub fn inner_default() -> Self {
         Self::new(V7_INNER_COMMIT_PARAMS, V7_INNER_FRI_PARAMS)
     }
 
-    /// Canonical Protocol `v7` inner-layer `log_blowup = 4` CDHZ25 preset `(4, 140)`.
+    /// Canonical Protocol `v7` inner-layer `log_blowup = 4` CDHZ25 preset `(4, 142)`.
     pub fn inner_lb4_default() -> Self {
         Self::new(V7_INNER_LB4_COMMIT_PARAMS, V7_INNER_LB4_FRI_PARAMS)
     }
 
     /// Canonical Protocol `v7` Endpoint 1 preset:
-    /// `(lb=4, q=130, cpow=0, qpow=28, max_log_arity=3, lfp=8, cap=0)`, pinned.
+    /// `(lb=4, q=136, cpow=0, qpow=28, max_log_arity=3, lfp=8, cap=0)`, pinned.
     pub fn ep1_default() -> Self {
         Self::new(V7_EP1_COMMIT_PARAMS, V7_EP1_FRI_PARAMS)
     }
@@ -1786,14 +1779,16 @@ mod tests {
     #[test]
     fn v7_cdhz25_params_budget_and_fp6_roundtrip() {
         use crate::p3_adapter::fp6::ExtVal6;
+        for profile in [V7_INNER_FRI_PARAMS, V7_INNER_LB4_FRI_PARAMS] {
+            assert_eq!(profile.max_log_arity, 4);
+            assert_eq!(profile.log_final_poly_len, 8);
+            assert_eq!(profile.commit_proof_of_work_bits, 0);
+            assert_eq!(profile.query_proof_of_work_bits, 28);
+        }
         assert_eq!(V7_INNER_COMMIT_PARAMS.log_blowup, 3);
         assert_eq!(V7_INNER_FRI_PARAMS.num_queries, 187);
-        assert_eq!(V7_INNER_FRI_PARAMS.max_log_arity, 4);
-        assert_eq!(V7_INNER_FRI_PARAMS.log_final_poly_len, 8);
         assert_eq!(V7_INNER_LB4_COMMIT_PARAMS.log_blowup, 4);
         assert_eq!(V7_INNER_LB4_FRI_PARAMS.num_queries, 142);
-        assert_eq!(V7_INNER_LB4_FRI_PARAMS.max_log_arity, 4);
-        assert_eq!(V7_INNER_LB4_FRI_PARAMS.log_final_poly_len, 8);
         assert_eq!(V7_EP1_COMMIT_PARAMS.log_blowup, 4);
         assert_eq!(V7_EP1_FRI_PARAMS.num_queries, 136);
         assert_eq!(V7_MAX_BATCH_SHARDS_FP5, 4_096);

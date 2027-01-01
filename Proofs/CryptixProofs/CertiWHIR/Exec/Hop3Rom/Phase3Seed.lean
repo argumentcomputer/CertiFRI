@@ -306,7 +306,7 @@ theorem exec_emitPhase3Seed {pc initPc : Nat} {fri : FriParams}
     rw [writes, Seed.written, Seed.outside Seed.safe_stores a ha.1 ha.2]
 
 private theorem frame_from {m m' : Nat → GoldilocksExt5}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (base : Nat) (hb : Hop3ProdRam.constX ≤ base)
     (off : Nat) : m' (base + off) = m (base + off) := by
   apply keep
@@ -315,14 +315,14 @@ private theorem frame_from {m m' : Nat → GoldilocksExt5}
   omega
 
 private theorem frame_array {m m' : Nat → GoldilocksExt5}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (base : Nat) (hb : Hop3ProdRam.constX ≤ base)
     (i j : Nat) : m' (base + i + j) = m (base + i + j) :=
   frame_from keep _ (hb.trans (Nat.le_add_right _ i)) j
 
 private theorem frame_circuit {m m' : Nat → GoldilocksExt5} {fri : FriParams} {ci : Nat}
     {c : Circuit Goldilocks} {prep : Option Nat} {pref user : Nat}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (inv : Hop3CircuitRamInv m fri ci c prep pref user) :
     Hop3CircuitRamInv m' fri ci c prep pref user := by
   have cm := frame_array keep Hop3ProdRam.circMeta (by decide)
@@ -346,7 +346,7 @@ private theorem frame_circuit {m m' : Nat → GoldilocksExt5} {fri : FriParams} 
 /-- Phase 1 metadata survives changes to the seed and scratch RAM. -/
 theorem phase3_frame_phase1 {m m' : Nat → GoldilocksExt5}
     {sys : System Goldilocks Digest64} {vkMeta : V7VkDigestMeta}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (inv : Hop3Phase1MemInv m sys vkMeta) :
     Hop3Phase1MemInv m' sys vkMeta := by
   have high : ∀ a, Hop3ProdRam.constX ≤ a → m' a = m a := fun a ha => frame_from keep a ha 0
@@ -379,29 +379,17 @@ theorem phase3_frame_phase1 {m m' : Nat → GoldilocksExt5}
 /-- The decoded preamble survives changes to the seed and scratch RAM. -/
 theorem phase3_frame_phase2 {m m' : Nat → GoldilocksExt5}
     {sys : System Goldilocks Digest64} {pre : BatchPreamble Goldilocks Digest64}
-    (keep : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) m m')
+    (keep : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) m m')
     (inv : Hop3Phase2MemInv m sys pre) :
     Hop3Phase2MemInv m' sys pre := by
   have high : ∀ a, Hop3ProdRam.constX ≤ a → m' a = m a := fun a ha => frame_from keep a ha 0
-  refine ⟨inv.shards_pos, inv.shards_le, inv.fixedActive_ok, (high _ (by decide)).trans inv.mem_nShards,
-    (high _ (by decide)).trans inv.mem_nMsgs, inv.msgs_le, inv.totalClaims_le, inv.totalClaimVals_le,
-    (high _ (by decide)).trans inv.mem_totalClaims, ?_, ?_, ?_, ?_⟩
-  · intro i hi
-    rw [frame_from keep Hop3ProdRam.claimArgoff (by decide)]
-    exact inv.claimArgoff_ok i hi
-  · intro i hi
-    rw [frame_from keep Hop3ProdRam.claimArglen (by decide)]
-    exact inv.claimArglen_ok i hi
-  · intro s hs
-    have commit := frame_array keep Hop3ProdRam.hdrS1Com (by decide)
-    have count := frame_from keep Hop3ProdRam.hdrNAct (by decide)
-    have active := frame_array keep Hop3ProdRam.hdrActive (by decide)
-    have logDeg := frame_array keep Hop3ProdRam.hdrLogDeg (by decide)
-    simpa only [DigestLimbsAt, Nat.add_assoc (Hop3ProdRam.hdrS1Com + 16 * s),
-      commit, count, active, logDeg] using inv.shards_ok s hs
-  · intro j hj
-    rw [frame_from keep Hop3ProdRam.claimVals (by decide)]
-    exact inv.claimVals_ok j hj
+  apply inv.congr
+  intro a ha
+  apply high
+  unfold Hop3ProdRam.nShards Hop3ProdRam.nMsgs Hop3ProdRam.totalClaims
+    Hop3ProdRam.totalClaimVals Hop3ProdRam.hdrActive at ha
+  unfold Hop3ProdRam.constX
+  omega
 
 /-- Phase 2 and the first block of Phase 3 on contiguous code. The decoded
 system, authenticated claims, shard preamble and stack pointer all survive
@@ -416,7 +404,7 @@ theorem exec_emitPhase2ThroughSeed {pc sp initPc : Nat} {pcs : Hop3Phase2SubPcs}
     ExecLeadsP prog pubIo memSize tape pc initPc
       (fun st =>
         st.mem Ram.SP = GoldilocksExt5.embed (Goldilocks.ofNat sp) ∧
-        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 133354) + 8 < Goldilocks.order ∧
+        8 * ((st.mem Ram.B2_NEXT_H).c0.toNat + 140000) + 8 < Goldilocks.order ∧
         Hop3Phase1MemInv st.mem sys vkMeta ∧ DigestLimbsAt st.mem Hop3ProdRam.pubClaimDig claimDig)
       (fun st out =>
         ∃ pre : BatchPreamble Goldilocks Digest64,
@@ -427,8 +415,8 @@ theorem exec_emitPhase2ThroughSeed {pc sp initPc : Nat} {pcs : Hop3Phase2SubPcs}
           Hop3Phase3SeedArgs out.mem sys.fri ∧
           out.r3 = Goldilocks.ofNat (pc + 1720) ∧ out.r3.toNat = pc + 1720 ∧
           MemAgreeOn (fun a =>
-            StdRam.APP_BASE ≤ a ∧ a < Hop3ProdRam.hdrActive ∧
-            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaimVals ∧
+            (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a < Hop3ProdRam.hdrActive ∧
+            a ≠ Hop3ProdRam.nShards ∧ a ≠ Hop3ProdRam.nMsgs ∧ a ≠ Hop3ProdRam.totalClaims ∧
             ¬ (Hop3ProdRam.tBase ≤ a ∧ a < Hop3ProdRam.tBase + 10) ∧
             phase3SeedFrame a) st.mem out.mem) := by
   intro fuel st hpc start run
@@ -439,7 +427,7 @@ theorem exec_emitPhase2ThroughSeed {pc sp initPc : Nat} {pcs : Hop3Phase2SubPcs}
   rw [emitPhase2Claims_length] at seed
   obtain ⟨g, out, hg, ho, po, ⟨_, ret, addr, _, args, frame⟩, ro⟩ :=
     exec_emitPhase3Seed (fri := sys.fri) retOrd targetOrd seed f mid pm p1.fri_ok rm
-  have app : MemAgreeOn (fun a => StdRam.APP_BASE ≤ a ∧ phase3SeedFrame a) mid.mem out.mem :=
+  have app : MemAgreeOn (fun a => (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ phase3SeedFrame a) mid.mem out.mem :=
     fun a ha => frame a ha.2
   refine ⟨g, out, hg.trans hf, hm.trans ho, po,
     ⟨pre, phase3_frame_phase2 app p2, phase3_frame_phase1 app p1, active, claim,

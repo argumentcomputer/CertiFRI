@@ -53,7 +53,7 @@ def main := loop ++ Messages.advance (t 0) 6835
 /-- Scratch space for a single claim. The shard index and claim table
 start and size are preserved across the loop. -/
 def frame (a : Nat) : Prop :=
-  StdRam.APP_BASE ≤ a ∧ ¬ (t 4 ≤ a ∧ a < t 10)
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ ¬ (t 4 ≤ a ∧ a < t 10)
 
 theorem main_length : main.length = 121 := by rfl
 
@@ -65,7 +65,7 @@ def ProductionRom.checkClaimRows (prog : Array VmInstr) : Bool :=
 namespace ClaimRows
 
 private abbrev headFrame (a : Nat) :=
-  StdRam.APP_BASE ≤ a ∧ a ≠ t 6 ∧ a ≠ t 7 ∧ a ≠ t 8
+  (a = 42 ∨ StdRam.APP_BASE ≤ a) ∧ a ≠ t 6 ∧ a ≠ t 7 ∧ a ≠ t 8
 
 private theorem exec_head {n : Nat}
     (lo : 10 ≤ sp) (hi : sp+5 < 42)

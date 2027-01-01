@@ -1550,6 +1550,7 @@ theorem exec_subB2HashValSlice {pc retPc domId base : Nat} {vals : List Goldiloc
 /-- info: 'Cryptix.CertiWHIR.Exec.Hop3Rom.exec_subB2HashValSlice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms exec_subB2HashValSlice
+
 end HashValSliceProof
 
 end Cryptix.CertiWHIR.Exec.Hop3Rom

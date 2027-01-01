@@ -228,9 +228,9 @@ structure Flushed (tape : VmTape) (m : Nat → GoldilocksExt5) (d : Digest64) : 
   buffered : m Ram.CH_PEND_LEN = cell 0
   output : m Ram.CH_OUT_POS = cell 8
 
-/-- Lower call stack, saved extension limbs, and all application cells. -/
+/-- Lower call stack, constant one at address 42, saved extension limbs and application cells. -/
 def frame (sp a : Nat) : Prop :=
-  (Ram.CALL_STACK_BASE ≤ a ∧ a < sp) ∨
+  (Ram.CALL_STACK_BASE ≤ a ∧ (a < sp ∨ a = 42)) ∨
   (Ram.STD_S0 ≤ a ∧ a < Ram.STD_S0+5) ∨ StdRam.APP_BASE ≤ a
 
 private theorem stream_safe {a : Nat} (hi : sp ≤ 42)
@@ -448,7 +448,7 @@ private theorem through_flush (lo : 10 ≤ sp) (hi : sp+9 < 42)
   rw [next] at cost
   rw [mu] at keep
   have slot (a : Nat) (h : sp ≤ a) (l : a < sp+4) : v.mem a = callers s.mem sp a :=
-    keep _ (.inl ⟨by unfold Ram.CALL_STACK_BASE; omega,l⟩)
+    keep _ (.inl ⟨by unfold Ram.CALL_STACK_BASE; omega,.inl l⟩)
   refine ⟨g,v,hg.trans hf,hu.trans hv,pv,⟨?_,cost,done,?_⟩,rv⟩
   · exact ⟨sv,(slot _ (by omega) (by omega)).trans saved.extension,
       (slot _ (by omega) (by omega)).trans saved.base,

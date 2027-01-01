@@ -1,6 +1,6 @@
-import CryptixProofs.CertiAkita.DirectExtractRepeatTranscript
-import CryptixProofs.CertiAkita.DirectExtractRegistryNative
-import CryptixProofs.CertiAkita.DirectExtractMeterJoint
+import CryptixProofs.CertiAkita.DirectExtractTreeReach
+import CryptixProofs.CertiAkita.DirectExtractAttemptsNative
+import CryptixProofs.CertiAkita.DirectExtractDisturbanceBranches
 
 /-! Checked extraction lemmas and conditional bounds for direct p275². -/
 
@@ -89,3 +89,87 @@ open Cryptix.CertiAkita
 /-- info: 'Cryptix.CertiAkita.Direct.ExtractMeter.native_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Direct.ExtractMeter.native_bound
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.disjoint
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.full
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.retained' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.retained
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.calibrated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.calibrated
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.calibrated_runs' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.calibrated_runs
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.branch_tape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.branch_tape
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.history' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.history
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.missed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.missed
+
+/-- info: 'Cryptix.CertiAkita.Direct.Extract.Tree.transcripts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Extract.Tree.transcripts
+
+/-- info: 'Cryptix.CertiAkita.Direct.ExtractRegistry.Observation.joint_probability' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.ExtractRegistry.Observation.joint_probability
+
+/-- info: 'Cryptix.CertiAkita.Direct.ExtractRegistry.Observation.two_tail_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.ExtractRegistry.Observation.two_tail_bound
+
+/-- info: 'Cryptix.CertiAkita.Direct.ExtractRegistry.Observation.suffix_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.ExtractRegistry.Observation.suffix_bound
+
+/-- info: 'Cryptix.CertiAkita.Direct.ExtractRegistry.Observation.Plan.branch_recovery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.ExtractRegistry.Observation.Plan.branch_recovery
+
+/-- info: 'Cryptix.CertiAkita.Direct.ExtractRegistry.Observation.Plan.suffix_recovery' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.ExtractRegistry.Observation.Plan.suffix_recovery
+
+/-- info: 'Cryptix.CertiAkita.Direct.Attempts.collected_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Attempts.collected_eq
+
+/-- info: 'Cryptix.CertiAkita.Direct.Attempts.exact_calls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Attempts.exact_calls
+
+/-- info: 'Cryptix.CertiAkita.Direct.Attempts.with_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Attempts.with_prefix
+
+/-- info: 'Cryptix.CertiAkita.Direct.Attempts.stopped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Attempts.stopped
+
+/-- info: 'Cryptix.CertiAkita.Direct.Attempts.charged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Attempts.charged
+
+/-- info: 'Cryptix.CertiAkita.Direct.Attempts.Selector.chosen_calls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Attempts.Selector.chosen_calls
+
+/-- info: 'Cryptix.CertiAkita.Direct.Attempts.Selector.native' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Direct.Attempts.Selector.native

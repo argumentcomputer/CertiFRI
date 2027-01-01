@@ -20,8 +20,8 @@ Its `prefix_limbs` theorem shows that cutting a byte array to 32 bytes
 leaves the Ix limb encoder unchanged. The `accepted_widths` theorem
 starts at the actual `checkLinked` premise and identifies the output,
 outer, session, commitment and terminal digest widths. The
-[quantum sumcheck bound](certiakita-link-qrom.md) accounts for a
-different limit from the field sampler.
+[joint link bound](certiakita-link-channel.md) accounts for all
+seven hash families and the shorter field draws.
 
 ## Live statement and proof bindings
 

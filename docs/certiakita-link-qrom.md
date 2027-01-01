@@ -1,5 +1,9 @@
 # Linked sumcheck in the quantum random oracle model
 
+The [seven-family extension](certiakita-link-channel.md) now also
+prices the sampling event. This page describes the sumcheck component
+in isolation and its original four-family oracle.
+
 The public Ix verifier checks 20 quintic evaluations against one
 Akita opening. The [linked certificate](../scripts/akita-ixcc/CheckLinkedCertificate.lean)
 now includes a QROM bound on the quadratic sumcheck inside that
@@ -65,8 +69,9 @@ Queries outside this subset are allowed in superposition. The
 can fix the other answers while retaining Q active queries. The
 current verifier uses its ordinary deterministic implementations
 for the Goldilocks mixer, sign vectors, draw indices 0 through 2,
-session finalization, AIR and Akita replay. It does not yet have
-a joint ideal-oracle bound for those calls.
+session finalization, AIR and Akita replay. The extended model
+includes the mixer, signs, batching challenges and session digest.
+AIR and PCS calls remain separate.
 
 The [specialization proof](../Proofs/CryptixProofs/CertiAkita/LinkPathSecurity.lean)
 substitutes the concrete personalized BLAKE2b function and recovers

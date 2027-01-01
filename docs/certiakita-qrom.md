@@ -1,12 +1,13 @@
 # CertiAkita and the 128-bit QROM proof target
 
 The [linked public verifier](certiakita-linked-opening.md) checks all
-20 AIR columns through one fp128 opening. The [linked sumcheck](certiakita-link-qrom.md)
-now has a QROM reduction to opening and algebraic sample errors, with
-an added term of N²/2¹⁰⁸ + 286720/2⁵¹² for N = Q+36 ≤ 2⁶⁴. This
-single-field estimate misses the 128-bit target. The
-[hash-width audit](certiakita-hash-widths.md) identifies the remaining
-32-byte bindings in the Ix claim and Akita layer.
+20 AIR columns through one fp128 opening. The [joint link theorem](certiakita-link-channel.md)
+reduces the risk of an accepted incorrect column conclusion to the
+opening event for a fixed interpretation plus N²/2¹⁰⁷, where N = Q+36
+and N ≤ 2⁶⁴. It covers all seven link hash families and includes
+rejection sampling. This single-field bound misses the 128-bit target.
+The [hash-width audit](certiakita-hash-widths.md) identifies the
+remaining 32-byte bindings in the Ix claim and Akita layer.
 
 See the [recorded-history theorem](certiakita-recorded.md) for the
 full physical challenge path, row residual and address cost, and

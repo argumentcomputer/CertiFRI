@@ -7,9 +7,10 @@ includes the size cap, a joint QROM theorem and Route D certification.
 
 The [digest audit](certiakita-hash-widths.md) identifies the short
 bindings in the pinned Ix claim and Akita v8. The
-[QROM sumcheck reduction](certiakita-link-qrom.md) accounts for
-the query order of the linked proof. The single-field price exceeds
-the deployment budget.
+[joint link reduction](certiakita-link-channel.md) prices sampling
+and quadratic sumcheck failures together in one 512-bit oracle.
+The remaining event is an incorrect opening for the fixed matrix
+interpretation. The single-field price exceeds the deployment budget.
 
 The [Route A comparison](certiakita-v7-route-a.md) now verifies the
 original v7 and APQ2 bodies together. It provides a conditional QROM

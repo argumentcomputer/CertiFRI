@@ -25,12 +25,13 @@ lean=.lake/build/bin/akita-direct-check
 "$lean" "$source_dir" "$out"
 for name in base-a base-c; do
   if [[ ${3:-} = --regenerate ]]; then
-    "$rust" "$source_dir" "$out" --prefix "$name"
+    "$rust" "$source_dir" "$out" --prefix-tail "$name"
   else
-    cp "$vectors/$name"/{pending,reduction,pending2,fold2,line,trace}.bin "$out/$name/"
+    cp "$vectors/$name"/{pending,reduction,pending2,fold2,line,trace,tail,pending3}.bin "$out/$name/"
     "$rust" "$source_dir" "$out" --replay "$name"
     "$rust" "$source_dir" "$out" --check-two "$name"
     "$rust" "$source_dir" "$out" --check-line "$name"
+    "$rust" "$source_dir" "$out" --check-tail "$name"
   fi
   cmp "$vectors/$name/reduction.bin" "$out/$name/reduction.bin"
   cmp "$vectors/$name/pending.bin" "$out/$name/pending.bin"
@@ -38,7 +39,9 @@ for name in base-a base-c; do
   cmp "$vectors/$name/pending2.bin" "$out/$name/pending2.bin"
   cmp "$vectors/$name/line.bin" "$out/$name/line.bin"
   cmp "$vectors/$name/trace.bin" "$out/$name/trace.bin"
-  "$lean" "$source_dir" "$out" --reduce "$name"
+  cmp "$vectors/$name/tail.bin" "$out/$name/tail.bin"
+  cmp "$vectors/$name/pending3.bin" "$out/$name/pending3.bin"
+  "$lean" "$source_dir" "$out" --tail "$name"
 done
 if [[ -f "$source_dir/v2-p275/SHA256SUMS" ]]; then
   native="$source_dir/v2-p275"

@@ -32,24 +32,25 @@ fn encode(x: E) -> Result<Vec<u8>> {
     Ok(b)
 }
 
-struct State<'a> {
-    prior: Vec<u8>,
-    wire: Vec<u8>,
-    supplied: Option<&'a [u8]>,
-    alpha: E,
-    claim: E,
-    point: Vec<E>,
-    attempts: u64,
+pub(super) struct State<'a> {
+    pub(super) tag: &'static [u8; 16],
+    pub(super) prior: Vec<u8>,
+    pub(super) wire: Vec<u8>,
+    pub(super) supplied: Option<&'a [u8]>,
+    pub(super) alpha: E,
+    pub(super) claim: E,
+    pub(super) point: Vec<E>,
+    pub(super) attempts: u64,
 }
 impl State<'_> {
-    fn take(&self, n: usize) -> Result<&[u8]> {
+    pub(super) fn take(&self, n: usize) -> Result<&[u8]> {
         let off = self.wire.len();
         self.supplied
             .and_then(|b| b.get(off..off + n))
             .ok_or("truncated product message".into())
     }
 
-    fn draw(&mut self, coeff: Option<Term>) -> Result<E> {
+    pub(super) fn draw(&mut self, coeff: Option<Term>) -> Result<E> {
         let alpha = encode(self.alpha)?;
         let claim = encode(self.claim)?;
         let mut coords = Vec::new();
@@ -75,12 +76,12 @@ impl State<'_> {
         let nonce: [u8; 4] = if self.supplied.is_some() {
             self.take(off + 4)?[off..].try_into()?
         } else {
-            let (n, count) = link::range_nonce(TAG, &parts)?;
+            let (n, count) = link::range_nonce(self.tag, &parts)?;
             self.attempts += count;
             n.to_le_bytes()
         };
         parts.push(&nonce);
-        let x = link::challenge(&link::hash(TAG, &parts), true).ok_or("product draw rejected")?;
+        let x = link::challenge(&link::hash(self.tag, &parts), true).ok_or("product draw rejected")?;
         if coeff.is_some() {
             self.wire.extend_from_slice(&low);
             self.wire.extend_from_slice(&high);
@@ -139,7 +140,7 @@ fn low_fold([a, b, c, d]: [Term; 4], r: E, s: E) -> Term {
     interpolate(interpolate(a, b, r), interpolate(c, d, r), s)
 }
 
-fn message(values: &[Term], claim: E) -> Result<Term> {
+pub(super) fn message(values: &[Term], claim: E) -> Result<Term> {
     let (lo, hi, sum) = values
         .par_chunks(2)
         .map(|v| {
@@ -157,7 +158,7 @@ fn message(values: &[Term], claim: E) -> Result<Term> {
     Ok((lo, hi))
 }
 
-fn fold(values: &[Term], r: E) -> Vec<Term> {
+pub(super) fn fold(values: &[Term], r: E) -> Vec<Term> {
     values
         .par_chunks(2)
         .map(|v| {
@@ -198,6 +199,7 @@ impl Inputs<'_> {
             prior.extend_from_slice(field);
         }
         let mut transcript = State {
+            tag: TAG,
             prior,
             wire: Vec::with_capacity(len),
             supplied: provided,

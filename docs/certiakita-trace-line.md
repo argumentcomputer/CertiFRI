@@ -6,6 +6,10 @@ uses the same degree-1024 commitment. It ends in a **pending packed
 opening**. No child acceptance, terminal schedule or release tag is
 authorized by this document.
 
+The [packed tail candidate](certiakita-packed-tail.md) consumes this
+claim and produces a smaller pending opening with 21 or 22 coordinates.
+The following sizes stop before that additional reduction.
+
 ## What fits under 100,000 bytes
 
 The first three numeric columns below are measured on all six native

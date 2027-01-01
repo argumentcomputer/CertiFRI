@@ -47,7 +47,7 @@ impl EqTable {
 // Transpose one negacyclic product against the geometric output
 // weights start, start*alpha, ... . Advancing the input coefficient
 // shifts the dot once and corrects the single wrapped term.
-fn transpose(dst: &mut [E], setup: &[F], alpha: E, lambda: &[E]) {
+pub(super) fn transpose(dst: &mut [E], setup: &[F], alpha: E, lambda: &[E]) {
     let d = dst.len();
     assert!(d > 0 && setup.len() == d && lambda.len() == d);
     let mut s = lambda
@@ -62,7 +62,7 @@ fn transpose(dst: &mut [E], setup: &[F], alpha: E, lambda: &[E]) {
     }
 }
 
-fn path(
+pub(super) fn path(
     main: &mut [E],
     first: &mut [E],
     second: &mut [E],

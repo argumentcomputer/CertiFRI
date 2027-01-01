@@ -13,6 +13,11 @@ complete statement, framed claim, arithmetic and complete PCS before
 authorizing a union. Preserve the ordered inputs and all sixteen words per
 digest. The stock opening and FRI baseline have no role in this verifier.
 
+The [line switch](certiakita-trace-line.md) and [third opening](certiakita-packed-tail.md)
+are candidate extensions beyond the frozen boundary. Use the latter
+note for the CPU producer API, byte layout, pending output and exact
+scope of the conditional security proof.
+
 ## Producer and verifier interface
 
 Use `certi-akita-direct` in `akita-gpu/direct` with sibling Akita

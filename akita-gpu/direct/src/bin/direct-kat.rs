@@ -7,7 +7,7 @@ use certi_akita_direct::{
 };
 use certi_akita_direct::{
     native::{Layout, Pins},
-    reduction,
+    reduction, tail,
 };
 use jolt_field::Ring;
 use std::{fs, path::Path, time::Instant};
@@ -122,6 +122,9 @@ fn check(
             assert!(u128::from_le_bytes(limb.try_into()?) < Q);
         }
         let wide = mode == "--handoff-b2";
+        if dir.join("tail.bin").exists() != dir.join("pending3.bin").exists() {
+            return Err("incomplete tail handoff".into());
+        }
         let x = if wide {
             let pins = fixture_pins(a);
             let x = pins.input(layout(old_live)?, &heights, expected, &statement, &claims)?;
@@ -193,6 +196,12 @@ fn check(
                         &x, &cm, &q, &proof, &second, &line,
                     )?;
                     assert_eq!(claim.bytes()?, get("trace.bin")?);
+                    if dir.join("tail.bin").exists() {
+                        let raw = get("tail.bin")?;
+                        let out = tail::replay(&x, &cm, &q, &proof, &second, &line, &raw)?;
+                        assert_eq!(out.bytes()?, get("pending3.bin")?);
+                        println!("packed tail={} pending nv={}", raw.len(), out.point.len());
+                    }
                     println!(
                         "matched trace switch, packed coordinates={}",
                         claim.point.len()
@@ -319,6 +328,56 @@ fn check(
         raw.len(),
         a.width()
     );
+    if matches!(mode, "--tail" | "--check-tail" | "--prefix-tail") {
+        let started = Instant::now();
+        if mode == "--prefix-tail" {
+            let all = tail::prove_all(&x, &cm, &q, &op, words.iter().copied())?;
+            fs::write(dir.join("reduction.bin"), &all.first)?;
+            fs::write(dir.join("fold2.bin"), &all.second)?;
+            fs::write(dir.join("line.bin"), &all.line)?;
+            fs::write(dir.join("tail.bin"), &all.tail)?;
+            let p = reduction::replay(&x, &cm, &q, &all.first)?;
+            let next = certi_akita_direct::second::replay(&x, &cm, &q, &all.first, &all.second)?;
+            let packed = certi_akita_direct::trace_line::replay(
+                &x, &cm, &q, &all.first, &all.second, &all.line,
+            )?;
+            fs::write(dir.join("pending.bin"), p.bytes()?)?;
+            fs::write(dir.join("pending2.bin"), next.bytes()?)?;
+            fs::write(dir.join("trace.bin"), packed.bytes()?)?;
+        }
+        let first = fs::read(dir.join("reduction.bin"))?;
+        let second = fs::read(dir.join("fold2.bin"))?;
+        let line = fs::read(dir.join("line.bin"))?;
+        if mode == "--tail" {
+            let proof = tail::prove(&x, &cm, &q, &first, &second, &line, words.iter().copied())?;
+            fs::write(dir.join("tail.bin"), proof)?;
+        }
+        let proof = fs::read(dir.join("tail.bin"))?;
+        let produced = started.elapsed();
+        let clock = Instant::now();
+        let out = tail::replay(&x, &cm, &q, &first, &second, &line, &proof)?;
+        let replayed = clock.elapsed();
+        let expected = dir.join("pending3.bin");
+        if mode != "--check-tail" {
+            fs::write(&expected, out.bytes()?)?;
+        }
+        assert_eq!(fs::read(expected)?, out.bytes()?);
+        let subtotal = x.profile.heights() + x.arithmetic_size + cm.len()
+            + first.len() + second.len() + line.len() + proof.len();
+        assert!(subtotal < 100000);
+        assert!(tail::replay(&x, &cm, &q, &first, &second, &line, &proof[1..]).is_err());
+        let mut changed = proof.clone();
+        changed[520..528].fill(255);
+        assert!(tail::replay(&x, &cm, &q, &first, &second, &line, &changed).is_err());
+        changed = proof.clone();
+        changed[264..280].copy_from_slice(&Q.to_le_bytes());
+        assert!(tail::replay(&x, &cm, &q, &first, &second, &line, &changed).is_err());
+        println!(
+            "tail={} prefix={} pending_nv={} mode={} produce={:.3?} replay={:.3?} terminal pending",
+            proof.len(), subtotal, out.point.len(), mode, produced, replayed
+        );
+        return Ok(());
+    }
     if matches!(mode, "--line" | "--check-line" | "--prefix") {
         use certi_akita_direct::trace_line;
         if mode == "--prefix" {
@@ -441,7 +500,7 @@ fn check(
 fn main() -> Result<()> {
     let argv: Vec<_> = std::env::args_os().collect();
     if !matches!(argv.len(), 3 | 5) {
-        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff|--handoff-b2|--both|--prefix|--line|--check-line|--fold-two|--check-two CASE]".into());
+        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff|--handoff-b2|--both|--prefix|--line|--check-line|--tail|--check-tail|--prefix-tail|--fold-two|--check-two CASE]".into());
     }
     let mode = if argv.len() == 5 {
         argv[3].to_str().ok_or("invalid operation")?

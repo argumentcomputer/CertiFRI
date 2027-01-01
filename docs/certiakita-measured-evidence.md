@@ -1,5 +1,10 @@
 # Evidence and costs for the pinned direct verifier
 
+The [packed tail extension](certiakita-packed-tail.md) reuses this
+recorded state. It adds a metered comparison for the third commitment
+and a separate row game for the new dimensions. The five comparisons
+in this note concern the prefix through the line.
+
 ## What changed
 
 [Pair.pinned_sound](../Proofs/CryptixProofs/CertiAkita/DirectPairSound.lean)

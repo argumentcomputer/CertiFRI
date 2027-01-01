@@ -79,7 +79,7 @@ fn horner(coef: &[E], x: E) -> E {
     coef.iter().rev().fold(zero(), |a, &v| v + x * a)
 }
 
-fn open(a: Profile, prev: &Pending, wire: &[u8]) -> Result<Claim> {
+pub(crate) fn open(a: Profile, prev: &Pending, wire: &[u8]) -> Result<Claim> {
     if wire.len() != size(a) || prev.point.len() != a.width().ilog2() as usize + 15 {
         return Err("line dimensions".into());
     }
@@ -155,7 +155,7 @@ fn interpolate(mut ys: Vec<E>) -> Vec<E> {
     ys
 }
 
-fn generate(a: Profile, prev: &Pending, src: &[i16]) -> Result<Vec<u8>> {
+pub(crate) fn generate(a: Profile, prev: &Pending, src: &[i16]) -> Result<Vec<u8>> {
     let degree = (size(a) - 4) / 32;
     if prev.point.len() != degree + 1
         || src.len() > 1usize << prev.point.len()

@@ -63,6 +63,7 @@ import Cryptix.CertiAkita.QuadSuccessorTransport
 import Cryptix.CertiAkita.DirectClaimExact
 import Cryptix.CertiAkita.DirectTraceLine
 import Cryptix.CertiAkita.DirectNative
+import Cryptix.CertiAkita.DirectTailReader
 
 /-!
 # CertiAkita

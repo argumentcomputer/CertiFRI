@@ -1,4 +1,4 @@
-import Cryptix.CertiAkita.DirectNative
+import Cryptix.CertiAkita.DirectTailReader
 
 /-!
 # Full-width direct PCS fixture replay
@@ -60,6 +60,28 @@ private def fixtureLayout : Nat → Option Native.Layout
 
 private def flipAt (b : ByteArray) (i : Nat) := b.set! i (b[i]! ^^^ 1)
 
+private def checkTail (dir : System.FilePath) (a : Profile) (c : TraceLine.Claim) : IO Unit := do
+  let raw ← IO.FS.readBinFile (dir / "tail.bin")
+  let some out := Tail.replay? a c raw | throw (IO.userError "packed tail")
+  unless out.bytes == (← IO.FS.readBinFile (dir / "pending3.bin")) &&
+      out.point.length == Tail.variables a do throw (IO.userError "wrong packed tail endpoint")
+  let some setup := QuadSetup.derive? a.capacity | throw (IO.userError "tail setup")
+  let run := fun v (bs : ByteArray) => do
+    let h ← Tail.header? a v (bs.extract 0 Tail.headerBytes)
+    Tail.run? h setup bs
+  let rejects := fun v bs => (run v bs).isNone
+  let some d := Digest64.ofBytes? (flipAt c.session.toBytes 63) | throw (IO.userError "tail session")
+  unless rejects c (raw.push 0) && rejects c (raw.extract 0 (raw.size-1)) &&
+      rejects {c with session := d} raw && rejects {c with value := c.value+1} raw &&
+      rejects {c with sel := ⟨0,0⟩} raw && rejects {c with point := c.point.drop 1} raw &&
+      rejects c (raw.extract 0 8 ++ Fp128.le 16 p ++ raw.extract 24 raw.size) &&
+      rejects c (raw.extract 0 264 ++ Fp128.le 16 p ++ raw.extract 280 raw.size) &&
+      rejects c (raw.extract 0 520 ++ Fp128.le 8 (Tail.maxEnergy a+1) ++ raw.extract 528 raw.size) do
+    throw (IO.userError "packed tail header mutation")
+  for i in [0,8,263,264,519,520,527,528,532,564,596,raw.size-33,raw.size-32,raw.size-1] do
+    unless rejects c (flipAt raw i) do throw (IO.userError s!"accepted damaged tail at {i}")
+  IO.println s!"tail={raw.size} active={Tail.active a} pending={out.point.length} terminal required"
+
 private def checkLine (dir : System.FilePath) (a : Profile) (prev : Reduction.Pending) : IO Unit := do
   let raw ← IO.FS.readBinFile (dir / "line.bin")
   let some q := TraceLine.replay? a prev raw | throw (IO.userError "trace switch")
@@ -73,7 +95,10 @@ private def checkLine (dir : System.FilePath) (a : Profile) (prev : Reduction.Pe
       rejects {prev with value := prev.value+1} raw &&
       rejects prev (Fp128.le 16 p ++ raw.extract 16 raw.size) do
     throw (IO.userError "trace mutation or invalid length")
-  IO.println s!"line={raw.size} coordinates={q.point.length} packed claim pending"
+  if ← (dir / "tail.bin").pathExists then
+    checkTail dir a q
+  else
+    IO.println s!"line={raw.size} coordinates={q.point.length} packed claim pending"
 
 private def checkHandoff (source dir : System.FilePath) (profile : Profile) (live arith : Nat)
     (wide : Bool) :
@@ -84,6 +109,8 @@ private def checkHandoff (source dir : System.FilePath) (profile : Profile) (liv
   let stmt ← read "statement"
   let some b := leaf? key.toBytes (← read "statement.digest64") stmt (← read "claims") |
     throw (IO.userError "statement binding")
+  unless (← (dir / "tail.bin").pathExists) == (← (dir / "pending3.bin").pathExists) do
+    throw (IO.userError "incomplete tail handoff")
   let oldContext ← read "context"
   let heights ← read "heights"
   let x : Input ← if wide then do
@@ -215,7 +242,7 @@ private def testCase (source dir : System.FilePath) (a : Profile) (arith : Nat) 
   (← IO.getStdout).flush
 
 def main (args : List String) : IO Unit := do
-  let a::b::tail := args | throw (IO.userError "CheckDirectOpening SESSION-A OUTPUT [--reduce CASE]")
+  let a::b::tail := args | throw (IO.userError "CheckDirectOpening SESSION-A OUTPUT [--tail CASE]")
   match tail with
   | [] =>
     for (name,profile,arith) in casesV1 do
@@ -229,7 +256,13 @@ def main (args : List String) : IO Unit := do
     let some (_,profile,arith) := casesV1.find? (·.1 == name) | throw (IO.userError "unknown case")
     checkHandoff (System.FilePath.mk a / "v1" / name) (System.FilePath.mk b / name)
       profile (liveV1 name) arith true
+  | ["--tail",name] =>
+    let some (_,profile,arith) := casesV1.find? (·.1 == name) | throw (IO.userError "unknown case")
+    let dir := System.FilePath.mk b / name
+    for file in ["reduction.bin","fold2.bin","line.bin","tail.bin","pending3.bin"] do
+      unless ← (dir / file).pathExists do throw (IO.userError s!"missing {file}")
+    testCase (System.FilePath.mk a / "v1" / name) dir profile arith true
   | ["--reduce",name] =>
     let some (_,profile,arith) := casesV1.find? (·.1 == name) | throw (IO.userError "unknown case")
     testCase (System.FilePath.mk a / "v1" / name) (System.FilePath.mk b / name) profile arith true
-  | _ => throw (IO.userError "expected --handoff-b2, --handoff or --reduce and case name")
+  | _ => throw (IO.userError "expected --handoff-b2, --handoff, --tail or --reduce and case name")

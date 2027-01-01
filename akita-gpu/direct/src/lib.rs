@@ -85,5 +85,8 @@ pub mod second;
 #[path = "../../route/src/bin/akita-quadratic/successor.rs"]
 mod successor;
 pub mod trace_line;
+pub mod tail;
+mod tail_witness;
+mod tail_weights;
 #[path = "../../route/src/bin/akita-quadratic/weights.rs"]
 mod weights;

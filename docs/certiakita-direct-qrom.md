@@ -1,5 +1,15 @@
 # Direct CertiAkita QROM proof status
 
+## New reduction after the line
+
+[Route.pinned and the third commitment](certiakita-packed-tail.md)
+extend the conditional bound through a 1,992 or 2,060 byte message.
+Rust and Lean agree on synthetic A26 and C30 inputs. The third
+evaluation remains pending. The covered oracle term for this extension
+is `(225/16384) ((Q+81)/2^128)²`, plus the explicit computational,
+recovery and disturbance costs. The six native packages and the
+earlier oracle prices below cover the prefix through the line.
+
 ## What a verifier can check today
 
 The v3-p275-b2 handoff contains six real CheckEnv cases. Independent

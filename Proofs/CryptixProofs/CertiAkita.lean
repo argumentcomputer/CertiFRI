@@ -213,9 +213,18 @@ import CryptixProofs.CertiAkita.QuadFoldAudit
 import CryptixProofs.CertiAkita.QuadSuccessorAudit
 import CryptixProofs.CertiAkita.DirectAudit
 import CryptixProofs.CertiAkita.DirectExtractAudit
+import CryptixProofs.CertiAkita.DirectProductAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
+
+`Direct.Product.native_reduction` adds both physical product
+arguments to the joint range and trace bound. It recovers ten
+digit claims from two registered lengths, the first successor
+evaluation and the final packed opening. Matrix identities still
+need coefficient-wise interpretation and computational binding.
+`Direct.Product.Readout.transported` gives a second formulation
+using two actual measured labels and explicit readout errors.
 
 `Direct.Sequential.native_reduction` prices both digit range arguments
 and the trace switch together. The measured packet can be adaptive.

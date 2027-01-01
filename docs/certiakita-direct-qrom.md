@@ -53,54 +53,84 @@ profile, statement, heights and layout. It also verifies that the
 full root query fits the physical oracle address space. The fixture
 digests are conformance pins and confer no release authority.
 
-## Security statement and its limits
+## Joint range, product and line bound
 
-[Sequential.checkEnv_iff](../Proofs/CryptixProofs/CertiAkita/DirectSequenceNative.lean)
-identifies concrete full-width replay with a record of the sequential
-experiment. Its companion `scope` connects that record to the full
-statement, segmented VK label, claims, input context and byte count.
-[execute_blake](../Proofs/CryptixProofs/CertiAkita/DirectSequenceConcrete.lean)
-covers rejection and success, including the byte cap and malformed
-transcripts.
+[Product.native_iff](../Proofs/CryptixProofs/CertiAkita/DirectProductConcrete.lean)
+connects the pinned native reader to the experiment at BLAKE2b-512.
+The reader checks malformed inputs and the byte cap as well as successful
+runs. The probability theorem uses a single random oracle. The adversary
+may make Q coherent queries before selecting a packet. A continuation
+may inspect the outcome, the table and the resulting packed claim.
 
-[Sequential.native_reduction](../Proofs/CryptixProofs/CertiAkita/DirectSequenceNative.lean)
-and [Sequential.reduction](../Proofs/CryptixProofs/CertiAkita/DirectSequenceQrom.lean)
-bound a joint event for a Q-query quantum prover. The covered portions
-are both range samplers, both pairs of range sum-checks and the
-conjugate switch. The bad event on continued runs is an out-of-range
-digit in either registered vector or a false evaluation entering the
-line. Its probability is at most
+[Product.native_reduction](../Proofs/CryptixProofs/CertiAkita/DirectProductJoint.lean)
+bounds a joint event for the externally selected input, on the original
+probability space without conditioning on success.
 
 ```text
-Pr[the required lengths or evaluations fail on the same continued run]
-+ 2⁻¹⁴ × ((Q+81)/2¹²⁸)².
+Pr[continued and Recovered fails]
+  ≤ Pr[continued and Required fails] + (65/16384) × ((Q+81)/2¹²⁸)²
 ```
 
-The required data are the exact registered lengths, five evaluations per
-vector and the final packed evaluation on the second vector. This is
-a reduction to those obligations, with their failure probability
-still explicit. Honest recovery of an array from an adversarial
-commitment has yet to be proved.
+* **Required** checks both registered lengths, the evaluation of the
+  first successor at the first product endpoint and the final packed
+  evaluation of the second successor.
+* **Recovered** includes both digit alphabets, all ten signed lane
+  evaluations, the evaluation entering the line, the packed claim and
+  both lower matrix identities. The ten lane evaluations were premises
+  in the [range and line result](../Proofs/CryptixProofs/CertiAkita/DirectSequenceNative.lean).
+* **Registration** uses a fixed rule per edge indexed by commitment.
+  It may depend on other oracle answers. The rule masks the edge's own
+  range and product regions and the line region. The
+  [ordering proof](../Proofs/CryptixProofs/CertiAkita/DirectProductOrder.lean)
+  and [physical labels](../Proofs/CryptixProofs/CertiAkita/DirectProductLabel.lean)
+  keep this restriction explicit.
 
-The [range program](../Proofs/CryptixProofs/CertiAkita/DirectRangeProgram.lean)
-uses at most 3n+2 calls per edge, including aborts. Counting one line
-draw gives 146 calls for the two A checks or 152 for C on success.
-The calculation uses separate event bounds on the same physical
-oracle. The largest range check uses 80 calls, giving the Q+81 term
-with final adversary readout. That term is not the query count of
-the full verifier.
+The [batch argument](../Proofs/CryptixProofs/CertiAkita/DirectProductBatch.lean)
+uses the actual projected weights. The upper five coefficients are
+the lane discrepancies. The first 1,889 powers yield an identity
+`MatrixHolds` for every batching scalar. Interpreting its coefficients
+as the original matrix and response equations remains a separate step.
 
-The prover may choose the packet after coherent access. A registered
-array is a function of its commitment and answers outside its own
-range region and the line region. The second range input can use all
-first range responses. The line uses both. Exact query separation
-follows from [length framing](../Proofs/CryptixProofs/CertiAkita/DirectRangeFrame.lean),
-[the physical labels](../Proofs/CryptixProofs/CertiAkita/DirectRangeQueries.lean)
-and [the replay order](../Proofs/CryptixProofs/CertiAkita/DirectSequenceOrder.lean).
-The model lets surrounding computations depend on other responses
-and earlier results. The concrete specialization runs the existing
-arithmetic callback and product checks. No security cost for these
-surrounding computations is included in this theorem.
+The range checks and the line cost at most 2⁻¹⁴ times the squared
+factor. Each [product argument](../Proofs/CryptixProofs/CertiAkita/DirectProductQrom.lean)
+costs at most `16 (Q+30)² × 1893/2²⁸⁰ + 58/2⁵¹²`, bounded by 1/512
+times that factor. The [priced calls](../Proofs/CryptixProofs/CertiAkita/DirectProductMeter.lean)
+on success total 199 for A and 207 for C. The shift 81 comes from
+the largest single range check plus readout. The arithmetic callback,
+root, seeds, lane draws, session updates and eventual terminal are
+outside this error accounting.
+
+## From measured outcomes to arrays
+
+[Readout.native_recovery](../Proofs/CryptixProofs/CertiAkita/DirectProductNative.lean)
+records two labels using controlled copies at the same Q. It bounds
+the probability of continuing by the sum of the following terms.
+
+1. Measured outcomes with two identified arrays satisfying the conclusions.
+2. [Local failures](../Proofs/CryptixProofs/CertiAkita/DirectProductRecovery.lean)
+   including weak bounded openings under the shared setup, matching
+   layouts and the two remaining scalar checks.
+3. [Disagreement](certiakita-extract-registry.md) at each commitment
+   key, weighted by the conditional distribution at that key.
+4. The joint oracle term above and [measurement disturbance](certiakita-extract-disturbance.md).
+   With the required prediction guarantees the latter costs at most
+   `2√ε₁ + 2√ε₂`. A separate bound uses the suffix operators.
+
+This theorem quantifies over a readout plan. It supplies no plan with
+small losses. The conditional disagreement formula also needs an
+effective reduction before it can invoke a computational assumption.
+
+The [shared stopping bound](certiakita-extract-repeat.md) uses a single
+allowance of 2dK fresh attempts for eligible width sum K and certified
+gap at least 1/d. One fixed site of width 1,024 needs an allowance of
+2,048d in this bound, down from 25,165,824d. This comparison concerns
+proof allowances only. For two levels the [retained tree](certiakita-extract-tree.md)
+uses at most `1+S+(m+1)R` preparations for m parent lanes, S parent
+attempts and R attempts per expanded branch. It charges child failure
+and incompatibility. The [instruction meter](certiakita-extract-meter.md)
+and [retry accounting](certiakita-extract-attempts.md) include failed
+attempts. The selection rule, reconstruction, callbacks and numerical
+losses still need production instantiations.
 
 ## Remaining release gates
 
@@ -108,11 +138,10 @@ surrounding computations is included in this theorem.
    same commitment with no witness replay. Account for the last edge,
    terminal inner state, trace, response bounds, nonce, aborts and every
    envelope byte. Require one complete packet under the cap.
-2. **Product and fold soundness.** Prove each fast public projection
-   represents all 1,894 affine equations on its actual layout. Price the
-   batching and product draws in the joint QROM. Reduce the ten pending
-   range evaluations and both matrix paths to authenticated openings,
-   retaining any actual disagreement events.
+2. **Fold soundness.** Interpret both lower identities coefficient by
+   coefficient on the actual layouts. Authenticate the first successor
+   evaluation through the second fold. Prove that the recovered rows
+   satisfy the intended commitment, response and compression equations.
 3. **Adversarial registration and extraction.** Construct the registries
    from the hidden multilayer commitments. Account for collapsing,
    shared setup, response and compression paths, readout loss, incompatible

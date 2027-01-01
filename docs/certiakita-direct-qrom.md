@@ -4,9 +4,14 @@
 
 [The fork recovery theorem](certiakita-fork-recovery.md) constructs the
 second carry from measured responses using the actual PLane03 addresses.
-It adds a joint retry controller and charges the original prover and
-controller at separate query counts. It preserves the public wire and
-keeps the remaining observations and computational costs explicit.
+[The measured controller](certiakita-retry-controller.md) realizes the
+joint retry law with B = (1 + R)(Q + 1,592 + L) queries. For B ≤ 2¹²⁸,
+[Control.pinned_metered](../Proofs/CryptixProofs/CertiAkita/DirectControlMetered.lean)
+charges the covered oracle terms, including the family PFold03 scan,
+at most `(B/2^128)² / 6`. Its separate costs include earlier comparisons,
+a full-family matrix scan, readout and decoder failures, overlap and
+finite retries. The finite circuit construction still has very large
+controlled-gate costs. No numerical end-to-end claim follows yet.
 
 ## Recorded readout theorem
 

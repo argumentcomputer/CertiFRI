@@ -220,6 +220,7 @@ import CryptixProofs.CertiAkita.DirectPairAudit
 import CryptixProofs.CertiAkita.DirectTailAudit
 import CryptixProofs.CertiAkita.DirectTailSignAudit
 import CryptixProofs.CertiAkita.DirectForkAudit
+import CryptixProofs.CertiAkita.DirectControlAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

@@ -2,11 +2,12 @@
 
 [The conditional theorem](../Proofs/CryptixProofs/CertiAkita/DirectForkRuntime.lean)
 recovers the **second carry** from neighboring third-fold responses.
+[The measured controller](certiakita-retry-controller.md) now
+realizes its retry law and prices the two causes of disagreement.
 The inputs are measured live cells, the first carry and the third
 readout. Earlier proofs required the measured output to supply the
 second carry as well. This reduction trades that requirement for
-fresh preparations, a controller implementation and explicit loss
-terms. It does not establish the production 128-bit bound.
+fresh preparations and explicit loss terms. It does not establish the production 128-bit bound.
 
 This is a private extraction experiment. The public verifier still
 uses [the same wire](certiakita-packed-tail.md) and produces the same
@@ -99,16 +100,18 @@ are fixed as in the public theorem.
 |---|---:|
 | Admission queries per preparation | 1,592 + L |
 | Preparations including anchor | 1 + R |
-| Conservatively reserved original lane reads | m |
-| Total physical query cap N | (1 + R)(Q + 1,592 + L) + m |
+| Original history bound N | (1 + R)(Q + 1,592 + L) + m |
+| Constructed controller calls B with cached lane answers | (1 + R)(Q + 1,592 + L) |
 | Correction scratch per reused tape | 9,440,749 bits |
 | Additional ticks per corrected query | 18,882,520 |
 
 [The history law](../Proofs/CryptixProofs/CertiAkita/DirectForkBudget.lean)
 sums over the actual failed words and replacement digests. The
 physical reprogramming circuit uses the cached old answers and
-clears its scratch. Every supported history fits N. This result
-does not construct the whole stopping controller.
+clears its scratch. Every supported history fits N. The
+[separate controller construction](certiakita-retry-controller.md)
+retains the original cache and charges actual addressed gates. The
+scratch and tick entries above describe the history correction alone.
 
 Let K be the sum of occupied lane fibers over the measured seed
 partition. This is a property of the acceptance distribution.
@@ -136,7 +139,7 @@ can require many more.
 
 ## Meaning of the combined bound
 
-The new [pinned history theorem](../Proofs/CryptixProofs/CertiAkita/DirectForkRuntime.lean)
+The [pinned history theorem](../Proofs/CryptixProofs/CertiAkita/DirectForkRuntime.lean)
 uses the original public failure event. It assumes the specified
 row limits and CPU implementations, plus a strategy for the retry
 controller. For each fixed oracle, the controller must put at least
@@ -144,8 +147,10 @@ the computed retained mass on every joint output label. That label
 contains the original work word, neighboring digests and work words,
 and the original lane digests. [The output decoder](../Proofs/CryptixProofs/CertiAkita/DirectForkOutput.lean)
 uses these values without additional access to the oracle. This
-controller premise is independent of application truth. It remains
-to be implemented and proved at the requested resource bound.
+controller premise is independent of application truth.
+[Control.pinned_metered](../Proofs/CryptixProofs/CertiAkita/DirectControlMetered.lean)
+constructs a finite controller with a projection from its full work
+register. Its concrete runtime and game limits remain open.
 
 The [two-query-count inequality](../Proofs/CryptixProofs/CertiAkita/DirectForkPrice.lean)
 prices the earlier reductions at the controller's query count.
@@ -163,6 +168,9 @@ digest events, noncanonical anchor data, out-of-range or nonzero
 padded solutions, and the earlier computational games at their
 billed costs. The explicit values of R, K and N matter. These
 coefficients alone provide no end-to-end security level.
+The [newer bound](certiakita-retry-controller.md) charges the
+retained-family row event to a measured game and the PFold03 digest
+event to the shared oracle.
 
 ## CPU controls and release status
 
@@ -188,6 +196,6 @@ measure neither a dense prover nor an adversarial quantum strategy.
 The direct wire still needs its terminal opening. Native field-2
 fixture generation after the trace, production p275 parameter
 approval, recovery through the two earlier folds against arbitrary
-provers, controller realization, the Aiur relation and aggregate
+provers, efficient metered comparisons, the Aiur relation and aggregate
 budget, and complete Route D certification are outstanding. Route B
 privacy remains a separate goal. No F9 tag is enabled by this work.

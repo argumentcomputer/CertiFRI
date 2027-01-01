@@ -1,5 +1,4 @@
 import Cryptix.CertiWHIR.Hop4Air
-import Cryptix.CertiWHIR.Hop3Air
 import CryptixProofs.CertiWHIR.Exec.Ext5AirSound
 
 /-!

@@ -1,4 +1,5 @@
 import CryptixProofs.CertiWHIR.Exec.WhirVerSchedule.Core
+import Cryptix.CertiWHIR.Hop3Air
 
 /-!
 # `WhirVerDag` Specification (`DagSatisfied` & `WhirVerDagSpec`)

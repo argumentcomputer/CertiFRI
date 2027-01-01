@@ -20,3 +20,4 @@ import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3First
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase3Word
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.Phase1Entry
 import CryptixProofs.CertiWHIR.Exec.Hop3Rom.QuintMulLogup
+import CryptixProofs.CertiWHIR.Exec.Hop3PinsSound

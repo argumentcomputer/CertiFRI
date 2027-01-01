@@ -1,0 +1,2402 @@
+import CryptixProofs.CertiWHIR.Qrom.WhirQrom.Common
+
+/-!
+# Generalized `R`-Round WHIR QROM-Q1 Soundness (`2 ≤ R ≤ 6`, All 9 Option D2 Presets)
+
+Full generalized `R`-round + terminal sumcheck causal reduction and 128-bit PQ QROM-Q1
+soundness (with quadratic decay corollaries and strict axiom fences) for transparent and
+ZK WHIR verifiers across `2 ≤ R ≤ 6` (covering locked `R ∈ {4, 5, 6}` presets).
+-/
+
+namespace Cryptix.CertiWHIR.Qrom
+
+open Polynomial Finset Cryptix.CertiFRI Cryptix.CertiFRI.Oracle Cryptix.CertiFRI.P3
+  Cryptix.CertiFRI.P3.V7 Cryptix.CertiFRI.P3.GoldilocksExt5 Cryptix.CertiFRI.Qrom
+  Cryptix.CertiWHIR Cryptix.CertiWHIR.Multilinear Cryptix.CertiWHIR.WhirMCA
+  Cryptix.CertiWHIR.Exec.Refines
+open scoped BigOperators
+
+/-! ## 8. Generalized `R`-Round Causal Reduction & All 9 Option D2 Presets (`2 ≤ R ≤ 6`, locked `R ∈ {5, 6}`) -/
+
+/-- Option D2 generalized QROM contexts (`Hop 4` `R = 5` & `Hop 3` `R ∈ {5, 6}`). -/
+def hop4V7JZkCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4V7JParams .zk, hop4V7JZkWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4Cdhz25ZkCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4Cdhz25Params .zk, hop4Cdhz25ZkWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4V7JTransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4V7JParams .transparent, hop4V7JTransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4Cdhz25TransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4Cdhz25Params .transparent, hop4Cdhz25TransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J1ShB8Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J1ShB8Params, hop3V7J1ShB8WhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4V7JM24TransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4V7JM24TransParams, hop4V7JM24TransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop4Cdhz25M24TransCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop4Cdhz25M24TransParams, hop4Cdhz25M24TransWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J1ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J1ShParams, hop3V7J1ShWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J5ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J5ShParams, hop3V7J5ShWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J5ShB4Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J5ShB4Params, hop3V7J5ShB4WhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J8ShCtx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J8ShParams, hop3V7J8ShWhirLadder.rounds, evalPointArr, targetsArr⟩
+
+def hop3V7J8ShB4Ctx (evalPointArr targetsArr : Array GoldilocksExt5) : WhirQromGenCtx :=
+  ⟨Cryptix.CertiWHIR.hop3V7J8ShB4Params, hop3V7J8ShB4WhirLadder.rounds, evalPointArr, targetsArr⟩
+
+/-- Direct generalized transparent forgery event (`2 ≤ R ≤ 6`, covering locked `R ∈ {4, 5, 6}`
+presets) over `whirOracleOfDbFor ctx.numRounds`. -/
+def WhirForgeTransparentGen {A : Type*} (ctx : WhirQromGenCtx)
+    (proofOf : A → ByteArray) (s : COState A WhirQromX WhirQromY) : Prop :=
+  ∃ root0 : Digest64,
+    proofRoot0 (proofOf s.1) = some root0 ∧
+    Cryptix.CertiWHIR.verifyTransparentMultiWith (whirOracleOfDbFor ctx.numRounds s.2) ctx.p
+      ctx.evalPointArr ctx.targetsArr (proofOf s.1) = true ∧
+    ¬ ExistsValidWhirOpeningTransparent s.2 ctx.p (ctx.rcAt 0) ctx.evalPointArr ctx.targetsArr root0
+
+/-- Direct generalized ZK forgery event (`2 ≤ R ≤ 6`, covering locked `R ∈ {4, 5, 6}`
+presets) over `whirOracleOfDbFor ctx.numRounds`. -/
+def WhirForgeZkGen {A : Type*} (ctx : WhirQromGenCtx)
+    (proofOf : A → ByteArray) (s : COState A WhirQromX WhirQromY) : Prop :=
+  ∃ root0 : Digest64,
+    proofRoot0 (proofOf s.1) = some root0 ∧
+    Cryptix.CertiWHIR.verifyZkMultiWith (whirOracleOfDbFor ctx.numRounds s.2) ctx.p
+      ctx.evalPointArr ctx.targetsArr (proofOf s.1) = true ∧
+    ¬ ExistsValidWhirOpeningZk s.2 ctx.p (ctx.rcAt 0) ctx.evalPointArr ctx.targetsArr root0
+
+/-! ### Generalized Stage Proofs (`R ∈ {4, 5, 6}`) -/
+
+/-- **Generalized Stage 0 (`whirRound0Gen_forward_and_peel`):**
+Aligns Setup `r = 2` and Round `0` (`r = 3..8`) inside `D` for ANY `R ∈ {2..6}`, returning
+`dbRoundEntryGen ctx 1 D (k0.yAbsPow 0) = some e1` and the backward peel to `(P₀, B₀)`. -/
+private theorem whirRound0Gen_forward_and_peel
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) {D : WhirQromX → Option WhirQromY}
+    (hNoBad : ¬ WhirDbBadGen ctx D)
+    {st1 : Digest64} {r1 : R1State} (hr1Db : dbR1OfStGen ctx D st1 = some r1)
+    {ch1 chAfterOod0 chCore : V7Challenger} {cOod0 cCore : TwoCursor}
+    {baseOods : Array (GoldilocksExt5 × GoldilocksExt5)} {combRand claim0 : GoldilocksExt5}
+    {yO00 yO01 y2 : WhirQromY}
+    (hm1 : ChMeta ch1 1 st1 ByteArray.empty)
+    (hoods0 : readOodSamplesWith (whirOracleOfDbFor ctx.numRounds D) cOod0 ch1 2 =
+      some (cCore, chAfterOod0, baseOods))
+    (hbo0 : (baseOods[0]!).1 = r1.ood0Pt0) (hbo1 : (baseOods[1]!).1 = r1.ood0Pt1)
+    (hcomb : sampleChallengeExt5With (whirOracleOfDbFor ctx.numRounds D) chAfterOod0 =
+      some (chCore, combRand))
+    (hDO00 : D (ext5HashKey .whirOod (baseOods[0]!).2) = some yO00)
+    (hDO01 : D (ext5HashKey .whirOod (baseOods[1]!).2) = some yO01)
+    (hD2 : D (absorb2Key 2 st1 (yO00 0) (yO01 0)) = some y2)
+    (hclaim0 : GoldilocksExt5.toModel claim0 =
+      r1.batchedClaimGen ctx +
+      GoldilocksExt5.toModel combRand * GoldilocksExt5.toModel (baseOods[0]!).2 +
+      (GoldilocksExt5.toModel combRand) ^ 2 * GoldilocksExt5.toModel (baseOods[1]!).2)
+    {root0 : Digest64} {batchGamma : GoldilocksExt5} {zookRhoOpt : Option GoldilocksExt5}
+    {foldStartOut : ℕ}
+    (rd0 : WhirInterRoundData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct 0 cCore chCore claim0 root0
+      batchGamma zookRhoOpt (ctx.rcAt 0).numQueries foldStartOut)
+    (k0 : InterRoundKeysInDbGen ctx.numRounds D ctx.pAct 0 2 cCore chCore claim0 root0
+      batchGamma zookRhoOpt (ctx.rcAt 0).numQueries foldStartOut rd0)
+    (hfqAlign : ∀ (i : Fin rd0.queries.size),
+      let idx : Fin (2 ^ ctx.logLeaves0) := ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩
+      let w₀ := dbRound0WordGen ctx D r1
+      let w₁ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[0]!) w₀
+        (cosetRep1 ctx.logDom0 ctx.logLeaves0)
+      let w₂ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[1]!) w₁
+        (cosetRep2 ctx.logDom0 ctx.logLeaves0)
+      let w₃ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+        (cosetRep3 ctx.logDom0 ctx.logLeaves0)
+      GoldilocksExt5.toModel (rd0.foldedQueries[i.val]'(by have := rd0.hfqSz; omega)).2 =
+        w₃ (cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx) ∧
+      GoldilocksExt5.toModel (rd0.foldedQueries[i.val]'(by have := rd0.hfqSz; omega)).1 =
+        cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx) :
+    ∃ (e1 : RoundEntryState ctx.m1) (qPts0 : Fin (ctx.rcAt 0).numQueries → Fp5Model),
+      dbRoundEntryGen ctx 1 D (k0.yAbsPow 0) = some e1 ∧
+      e1.root = rd0.nextRoot ∧
+      e1.claim = GoldilocksExt5.toModel rd0.claimOut ∧
+      e1.wt = whirWeightShift
+        (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!)
+          (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[1]!)
+            (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[0]!)
+              (whirWeight0 (ctx.evalPt3 (by have := hctx.numRoundsGe2; omega))
+                (GoldilocksExt5.toModel combRand)
+                (GoldilocksExt5.toModel (baseOods[0]!).1)
+                (GoldilocksExt5.toModel (baseOods[1]!).1)))))
+        (GoldilocksExt5.toModel rd0.shiftRand)
+        (GoldilocksExt5.toModel (rd0.nextOod[0]!).1)
+        (GoldilocksExt5.toModel (rd0.nextOod[1]!).1) qPts0 ∧
+      (∀ j : Fin (ctx.rcAt 0).numQueries,
+        qPts0 j = GoldilocksExt5.toModel (rd0.foldedQueries[j.val]!).1) ∧
+      rd0.nextOod.size = 2 ∧
+      rd0.foldedQueries.size = (ctx.rcAt 0).numQueries ∧
+      ((∃ P₁ ∈ dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) e1.root,
+          e1.claim = whirClaimSum e1.wt (polyTable ctx.m1 P₁)) →
+        ∃ (P₀ : Fp5Model[X]) (B₀ : Finset Fp5Model),
+          P₀.degree < (ctx.rcAt 0).cert.d ∧
+          B₀ ⊆ cosetDom0 ctx.logDom0 ctx.logLeaves0 ∧
+          (ctx.rcAt 0).cert.thrLo ≤ B₀.card ∧
+          (∀ x ∈ B₀, dbRound0WordGen ctx D r1 x = P₀.eval x) ∧
+          r1.batchedClaimGen ctx = Multilinear.mleEval (polyTable ctx.m0 P₀) ctx.evalPt) := by
+  have hRge2 := hctx.numRoundsGe2
+  have hm1Ge : 1 ≤ ctx.numRounds := by omega
+  have h0Lt : 0 < ctx.numRounds := by omega
+  have h1Lt : 1 < ctx.numRounds := by omega
+  have hNoCol : ¬ DbHasCollision whirObs D := fun h => hNoBad (Or.inl h)
+  have hNoKey : ∀ x y, D x = some y → ¬ whirKeyBadAtGen ctx D x y :=
+    fun x y hx hb => hNoBad (Or.inr ⟨x, y, hx, hb⟩)
+  let H := whirOracleOfDbFor ctx.numRounds D
+  have hood2Act : ctx.pAct.oodSamples = 2 := by
+    unfold WhirQromGenCtx.pAct; cases ctx.p.mode <;> exact hctx.ood2
+  -- === Round 2: baseOods observations + combRand ===
+  obtain ⟨hboSz, chs0_1, _, chs0_2, h010, h020, h02L, _, _, h01st, h02st⟩ :=
+    readOodSamplesWith_extract hoods0
+  have hbo0E : baseOods[0]! = baseOods[0]'(by omega) := getElem!_pos baseOods 0 (by omega)
+  have hbo1E : baseOods[1]! = baseOods[1]'(by omega) := getElem!_pos baseOods 1 (by omega)
+  have hm1_1 : ChMeta (chs0_1 1) 1 st1 ByteArray.empty := by
+    have hfl : chFlushWith H (chs0_1 0) = chs0_1 0 := by rw [h010]; unfold chFlushWith; simp [hm1.2.2.2.2]
+    have hst := h01st 0
+    change sampleChallengeExt5With H (chs0_1 0) = some (chs0_1 1, (baseOods[0]'(by omega)).1) at hst
+    exact sampleChallengeExt5With_meta (by rw [hfl, h010]; exact hm1) hst
+  have hm1_2 : ChMeta (chs0_2 0) 1 st1 ByteArray.empty := by
+    rw [h020]
+    have hfl : chFlushWith H (chs0_1 1) = chs0_1 1 := by unfold chFlushWith; simp [hm1_1.2.2.2.2]
+    have hst := h01st 1
+    change sampleChallengeExt5With H (chs0_1 1) = some (chs0_1 (Fin.last 2), (baseOods[1]'(by omega)).1) at hst
+    exact sampleChallengeExt5With_meta (by rw [hfl]; exact hm1_1) hst
+  have hdO00 : H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty (baseOods[0]!).2) = yO00 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (ext5Bytes_size_le _) hDO00
+  have hdO01 : H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty (baseOods[1]!).2) = yO01 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (ext5Bytes_size_le _) hDO01
+  have hm_ood0_1 : ChMeta (chs0_2 1) 1 st1 (digest64Bytes (yO00 0)) := by
+    have hst0 := (h02st 0).2
+    change chs0_2 1 = observeTaggedWith H (chs0_2 0) .whirOod
+      (GoldilocksExt5.pushBytes ByteArray.empty (baseOods[0]'(by omega)).2) at hst0
+    rw [← hbo0E] at hst0; rw [hst0]; unfold observeTaggedWith; rw [hdO00]
+    exact observeDigest64_meta_empty hm1_2 (yO00 0)
+  have hm_ood0_2 : ChMeta chAfterOod0 1 st1 (digest64PairBytes (yO00 0) (yO01 0)) := by
+    have hst1 := (h02st 1).2
+    change chs0_2 (Fin.last 2) = observeTaggedWith H (chs0_2 1) .whirOod
+      (GoldilocksExt5.pushBytes ByteArray.empty (baseOods[1]'(by omega)).2) at hst1
+    rw [← hbo1E] at hst1; rw [← h02L, hst1]; unfold observeTaggedWith; rw [hdO01]
+    exact observeDigest64_meta_one hm_ood0_1 (yO01 0)
+  obtain ⟨hmFl2, hal2⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_ood0_2
+    (by rw [digest64PairBytes_size]; decide)
+    (isWhirAbsSqzRoundFor_num hRge2 (by decide) (by decide))
+    (absorbMsg_digest64Pair_size_le 2 st1 _ _) hD2
+  have hm2 : ChMeta chCore 2 (y2 0) ByteArray.empty := sampleChallengeExt5With_meta hmFl2 hcomb
+  have hPreO00 := dbPreimageExt5_of_noCol hNoCol hDO00
+  have hPreO01 := dbPreimageExt5_of_noCol hNoCol hDO01
+  have hNoR2 : ¬ whirR2BadAtGen ctx D st1 (digest64PairBytes (yO00 0) (yO01 0)) y2 := fun hbad =>
+    hNoKey _ y2 hD2 (Or.inl ⟨_, 2, st1, digest64PairBytes (yO00 0) (yO01 0), rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inl ⟨rfl, hbad⟩)⟩)
+  have hNoHit2 : ¬ xofHit1 (xofWords fun i : Fin 24 => y2 i.succ)
+      (combRandBad (singleJohnsonList (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+          (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo (dbRound0WordGen ctx D r1))
+        ctx.evalPt (r1.batchedClaimGen ctx)
+        (GoldilocksExt5.toModel r1.ood0Pt0) (GoldilocksExt5.toModel (baseOods[0]!).2)
+        (GoldilocksExt5.toModel r1.ood0Pt1) (GoldilocksExt5.toModel (baseOods[1]!).2)) := fun hh =>
+    hNoR2 ⟨yO00 0, yO01 0, r1, (baseOods[0]!).2, (baseOods[1]!).2,
+      decodeDigest64Pair_eq _ _, hr1Db, hPreO00, hPreO01, hh⟩
+  obtain ⟨p2, x2, hsc2, hNoCombBad'⟩ := xofHit1_not_elim hNoHit2
+  have hcombEq := (sampleChallengeExt5With_eq_of_aligned_some hal2 hsc2 hcomb).1
+  have hNoCombBad : ¬ combRandBad
+      (singleJohnsonList (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+        (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo (dbRound0WordGen ctx D r1))
+      ctx.evalPt (r1.batchedClaimGen ctx)
+      (GoldilocksExt5.toModel r1.ood0Pt0) (GoldilocksExt5.toModel (baseOods[0]!).2)
+      (GoldilocksExt5.toModel r1.ood0Pt1) (GoldilocksExt5.toModel (baseOods[1]!).2)
+      (GoldilocksExt5.toModel combRand) := by rw [hcombEq]; exact hNoCombBad'
+  let r2 : R2State := ⟨r1, (baseOods[0]!).2, (baseOods[1]!).2, combRand⟩
+  have hr2Db : dbR2OfStGen ctx D (y2 0) = some r2 :=
+    dbR2OfStGen_eq (dbAbsorbInfo_of_noCol hNoCol hD2) hr1Db hPreO00 hPreO01 (hcombEq ▸ hsc2)
+  have hr2Cl : r2.claim0Gen ctx = GoldilocksExt5.toModel claim0 := by
+    unfold R2State.claim0Gen; dsimp only [r2]; rw [hclaim0]
+  -- === Rounds 3, 4, 5: 3 sumcheck steps ===
+  obtain ⟨_, hchSc0, hchScL, hsig0, hsigL⟩ := k0.hSc0
+  obtain ⟨_, _, _, hsc0_s, hsc0_e⟩ := k0.hScStep 0
+  obtain ⟨_, _, _, hsc1_s, hsc1_e⟩ := k0.hScStep 1
+  obtain ⟨_, _, _, hsc2_s, hsc2_e⟩ := k0.hScStep 2
+  change sampleChallengeExt5With H
+    (observeTaggedWith H (k0.chsSc 0) .whirSumcheck (encodeSumcheckRound (k0.c0s 0) (k0.c2s 0))) =
+    some (k0.chsSc 1, rd0.roundAlphas[0]!) at hsc0_s
+  change k0.sigmasSc 1 = sumcheckEvalDeg2 (k0.c0s 0)
+    (sumcheckRecoverC1 (k0.sigmasSc 0) (k0.c0s 0) (k0.c2s 0)) (k0.c2s 0) rd0.roundAlphas[0]! at hsc0_e
+  change sampleChallengeExt5With H
+    (observeTaggedWith H (k0.chsSc 1) .whirSumcheck (encodeSumcheckRound (k0.c0s 1) (k0.c2s 1))) =
+    some (k0.chsSc 2, rd0.roundAlphas[1]!) at hsc1_s
+  change k0.sigmasSc 2 = sumcheckEvalDeg2 (k0.c0s 1)
+    (sumcheckRecoverC1 (k0.sigmasSc 1) (k0.c0s 1) (k0.c2s 1)) (k0.c2s 1) rd0.roundAlphas[1]! at hsc1_e
+  change sampleChallengeExt5With H
+    (observeTaggedWith H (k0.chsSc 2) .whirSumcheck (encodeSumcheckRound (k0.c0s 2) (k0.c2s 2))) =
+    some (k0.chsSc (Fin.last 3), rd0.roundAlphas[2]!) at hsc2_s
+  change k0.sigmasSc (Fin.last 3) = sumcheckEvalDeg2 (k0.c0s 2)
+    (sumcheckRecoverC1 (k0.sigmasSc 2) (k0.c0s 2) (k0.c2s 2)) (k0.c2s 2) rd0.roundAlphas[2]! at hsc2_e
+  rw [hchSc0] at hsc0_s; rw [hsig0] at hsc0_e
+  let w₀ := dbRound0WordGen ctx D r1
+  let L₀ := singleJohnsonList (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+    (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo w₀
+  let wt0 := whirWeight0 (ctx.evalPt3 hm1Ge) (GoldilocksExt5.toModel combRand)
+    (GoldilocksExt5.toModel r1.ood0Pt0) (GoldilocksExt5.toModel r1.ood0Pt1)
+  -- Round 3
+  obtain ⟨yS0, y3, hDS0, hDA3, hm3⟩ := k0.hScDb 0
+  change D (absorb1Key 3 (k0.chsSc 0).state (yS0 0)) = some y3 at hDA3
+  change ChMeta (k0.chsSc 1) 3 (y3 0) ByteArray.empty at hm3
+  rw [hchSc0, hm2.2.2.2.1] at hDA3
+  have hdS0 : H.hashBytes .whirSumcheck (encodeSumcheckRound (k0.c0s 0) (k0.c2s 0)) = yS0 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDS0
+  have hPreS0 := dbPreimageSc_of_noCol hNoCol hDS0
+  have hm_sc0 : ChMeta (observeTaggedWith H chCore .whirSumcheck (encodeSumcheckRound (k0.c0s 0) (k0.c2s 0)))
+      2 (y2 0) (digest64Bytes (yS0 0)) := by
+    unfold observeTaggedWith; rw [hdS0]; exact observeDigest64_meta_empty hm2 (yS0 0)
+  obtain ⟨_, hal3⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_sc0
+    (by rw [digest64Bytes_size]; decide)
+    (isWhirAbsSqzRoundFor_num hRge2 (by decide) (by decide))
+    (absorbMsg_digest64_size_le 3 _ _) hDA3
+  have hNoR3 : ¬ whirR3BadAtGen ctx D (y2 0) (digest64Bytes (yS0 0)) y3 := fun hb =>
+    hNoKey _ y3 hDA3 (Or.inl ⟨_, 3, y2 0, digest64Bytes (yS0 0), rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inr (Or.inl ⟨rfl, hb⟩))⟩)
+  have hNoHit3 : ¬ xofHit1 (xofWords fun i : Fin 24 => y3 i.succ) fun α0M =>
+      lineFoldMcaBad (cosetDom1 ctx.logDom0 ctx.logLeaves0)
+        ((ctx.rcAt 0).cert.d / 2) (((ctx.rcAt 0).cert.thrLo + 2 ^ 1 - 1) / 2 ^ 1)
+        (evenWord w₀ (cosetRep1 ctx.logDom0 ctx.logLeaves0))
+        (oddWord w₀ (cosetRep1 ctx.logDom0 ctx.logLeaves0)) α0M ∨
+      scStepBad (m := ctx.m1 + 2) L₀ (fun P => polyTable (ctx.m1 + 3) P) wt0
+        (r2.claim0Gen ctx) (GoldilocksExt5.toModel (k0.c0s 0)) (GoldilocksExt5.toModel (k0.c2s 0)) α0M :=
+    fun hh => hNoR3 ⟨hm1Ge, yS0 0, r2, k0.c0s 0, k0.c2s 0, decodeDigest64_digest64Bytes _, hr2Db, hPreS0, hh⟩
+  obtain ⟨p3, x3, hsc3, hNoBad3'⟩ := xofHit1_not_elim hNoHit3
+  have hα0Eq := (sampleChallengeExt5With_eq_of_aligned_some hal3 hsc3 hsc0_s).1
+  have hNoBad3 : ¬ (lineFoldMcaBad (cosetDom1 ctx.logDom0 ctx.logLeaves0)
+        ((ctx.rcAt 0).cert.d / 2) (((ctx.rcAt 0).cert.thrLo + 1) / 2)
+        (evenWord w₀ (cosetRep1 ctx.logDom0 ctx.logLeaves0))
+        (oddWord w₀ (cosetRep1 ctx.logDom0 ctx.logLeaves0))
+        (GoldilocksExt5.toModel rd0.roundAlphas[0]!) ∨
+      scStepBad (m := ctx.m1 + 2) L₀ (fun P => polyTable (ctx.m1 + 3) P) wt0
+        (r2.claim0Gen ctx) (GoldilocksExt5.toModel (k0.c0s 0)) (GoldilocksExt5.toModel (k0.c2s 0))
+        (GoldilocksExt5.toModel rd0.roundAlphas[0]!)) := by
+    have : ((ctx.rcAt 0).cert.thrLo + 2 ^ 1 - 1) / 2 ^ 1 = ((ctx.rcAt 0).cert.thrLo + 1) / 2 := by omega
+    rw [← this, hα0Eq]; exact hNoBad3'
+  let r3 : R3State := ⟨r2, k0.c0s 0, k0.c2s 0, rd0.roundAlphas[0]!⟩
+  have hr3Db : dbR3OfStGen ctx D (y3 0) = some r3 :=
+    dbR3OfStGen_eq (dbAbsorbInfo_of_noCol hNoCol hDA3) hr2Db hPreS0 (hα0Eq ▸ hsc3)
+  have hr3Cl : r3.claim1Gen ctx = GoldilocksExt5.toModel (k0.sigmasSc 1) := by
+    unfold R3State.claim1Gen; dsimp only [r3]; rw [hr2Cl, hsc0_e, sumcheckEvalDeg2_refines]
+  -- Round 4
+  obtain ⟨yS1, y4, hDS1, hDA4, hm4⟩ := k0.hScDb 1
+  change D (absorb1Key 4 (k0.chsSc 1).state (yS1 0)) = some y4 at hDA4
+  change ChMeta (k0.chsSc 2) 4 (y4 0) ByteArray.empty at hm4
+  rw [hm3.2.2.2.1] at hDA4
+  have hdS1 : H.hashBytes .whirSumcheck (encodeSumcheckRound (k0.c0s 1) (k0.c2s 1)) = yS1 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDS1
+  have hPreS1 := dbPreimageSc_of_noCol hNoCol hDS1
+  have hm_sc1 : ChMeta (observeTaggedWith H (k0.chsSc 1) .whirSumcheck (encodeSumcheckRound (k0.c0s 1) (k0.c2s 1)))
+      3 (y3 0) (digest64Bytes (yS1 0)) := by
+    unfold observeTaggedWith; rw [hdS1]; exact observeDigest64_meta_empty hm3 (yS1 0)
+  obtain ⟨_, hal4⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_sc1
+    (by rw [digest64Bytes_size]; decide)
+    (isWhirAbsSqzRoundFor_num hRge2 (by decide) (by decide))
+    (absorbMsg_digest64_size_le 4 _ _) hDA4
+  have hNoR4 : ¬ whirR4BadAtGen ctx D (y3 0) (digest64Bytes (yS1 0)) y4 := fun hb =>
+    hNoKey _ y4 hDA4 (Or.inl ⟨_, 4, y3 0, digest64Bytes (yS1 0), rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hb⟩)))⟩)
+  let α0M := GoldilocksExt5.toModel rd0.roundAlphas[0]!
+  let w₁ := foldWordStep α0M w₀ (cosetRep1 ctx.logDom0 ctx.logLeaves0)
+  let wt1 := foldFirst α0M wt0
+  have hNoHit4 : ¬ xofHit1 (xofWords fun i : Fin 24 => y4 i.succ) fun α1M =>
+      lineFoldMcaBad (cosetDom2 ctx.logDom0 ctx.logLeaves0)
+        ((ctx.rcAt 0).cert.d / 4) (((ctx.rcAt 0).cert.thrLo + 2 ^ 2 - 1) / 2 ^ 2)
+        (evenWord w₁ (cosetRep2 ctx.logDom0 ctx.logLeaves0))
+        (oddWord w₁ (cosetRep2 ctx.logDom0 ctx.logLeaves0)) α1M ∨
+      scStepBad (m := ctx.m1 + 1) L₀ (fun P => foldFirst α0M (polyTable (ctx.m1 + 3) P)) wt1
+        (r3.claim1Gen ctx) (GoldilocksExt5.toModel (k0.c0s 1)) (GoldilocksExt5.toModel (k0.c2s 1)) α1M :=
+    fun hh => hNoR4 ⟨hm1Ge, yS1 0, r3, k0.c0s 1, k0.c2s 1, decodeDigest64_digest64Bytes _, hr3Db, hPreS1, hh⟩
+  obtain ⟨p4, x4, hsc4, hNoBad4'⟩ := xofHit1_not_elim hNoHit4
+  have hα1Eq := (sampleChallengeExt5With_eq_of_aligned_some hal4 hsc4 hsc1_s).1
+  have hNoBad4 : ¬ (lineFoldMcaBad (cosetDom2 ctx.logDom0 ctx.logLeaves0)
+        ((ctx.rcAt 0).cert.d / 4) (((ctx.rcAt 0).cert.thrLo + 3) / 4)
+        (evenWord w₁ (cosetRep2 ctx.logDom0 ctx.logLeaves0))
+        (oddWord w₁ (cosetRep2 ctx.logDom0 ctx.logLeaves0))
+        (GoldilocksExt5.toModel rd0.roundAlphas[1]!) ∨
+      scStepBad (m := ctx.m1 + 1) L₀ (fun P => foldFirst α0M (polyTable (ctx.m1 + 3) P)) wt1
+        (r3.claim1Gen ctx) (GoldilocksExt5.toModel (k0.c0s 1)) (GoldilocksExt5.toModel (k0.c2s 1))
+        (GoldilocksExt5.toModel rd0.roundAlphas[1]!)) := by
+    have : ((ctx.rcAt 0).cert.thrLo + 2 ^ 2 - 1) / 2 ^ 2 = ((ctx.rcAt 0).cert.thrLo + 3) / 4 := by omega
+    rw [← this, hα1Eq]; exact hNoBad4'
+  let r4 : R4State := ⟨r3, k0.c0s 1, k0.c2s 1, rd0.roundAlphas[1]!⟩
+  have hr4Db : dbR4OfStGen ctx D (y4 0) = some r4 :=
+    dbR4OfStGen_eq (dbAbsorbInfo_of_noCol hNoCol hDA4) hr3Db hPreS1 (hα1Eq ▸ hsc4)
+  have hr4Cl : r4.claim2Gen ctx = GoldilocksExt5.toModel (k0.sigmasSc 2) := by
+    unfold R4State.claim2Gen; dsimp only [r4]; rw [hr3Cl, hsc1_e, sumcheckEvalDeg2_refines]
+  -- Round 5
+  obtain ⟨yS2, y5, hDS2, hDA5, hm5'⟩ := k0.hScDb 2
+  change D (absorb1Key 5 (k0.chsSc 2).state (yS2 0)) = some y5 at hDA5
+  change ChMeta (k0.chsSc (Fin.last 3)) 5 (y5 0) ByteArray.empty at hm5'
+  rw [hm4.2.2.2.1] at hDA5
+  have hm5 : ChMeta rd0.t1 5 (y5 0) ByteArray.empty := by rwa [← hchScL]
+  have hdS2 : H.hashBytes .whirSumcheck (encodeSumcheckRound (k0.c0s 2) (k0.c2s 2)) = yS2 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDS2
+  have hPreS2 := dbPreimageSc_of_noCol hNoCol hDS2
+  have hm_sc2 : ChMeta (observeTaggedWith H (k0.chsSc 2) .whirSumcheck (encodeSumcheckRound (k0.c0s 2) (k0.c2s 2)))
+      4 (y4 0) (digest64Bytes (yS2 0)) := by
+    unfold observeTaggedWith; rw [hdS2]; exact observeDigest64_meta_empty hm4 (yS2 0)
+  obtain ⟨_, hal5⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_sc2
+    (by rw [digest64Bytes_size]; decide)
+    (isWhirAbsSqzRoundFor_num hRge2 (by decide) (by decide))
+    (absorbMsg_digest64_size_le 5 _ _) hDA5
+  have hNoR5 : ¬ whirR5BadAtGen ctx D (y4 0) (digest64Bytes (yS2 0)) y5 := fun hb =>
+    hNoKey _ y5 hDA5 (Or.inl ⟨_, 5, y4 0, digest64Bytes (yS2 0), rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hb⟩))))⟩)
+  let α1M := GoldilocksExt5.toModel rd0.roundAlphas[1]!
+  let w₂ := foldWordStep α1M w₁ (cosetRep2 ctx.logDom0 ctx.logLeaves0)
+  let wt2 := foldFirst α1M wt1
+  have hNoHit5 : ¬ xofHit1 (xofWords fun i : Fin 24 => y5 i.succ) fun α2M =>
+      lineFoldMcaBad (cosetDom3 ctx.logDom0 ctx.logLeaves0)
+        ((ctx.rcAt 0).cert.d / 8) (((ctx.rcAt 0).cert.thrLo + 2 ^ 3 - 1) / 2 ^ 3)
+        (evenWord w₂ (cosetRep3 ctx.logDom0 ctx.logLeaves0))
+        (oddWord w₂ (cosetRep3 ctx.logDom0 ctx.logLeaves0)) α2M ∨
+      scStepBad (m := ctx.m1) L₀ (fun P => foldFirst α1M (foldFirst α0M (polyTable (ctx.m1 + 3) P))) wt2
+        (r4.claim2Gen ctx) (GoldilocksExt5.toModel (k0.c0s 2)) (GoldilocksExt5.toModel (k0.c2s 2)) α2M :=
+    fun hh => hNoR5 ⟨hm1Ge, yS2 0, r4, k0.c0s 2, k0.c2s 2, decodeDigest64_digest64Bytes _, hr4Db, hPreS2, hh⟩
+  obtain ⟨p5, x5, hsc5, hNoBad5'⟩ := xofHit1_not_elim hNoHit5
+  have hα2Eq := (sampleChallengeExt5With_eq_of_aligned_some hal5 hsc5 hsc2_s).1
+  have hNoBad5 : ¬ (lineFoldMcaBad (cosetDom3 ctx.logDom0 ctx.logLeaves0)
+        ((ctx.rcAt 0).cert.d / 8) (((ctx.rcAt 0).cert.thrLo + 7) / 8)
+        (evenWord w₂ (cosetRep3 ctx.logDom0 ctx.logLeaves0))
+        (oddWord w₂ (cosetRep3 ctx.logDom0 ctx.logLeaves0))
+        (GoldilocksExt5.toModel rd0.roundAlphas[2]!) ∨
+      scStepBad (m := ctx.m1) L₀
+        (fun P => foldFirst α1M (foldFirst α0M (polyTable (ctx.m1 + 3) P))) wt2
+        (r4.claim2Gen ctx) (GoldilocksExt5.toModel (k0.c0s 2)) (GoldilocksExt5.toModel (k0.c2s 2))
+        (GoldilocksExt5.toModel rd0.roundAlphas[2]!)) := by
+    have : ((ctx.rcAt 0).cert.thrLo + 2 ^ 3 - 1) / 2 ^ 3 = ((ctx.rcAt 0).cert.thrLo + 7) / 8 := by omega
+    rw [← this, hα2Eq]; exact hNoBad5'
+  let r5 : R5State := ⟨r4, k0.c0s 2, k0.c2s 2, rd0.roundAlphas[2]!⟩
+  have hr5Db : dbR5OfStGen ctx D (y5 0) = some r5 :=
+    dbR5OfStGen_eq (dbAbsorbInfo_of_noCol hNoCol hDA5) hr4Db hPreS2 (hα2Eq ▸ hsc5)
+  have hr5Cl : r5.claim3Gen ctx = GoldilocksExt5.toModel rd0.claim1 := by
+    unfold R5State.claim3Gen; dsimp only [r5]
+    rw [hr4Cl, ← hsigL, hsc2_e, sumcheckEvalDeg2_refines]
+  -- === Round 6: nextRoot + nextOod pts ===
+  have hoods1 : readOodSamplesWith H rd0.c2 (rd0.t1.observeDigest64 rd0.nextRoot) 2 =
+      some (rd0.c3, rd0.t3, rd0.nextOod) := by rw [← hood2Act]; exact rd0.hoods
+  obtain ⟨ho1Sz, chs1_1, _, chs1_2, h110, h120, h12L, _, _, h11st, h12st⟩ :=
+    readOodSamplesWith_extract hoods1
+  have ho10E : rd0.nextOod[0]! = rd0.nextOod[0]'(by omega) := getElem!_pos rd0.nextOod 0 (by omega)
+  have ho11E : rd0.nextOod[1]! = rd0.nextOod[1]'(by omega) := getElem!_pos rd0.nextOod 1 (by omega)
+  have hDRoot : D (absorb1Key 6 (y5 0) rd0.nextRoot) = some k0.yRoot := by
+    have h := k0.hRootDb; rw [hm5.2.2.2.1] at h; exact h
+  have hm_r1 : ChMeta (chs1_1 0) 5 (y5 0) (digest64Bytes rd0.nextRoot) := by
+    rw [h110]; exact observeDigest64_meta_empty hm5 rd0.nextRoot
+  obtain ⟨hmFl6, hal6⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_r1
+    (by rw [digest64Bytes_size]; decide)
+    (isWhirAbsSqzRoundFor_num hRge2 (by decide) (by decide))
+    (absorbMsg_digest64_size_le 6 _ _) hDRoot
+  have hNoR6 : ¬ whirR6BadAtGen ctx D (digest64Bytes rd0.nextRoot) k0.yRoot := fun hb =>
+    hNoKey _ k0.yRoot hDRoot (Or.inl ⟨_, 6, y5 0, digest64Bytes rd0.nextRoot, rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hb⟩)))))⟩)
+  have hNoHit6 : ¬ xofHit2 (xofWords fun i : Fin 24 => k0.yRoot i.succ)
+      (fun z0 => ∃ P₁ ∈ dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) rd0.nextRoot,
+        ∃ P₂ ∈ dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) rd0.nextRoot, P₁ ≠ P₂ ∧ P₁.eval z0 = P₂.eval z0)
+      (fun _ _ => False) := fun hh =>
+    hNoR6 ⟨rd0.nextRoot, decodeDigest64_digest64Bytes _, hh⟩
+  obtain ⟨p6a, z10', p6b, z11', hsc6a, hsc6c, hsc6, hNoOod1Col, _⟩ := xofHit2_not_elim hNoHit6
+  have hs10 := h11st 0
+  change sampleChallengeExt5With H (chs1_1 0) = some (chs1_1 1, (rd0.nextOod[0]'(by omega)).1) at hs10
+  rw [← ho10E] at hs10
+  obtain ⟨hz10Eq, hal6b⟩ := sampleChallengeExt5With_eq_of_aligned_some hal6 hsc6a hs10
+  have hfl6_1 : chFlushWith H (chs1_1 1) = chs1_1 1 := by
+    have hm6a := sampleChallengeExt5With_meta hmFl6 hs10
+    unfold chFlushWith; simp [hm6a.2.2.2.2]
+  have hs11 := h11st 1
+  change sampleChallengeExt5With H (chs1_1 1) = some (chs1_1 (Fin.last 2), (rd0.nextOod[1]'(by omega)).1) at hs11
+  rw [← ho11E] at hs11
+  have hz11Eq := (sampleChallengeExt5With_eq_of_aligned_some (by rwa [hfl6_1]) hsc6c hs11).1
+  have hOod1Uniq : ∀ P₁ ∈ dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) rd0.nextRoot,
+      ∀ P₂ ∈ dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) rd0.nextRoot,
+        P₁.eval (GoldilocksExt5.toModel (rd0.nextOod[0]!).1) =
+          P₂.eval (GoldilocksExt5.toModel (rd0.nextOod[0]!).1) → P₁ = P₂ := by
+    intro P₁ hP₁ P₂ hP₂ hev; by_contra hne
+    exact hNoOod1Col ⟨P₁, hP₁, P₂, hP₂, hne, by rw [← hz10Eq]; exact hev⟩
+  let r6 : R6State := ⟨r5, rd0.nextRoot, (rd0.nextOod[0]!).1, (rd0.nextOod[1]!).1⟩
+  have hr6Db : dbR6OfStGen ctx D (k0.yRoot 0) = some r6 :=
+    dbR6OfStGen_eq (dbAbsorbInfo_of_noCol hNoCol hDRoot) hr5Db (hz10Eq ▸ hz11Eq ▸ hsc6)
+  have hm6_1 : ChMeta (chs1_1 1) 6 (k0.yRoot 0) ByteArray.empty :=
+    sampleChallengeExt5With_meta hmFl6 hs10
+  have hm6_2 : ChMeta (chs1_2 0) 6 (k0.yRoot 0) ByteArray.empty := by
+    rw [h120]; exact sampleChallengeExt5With_meta (by rw [hfl6_1]; exact hm6_1) hs11
+  -- === Round 7 & 8: nextOod vals + PoW + queries + shiftRand ===
+  have hdO10 : H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty (rd0.nextOod[0]!).2) = k0.yOod0 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (ext5Bytes_size_le _) k0.hOod0Db
+  have hdO11 : H.hashBytes .whirOod (GoldilocksExt5.pushBytes ByteArray.empty (rd0.nextOod[1]!).2) = k0.yOod1 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (ext5Bytes_size_le _) k0.hOod1Db
+  have hPreO10 := dbPreimageExt5_of_noCol hNoCol k0.hOod0Db
+  have hPreO11 := dbPreimageExt5_of_noCol hNoCol k0.hOod1Db
+  have hm_ood1_1 : ChMeta (chs1_2 1) 6 (k0.yRoot 0) (digest64Bytes (k0.yOod0 0)) := by
+    have hst0 := (h12st 0).2
+    change chs1_2 1 = observeTaggedWith H (chs1_2 0) .whirOod
+      (GoldilocksExt5.pushBytes ByteArray.empty (rd0.nextOod[0]'(by omega)).2) at hst0
+    rw [← ho10E] at hst0; rw [hst0]; unfold observeTaggedWith; rw [hdO10]
+    exact observeDigest64_meta_empty hm6_2 (k0.yOod0 0)
+  have hm_ood1_2 : ChMeta rd0.t3 6 (k0.yRoot 0) (digest64PairBytes (k0.yOod0 0) (k0.yOod1 0)) := by
+    have hst1 := (h12st 1).2
+    change chs1_2 (Fin.last 2) = observeTaggedWith H (chs1_2 1) .whirOod
+      (GoldilocksExt5.pushBytes ByteArray.empty (rd0.nextOod[1]'(by omega)).2) at hst1
+    rw [← ho11E] at hst1; rw [← h12L, hst1]; unfold observeTaggedWith; rw [hdO11]
+    exact observeDigest64_meta_one hm_ood1_1 (k0.yOod1 0)
+  obtain ⟨hmFl7, _, _, _⟩ := chFlushWith_meta_for (R := ctx.numRounds) hm_ood1_2
+    (by rw [digest64PairBytes_size]; decide)
+    (absorbMsg_digest64Pair_size_le 7 _ _ _) k0.hFlDb
+  have hdPowEq : H.hashBytes .whirPow (powMsg k0.nonce.val (k0.yFl 0)) = k0.yPow 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (powMsg_size_le _ _) k0.hPowDb
+  have hpowUnp : k0.tPow = chFlushWith H rd0.t3 ∧ k0.dPow = k0.yPow 0 :=
+    powDigestWith_unp k0.hPowExt.2.1 hmFl7.2.2.2.1 hdPowEq
+  have hm_t4 : ChMeta rd0.t4 7 (k0.yFl 0) (digest64Bytes (k0.yPow 0)) := by
+    rw [k0.hPowExt.2.2.2, hpowUnp.1, hpowUnp.2]; exact observeDigest64_meta_empty hmFl7 (k0.yPow 0)
+  obtain ⟨_, hal8⟩ := chFlushWith_aligned_pow_for (R := ctx.numRounds) hNoCol hm_t4
+    (isWhirPowRoundFor_eight hRge2) k0.hAbsPowDb k0.hPowDb rfl
+  have hq0Bound : (ctx.rcAt 0).numQueries + 60 ≤ 192 := hctx.qBound 0 h0Lt
+  have hq0Le192 : (ctx.rcAt 0).numQueries ≤ 192 := by omega
+  obtain ⟨halAfterQ, hqSz, hqVal⟩ :=
+    sampleQueryIndicesWith_eq_of_aligned_flush hal8 (hctx.qPos 0 h0Lt) hq0Le192 rd0.hqs
+  let r7 : R7State := ⟨r6, (rd0.nextOod[0]!).2, (rd0.nextOod[1]!).2⟩
+  have hAbs7 := dbAbsorbInfo_of_noCol hNoCol k0.hFlDb
+  have hr7Db : dbR7OfStGen ctx D (k0.yFl 0) = some r7 :=
+    dbR7OfStGen_eq hAbs7 hr6Db hPreO10 hPreO11
+  have hNoPow : ¬ whirPow0BadAtGen ctx D (k0.yFl 0) k0.yPow := fun hb =>
+    hNoKey _ k0.yPow k0.hPowDb (Or.inr ⟨_, k0.nonce.val, k0.yFl 0, rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodePowMsg_powMsg],
+      ⟨_, hAbs7, Or.inl ⟨rfl, hb⟩⟩⟩)
+  have hlogLt : ctx.logLeaves0 < 64 := by
+    have := hctx.domEq 0 h0Lt; have := hctx.domLe32 0 h0Lt; change ctx.logLeavesAt 0 < 64; omega
+  let wsPow := xofWords fun i : Fin 24 => k0.yPow i.succ
+  let qIdx : Fin (ctx.rcAt 0).numQueries → Fin (2 ^ ctx.logLeaves0) := fun j =>
+    ⟨maskQueryWord ctx.logLeaves0 (wsPow ⟨j.val, by omega⟩), maskQueryWord_lt hlogLt _⟩
+  let qPts0 : Fin (ctx.rcAt 0).numQueries → Fp5Model := fun j =>
+    cosetDom3Pt ctx.logDom0 ctx.logLeaves0 (qIdx j)
+  have hqIdxEq : ∀ j : Fin (ctx.rcAt 0).numQueries,
+      (⟨rd0.queries[j.val]'(by omega), k0.hOpenExt.2.1 j.val (by omega)⟩ : Fin (2 ^ ctx.logLeaves0)) =
+        qIdx j := fun j => Fin.ext (hqVal j)
+  have hNoPowBody : ¬ ((checkPowDigest (ctx.rcAt 0).qpow (k0.yPow 0) = true ∧
+      ∀ j : Fin (ctx.rcAt 0).numQueries, qIdx j ∈ r8BadQuerySetGen ctx D r7) ∨
+    xofHitAt wsPow (ctx.rcAt 0).numQueries fun srM =>
+      let w₃ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+        (cosetRep3 ctx.logDom0 ctx.logLeaves0)
+      shiftBatchBad (dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) rd0.nextRoot)
+        (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!) wt2) (r5.claim3Gen ctx)
+        (GoldilocksExt5.toModel (rd0.nextOod[0]!).1) (GoldilocksExt5.toModel (rd0.nextOod[0]!).2)
+        (GoldilocksExt5.toModel (rd0.nextOod[1]!).1) (GoldilocksExt5.toModel (rd0.nextOod[1]!).2)
+        qPts0 (fun j => w₃ (qPts0 j)) srM) := fun hb =>
+    hNoPow ⟨hm1Ge, hlogLt, hq0Bound, r7, hr7Db, hb⟩
+  have hpowChk0 : checkPowDigest (ctx.rcAt 0).qpow (k0.yPow 0) = true := by
+    have h1 := k0.hPowExt.2.2.1; rw [hctx.qpowEq 0 h0Lt, hpowUnp.2] at h1; exact h1
+  have hNotAllInB : ¬ ∀ j : Fin (ctx.rcAt 0).numQueries, qIdx j ∈ r8BadQuerySetGen ctx D r7 := fun hall =>
+    hNoPowBody (Or.inl ⟨hpowChk0, hall⟩)
+  have hflT5 : chFlushWith H rd0.t5 = rd0.t5 := by unfold chFlushWith; simp [halAfterQ.1]
+  obtain ⟨p8, x8, hsc8, hNoShift'⟩ := xofHitAt_not_elim (fun hh => hNoPowBody (Or.inr hh))
+  have hsrEq := (sampleChallengeExt5With_eq_of_aligned_some (by rwa [hflT5]) hsc8 rd0.hshift).1
+  have hNoShift : ¬ shiftBatchBad (dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) rd0.nextRoot)
+      (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!) wt2) (r5.claim3Gen ctx)
+      (GoldilocksExt5.toModel (rd0.nextOod[0]!).1) (GoldilocksExt5.toModel (rd0.nextOod[0]!).2)
+      (GoldilocksExt5.toModel (rd0.nextOod[1]!).1) (GoldilocksExt5.toModel (rd0.nextOod[1]!).2)
+      qPts0
+      (fun j => foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+        (cosetRep3 ctx.logDom0 ctx.logLeaves0) (qPts0 j))
+      (GoldilocksExt5.toModel rd0.shiftRand) := by rw [hsrEq]; exact hNoShift'
+  have hR8Eq := dbR8EntryGen_eq hm1Ge hlogLt hq0Bound (dbAbsorbInfo_of_noCol hNoCol k0.hAbsPowDb) hr7Db
+    (dbPowInfo_of_noCol hNoCol k0.hPowDb) (hsrEq ▸ hsc8)
+  have hclOutEq : GoldilocksExt5.toModel rd0.claimOut =
+      r5.claim3Gen ctx +
+      GoldilocksExt5.toModel rd0.shiftRand * GoldilocksExt5.toModel (rd0.nextOod[0]!).2 +
+      (GoldilocksExt5.toModel rd0.shiftRand) ^ 2 * GoldilocksExt5.toModel (rd0.nextOod[1]!).2 +
+      ∑ j : Fin (ctx.rcAt 0).numQueries,
+        (GoldilocksExt5.toModel rd0.shiftRand) ^ (3 + j.val) *
+          foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+            (cosetRep3 ctx.logDom0 ctx.logLeaves0) (qPts0 j) := by
+    rw [rd0.hclOut, ← hr5Cl]
+    have ho1Sum : ∑ i : Fin rd0.nextOod.size,
+        (GoldilocksExt5.toModel rd0.shiftRand) ^ (1 + i.val) * GoldilocksExt5.toModel rd0.nextOod[i.val].2 =
+        GoldilocksExt5.toModel rd0.shiftRand * GoldilocksExt5.toModel (rd0.nextOod[0]!).2 +
+        (GoldilocksExt5.toModel rd0.shiftRand) ^ 2 * GoldilocksExt5.toModel (rd0.nextOod[1]!).2 := by
+      rw [← Equiv.sum_comp (finCongr ho1Sz.symm), Fin.sum_univ_two]
+      simp only [finCongr_apply, Fin.val_cast, Fin.val_zero, Fin.val_one, add_zero, pow_one, ho10E, ho11E]
+    have hfqSum : ∑ j : Fin rd0.foldedQueries.size,
+        (GoldilocksExt5.toModel rd0.shiftRand) ^ (1 + rd0.nextOod.size + j.val) *
+          GoldilocksExt5.toModel rd0.foldedQueries[j.val].2 =
+        ∑ j : Fin (ctx.rcAt 0).numQueries,
+          (GoldilocksExt5.toModel rd0.shiftRand) ^ (3 + j.val) *
+            foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+              (cosetRep3 ctx.logDom0 ctx.logLeaves0) (qPts0 j) := by
+      rw [← Equiv.sum_comp (finCongr (rd0.hfqSz.trans hqSz).symm)]
+      refine Finset.sum_congr rfl fun j _ => ?_
+      have halj := (hfqAlign ⟨j.val, by omega⟩).1
+      rw [hqIdxEq j] at halj
+      simp only [finCongr_apply, Fin.val_cast, ho1Sz]; rw [halj]
+    rw [ho1Sum, hfqSum]; ring
+  have hqPts0Eq : ∀ j : Fin (ctx.rcAt 0).numQueries,
+      qPts0 j = GoldilocksExt5.toModel (rd0.foldedQueries[j.val]!).1 := fun j => by
+    have hptj := (hfqAlign ⟨j.val, by omega⟩).2
+    rw [hqIdxEq j] at hptj
+    rw [getElem!_pos rd0.foldedQueries j.val (by have := rd0.hfqSz; omega), hptj]
+  let e1 : RoundEntryState ctx.m1 :=
+    ⟨rd0.nextRoot,
+     whirWeightShift (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!) wt2)
+       (GoldilocksExt5.toModel rd0.shiftRand)
+       (GoldilocksExt5.toModel (rd0.nextOod[0]!).1)
+       (GoldilocksExt5.toModel (rd0.nextOod[1]!).1) qPts0,
+     r5.claim3Gen ctx +
+       GoldilocksExt5.toModel rd0.shiftRand * GoldilocksExt5.toModel (rd0.nextOod[0]!).2 +
+       (GoldilocksExt5.toModel rd0.shiftRand) ^ 2 * GoldilocksExt5.toModel (rd0.nextOod[1]!).2 +
+       ∑ j : Fin (ctx.rcAt 0).numQueries,
+         (GoldilocksExt5.toModel rd0.shiftRand) ^ (3 + j.val) *
+           foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+             (cosetRep3 ctx.logDom0 ctx.logLeaves0) (qPts0 j)⟩
+  refine ⟨e1, qPts0, hR8Eq, rfl, hclOutEq.symm,
+    by dsimp only [e1, wt2, wt1, wt0, α1M, α0M]; rw [hbo0, hbo1],
+    hqPts0Eq, ho1Sz, rd0.hfqSz.trans hqSz, ?_⟩
+  -- Backward peel from Round 1 entry claim to Round 0 batched codeword `(P₀, B₀)`
+  rintro ⟨P₁, hP₁L1, hR1Cl⟩
+  have hP1Deg1 : P₁.degree < (2 ^ ctx.m1 : ℕ) := by
+    change P₁.degree < (2 ^ ctx.mAt 1 : ℕ)
+    rw [← hctx.dEq 1 h1Lt]; exact (mem_singleJohnsonList.mp hP₁L1).1
+  have hR1_exp : e1.claim =
+      whirClaimSum (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!) wt2) (polyTable ctx.m1 P₁) +
+      GoldilocksExt5.toModel rd0.shiftRand * P₁.eval (GoldilocksExt5.toModel (rd0.nextOod[0]!).1) +
+      (GoldilocksExt5.toModel rd0.shiftRand) ^ 2 * P₁.eval (GoldilocksExt5.toModel (rd0.nextOod[1]!).1) +
+      ∑ j : Fin (ctx.rcAt 0).numQueries,
+        (GoldilocksExt5.toModel rd0.shiftRand) ^ (3 + j.val) * P₁.eval (qPts0 j) := by
+    rw [hR1Cl]; exact whirClaimSum_whirWeightShift _ _ _ _ _ hP1Deg1
+  have hShiftZero :
+      (r5.claim3Gen ctx - whirClaimSum (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!) wt2)
+          (polyTable ctx.m1 P₁)) +
+        GoldilocksExt5.toModel rd0.shiftRand *
+          (GoldilocksExt5.toModel (rd0.nextOod[0]!).2 - P₁.eval (GoldilocksExt5.toModel (rd0.nextOod[0]!).1)) +
+        (GoldilocksExt5.toModel rd0.shiftRand) ^ 2 *
+          (GoldilocksExt5.toModel (rd0.nextOod[1]!).2 - P₁.eval (GoldilocksExt5.toModel (rd0.nextOod[1]!).1)) +
+        ∑ j : Fin (ctx.rcAt 0).numQueries,
+          (GoldilocksExt5.toModel rd0.shiftRand) ^ (3 + j.val) *
+            (foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+                (cosetRep3 ctx.logDom0 ctx.logLeaves0) (qPts0 j) - P₁.eval (qPts0 j)) = 0 := by
+    have hsub := sub_eq_zero.mpr hR1_exp
+    dsimp only [e1] at hsub
+    simp_rw [mul_sub, Finset.sum_sub_distrib]
+    linear_combination hsub
+  have hP1Match :
+      r5.claim3Gen ctx = whirClaimSum (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!) wt2)
+        (polyTable ctx.m1 P₁) ∧
+      GoldilocksExt5.toModel (rd0.nextOod[0]!).2 = P₁.eval (GoldilocksExt5.toModel (rd0.nextOod[0]!).1) ∧
+      ∀ j : Fin (ctx.rcAt 0).numQueries,
+        foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+          (cosetRep3 ctx.logDom0 ctx.logLeaves0) (qPts0 j) = P₁.eval (qPts0 j) := by
+    refine ⟨?_, ?_, ?_⟩
+    · by_contra hne; exact hNoShift ⟨P₁, hP₁L1, Or.inl hne, hShiftZero⟩
+    · by_contra hne; exact hNoShift ⟨P₁, hP₁L1, Or.inr (Or.inl hne), hShiftZero⟩
+    · intro j; by_contra hne; exact hNoShift ⟨P₁, hP₁L1, Or.inr (Or.inr (Or.inr ⟨j, hne⟩)), hShiftZero⟩
+  let G : Finset (Fin (2 ^ ctx.logLeaves0)) := Finset.univ.filter fun idx =>
+    foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+      (cosetRep3 ctx.logDom0 ctx.logLeaves0) (cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx) =
+    P₁.eval (cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx)
+  have hGcard : (ctx.rcAt 0).cert.thrLo ≤ 8 * G.card := by
+    by_contra hlt; push Not at hlt
+    have hBeqG : r8BadQuerySetGen ctx D r7 = G :=
+      r8BadQuerySetGen_eq_of_unique hP₁L1 hP1Match.2.1.symm
+        (fun P hP hev => hOod1Uniq P hP P₁ hP₁L1 (hev.trans hP1Match.2.1)) hlt
+    apply hNotAllInB; intro j; rw [hBeqG]
+    exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, hP1Match.2.2 j⟩
+  have hP1Deg : P₁.degree < ((ctx.rcAt 0).cert.d / 8 : ℕ) := by
+    have hd1 := (mem_singleJohnsonList.mp hP₁L1).1
+    have hdEq : (ctx.rcAt 0).cert.d / 8 = (ctx.rcAt 1).cert.d := by
+      have h8 : (ctx.rcAt 0).cert.d = 8 * (ctx.rcAt 1).cert.d := hctx.dDiv8 (k := 0) h1Lt
+      omega
+    rwa [hdEq]
+  rcases whir_three_fold_reconstruct_259 (hctx.domEq 0 h0Lt) (hctx.domLe32 0 h0Lt) (hctx.κGe3 0 h0Lt)
+      (hctx.sub1Ok259 0 h0Lt) (hctx.sub2Ok259 0 h0Lt) (hctx.sub3Ok259 0 h0Lt) w₀ α0M α1M
+      (GoldilocksExt5.toModel rd0.roundAlphas[2]!) hP1Deg hGcard
+      (fun idx hidx => (Finset.mem_filter.mp hidx).2) with
+    hL1 | hL2 | hL3 | ⟨P₀, B₀, hP₀Deg, hB₀Sub, hB₀Card, hB₀Ag, hFold3⟩
+  · exact False.elim (hNoBad3 (Or.inl hL1))
+  · exact False.elim (hNoBad4 (Or.inl hL2))
+  · exact False.elim (hNoBad5 (Or.inl hL3))
+  · have hP₀L0 : P₀ ∈ L₀ := by
+      rw [mem_singleJohnsonList]
+      refine ⟨hP₀Deg, hB₀Card.trans (Finset.card_le_card fun x hx =>
+        Finset.mem_filter.mpr ⟨hB₀Sub hx, hB₀Ag x hx⟩)⟩
+    have hpt3 : polyTable ctx.m1 P₁ =
+        foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!)
+          (foldFirst α1M (foldFirst α0M (polyTable (ctx.m1 + 3) P₀))) := by
+      rw [← hFold3, polyTable_foldPoly, polyTable_foldPoly, polyTable_foldPoly]
+    have hCl2 : r4.claim2Gen ctx = whirClaimSum wt2
+        (foldFirst α1M (foldFirst α0M (polyTable (ctx.m1 + 3) P₀))) := by
+      by_contra hne; refine hNoBad5 (Or.inr ⟨P₀, hP₀L0, hne, ?_⟩); rw [← hpt3]; exact hP1Match.1
+    have hCl1 : r3.claim1Gen ctx = whirClaimSum wt1 (foldFirst α0M (polyTable (ctx.m1 + 3) P₀)) := by
+      by_contra hne; exact hNoBad4 (Or.inr ⟨P₀, hP₀L0, hne, hCl2⟩)
+    have hCl0 : r2.claim0Gen ctx = whirClaimSum wt0 (polyTable (ctx.m1 + 3) P₀) := by
+      by_contra hne; exact hNoBad3 (Or.inr ⟨P₀, hP₀L0, hne, hCl1⟩)
+    have hP₀Deg2 : P₀.degree < (2 ^ (ctx.m1 + 3) : ℕ) := by
+      have hmEq : ctx.m1 + 3 = ctx.m0 := by unfold WhirQromGenCtx.m0 WhirQromGenCtx.m1 WhirQromGenCtx.mAt; omega
+      rw [hmEq]; change P₀.degree < (2 ^ ctx.mAt 0 : ℕ)
+      rw [← hctx.dEq 0 h0Lt]; exact hP₀Deg
+    have hwt0Exp := whirClaimSum_whirWeight0 (ctx.evalPt3 hm1Ge) (GoldilocksExt5.toModel combRand)
+      (GoldilocksExt5.toModel r1.ood0Pt0) (GoldilocksExt5.toModel r1.ood0Pt1) hP₀Deg2
+    rw [mleEval_polyTable_evalPt3 hm1Ge P₀] at hwt0Exp
+    have hBatchedEq : r1.batchedClaimGen ctx = Multilinear.mleEval (polyTable ctx.m0 P₀) ctx.evalPt := by
+      by_contra hne
+      refine hNoCombBad ⟨P₀, hP₀L0, Or.inl hne, ?_⟩
+      have hsub := sub_eq_zero.mpr (hCl0.trans hwt0Exp)
+      dsimp only [R2State.claim0Gen, r2] at hsub
+      linear_combination hsub
+    exact ⟨P₀, B₀, hP₀Deg, hB₀Sub, hB₀Card, hB₀Ag, hBatchedEq⟩
+
+/-! ### Unified Inductive Chain Composition (`whirInterChainGen_peel`: Rounds `1..R-1` + Terminal!) -/
+
+private theorem whirInterChain_folds_size {H : WhirHashOracle} {p : WhirParams}
+    {bg : GoldilocksExt5} {zOpt : Option GoldilocksExt5} {qAt : ℕ → ℕ}
+    (hk3 : p.foldingFactor = 3)
+    {r rem : ℕ} {c0 cE : TwoCursor} {ch0 chE : V7Challenger} {cl0 clE : GoldilocksExt5}
+    {r0 rE : Digest64} {f0 fE : Array GoldilocksExt5} {g0 gE : Array GluedClaim}
+    (chain : WhirInterChain H p bg zOpt qAt r rem c0 ch0 cl0 r0 f0 g0 cE chE clE rE fE gE) :
+    fE.size = f0.size + 3 * rem := by
+  induction chain with
+  | nil => simp
+  | cons rd rest ih =>
+    have hal : rd.roundAlphas.size = 3 := by
+      have := (runSumcheckRoundsWith_extract rd.hsc).1; omega
+    rw [ih, Array.size_append, hal]; omega
+
+/-- **Generalized Final Round Step (`whirFinalRoundGen_step`):**
+Works uniformly at `rFin = ctx.numRounds - 1` for ANY `R ∈ {4, 5, 6}`! -/
+theorem whirFinalRoundGen_step
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) {D : WhirQromX → Option WhirQromY}
+    (hNoBad : ¬ WhirDbBadGen ctx D)
+    {rFin : ℕ} (hrFinEq : rFin = ctx.numRounds - 1)
+    {stIn : Digest64} {eFin : RoundEntryState (ctx.mAt (ctx.numRounds - 1))}
+    {curIn : TwoCursor} {chIn : V7Challenger} {claimIn : GoldilocksExt5} {curRoot : Digest64}
+    (heFinDb : dbRoundEntryGen ctx (ctx.numRounds - 1) D stIn = some eFin)
+    (hmIn : ChMeta chIn (6 * rFin + 2).toUInt64 stIn ByteArray.empty)
+    (heFinRoot : eFin.root = curRoot)
+    (hclIn : eFin.claim = GoldilocksExt5.toModel claimIn)
+    (rdFin : WhirFinalRoundData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct rFin
+      curIn chIn claimIn curRoot (ctx.rcAt rFin).numQueries)
+    (kFin : FinalRoundKeysInDbGen ctx.numRounds rFin D ctx.pAct curIn chIn claimIn curRoot
+      (ctx.rcAt rFin).numQueries rdFin) :
+    ∃ (ts0 : TermScState ctx.fln),
+      dbTermStartGen ctx D (kFin.yPowAbs 0) = some ts0 ∧
+      (∀ s : Fin ctx.fln → Fp5Model,
+        Multilinear.mleEval ts0.wt s =
+          Multilinear.mleEval
+            (foldFirst (GoldilocksExt5.toModel rdFin.roundAlphas[2]!)
+              (foldFirst (GoldilocksExt5.toModel rdFin.roundAlphas[1]!)
+                (foldFirst (GoldilocksExt5.toModel rdFin.roundAlphas[0]!)
+                  (castRoundEntry (WhirQromGenCtx.OK.mAt_step (by have := hctx.numRoundsGe2; omega : ctx.numRounds - 1 < ctx.numRounds)) eFin).wt)))
+            (s ∘ finCongr (by unfold WhirQromGenCtx.mAt; have := hctx.numRoundsGe2; omega))) ∧
+      ts0.poly = polyTable ctx.fln (polyOfArrayExt5 rdFin.residual) ∧
+      ts0.claim = GoldilocksExt5.toModel rdFin.claimOut ∧
+      (ts0.claim = whirClaimSum ts0.wt ts0.poly →
+        ∃ PFin ∈ dbRoundJohnsonList D ctx.pAct (ctx.numRounds - 1) (ctx.rcAt (ctx.numRounds - 1)) eFin.root,
+          eFin.claim = whirClaimSum eFin.wt (polyTable (ctx.mAt (ctx.numRounds - 1)) PFin)) := by
+  subst hrFinEq; subst heFinRoot
+  have hRge2 := hctx.numRoundsGe2
+  have hR6 := hctx.numRoundsLe6
+  let k := ctx.numRounds - 1
+  have hkLt : k < ctx.numRounds := by omega
+  have hmeq : ctx.mAt (k + 1) = ctx.fln := by unfold WhirQromGenCtx.mAt; dsimp only [k]; omega
+  have hNoCol : ¬ DbHasCollision whirObs D := fun h => hNoBad (Or.inl h)
+  have hNoKey : ∀ x y, D x = some y → ¬ whirKeyBadAtGen ctx D x y :=
+    fun x y hx hb => hNoBad (Or.inr ⟨x, y, hx, hb⟩)
+  let H := whirOracleOfDbFor ctx.numRounds D
+  let rBase : UInt64 := (6 * k + 2).toUInt64
+  let mOut := ctx.mAt (k + 1)
+  let eFinC : RoundEntryState (mOut + 3) := castRoundEntry (WhirQromGenCtx.OK.mAt_step hkLt) eFin
+  have heFinCDb : dbEntryAtGen ctx k D stIn = some eFinC := dbEntryAtGen_eq hkLt heFinDb
+  have hk3Act : ctx.pAct.foldingFactor = 3 := by
+    unfold WhirQromGenCtx.pAct; cases ctx.p.mode <;> exact hctx.foldK3
+  have hsaltLe := shapeValid_zkSaltBytes_le_qrom_gen hctx
+  have h23 : (2 : ℕ) ^ 3 = 8 := rfl
+  have hrSc1 : (rBase + 1).toNat = 6 * k + 3 := by dsimp only [rBase, k]; simp [Nat.toUInt64, UInt64.toNat_add]; omega
+  have hrSc2 : (rBase + 2).toNat = 6 * k + 4 := by dsimp only [rBase, k]; simp [Nat.toUInt64, UInt64.toNat_add]; omega
+  have hrSc3 : (rBase + 3).toNat = 6 * k + 5 := by dsimp only [rBase, k]; simp [Nat.toUInt64, UInt64.toNat_add]; omega
+  have hrAbs1 : isWhirAbsSqzRoundFor ctx.numRounds (rBase + 1) = true := by
+    unfold isWhirAbsSqzRoundFor; simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, hrSc1]
+    left; right; dsimp only [k]; omega
+  have hrAbs2 : isWhirAbsSqzRoundFor ctx.numRounds (rBase + 2) = true := by
+    unfold isWhirAbsSqzRoundFor; simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, hrSc2]
+    left; right; dsimp only [k]; omega
+  have hrAbs3 : isWhirAbsSqzRoundFor ctx.numRounds (rBase + 3) = true := by
+    unfold isWhirAbsSqzRoundFor; simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, hrSc3]
+    left; right; dsimp only [k]; omega
+  have hrPowFin : isWhirPowRoundFor ctx.numRounds (6 * ctx.numRounds + 1).toUInt64 = true := by
+    have htn : (6 * ctx.numRounds + 1).toUInt64.toNat = 6 * ctx.numRounds + 1 := by simp [Nat.toUInt64]; omega
+    unfold isWhirPowRoundFor; simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, htn]
+    left; exact ⟨by omega, trivial⟩
+  have hNoSc1 : ∀ stP d y, D (absorb1Key (rBase + 1) stP d) = some y →
+      ¬ whirInterSc1BadAtGen ctx k (dbEntryAtGen ctx k) D stP (digest64Bytes d) y := fun stP d y hD hb => by
+    refine hNoKey _ y hD (Or.inl ⟨_, rBase + 1, stP, digest64Bytes d, rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨by omega, by omega, by omega, ?_⟩))))))⟩)
+    have hkEq : ((rBase + 1).toNat - 3) / 6 = k := by omega
+    rwa [hkEq]
+  have hNoSc2 : ∀ stP d y, D (absorb1Key (rBase + 2) stP d) = some y →
+      ¬ whirInterSc2BadAtGen ctx k (dbEntryAtGen ctx k) rBase D stP (digest64Bytes d) y := fun stP d y hD hb => by
+    refine hNoKey _ y hD (Or.inl ⟨_, rBase + 2, stP, digest64Bytes d, rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨by omega, by omega, by omega, ?_⟩)))))))⟩)
+    have hkEq : ((rBase + 2).toNat - 3) / 6 = k := by omega
+    rwa [hkEq]
+  have hNoSc3 : ∀ stP d y, D (absorb1Key (rBase + 3) stP d) = some y →
+      ¬ whirInterSc3BadAtGen ctx k (dbEntryAtGen ctx k) rBase D stP (digest64Bytes d) y := fun stP d y hD hb => by
+    refine hNoKey _ y hD (Or.inl ⟨_, rBase + 3, stP, digest64Bytes d, rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨by omega, by omega, by omega, ?_⟩))))))))⟩)
+    have hkEq : ((rBase + 3).toNat - 3) / 6 = k := by omega
+    rwa [hkEq]
+  -- === 3 sumcheck steps ===
+  obtain ⟨_, hchSc0, hchScL, hsig0, hsigL⟩ := kFin.hSc0
+  obtain ⟨_, _, _, hsc0_s, hsc0_e⟩ := kFin.hScStep 0
+  obtain ⟨_, _, _, hsc1_s, hsc1_e⟩ := kFin.hScStep 1
+  obtain ⟨_, _, _, hsc2_s, hsc2_e⟩ := kFin.hScStep 2
+  change sampleChallengeExt5With H
+    (observeTaggedWith H (kFin.chsSc 0) .whirSumcheck (encodeSumcheckRound (kFin.c0s 0) (kFin.c2s 0))) =
+    some (kFin.chsSc 1, rdFin.roundAlphas[0]!) at hsc0_s
+  change kFin.sigmasSc 1 = sumcheckEvalDeg2 (kFin.c0s 0)
+    (sumcheckRecoverC1 (kFin.sigmasSc 0) (kFin.c0s 0) (kFin.c2s 0)) (kFin.c2s 0) rdFin.roundAlphas[0]! at hsc0_e
+  change sampleChallengeExt5With H
+    (observeTaggedWith H (kFin.chsSc 1) .whirSumcheck (encodeSumcheckRound (kFin.c0s 1) (kFin.c2s 1))) =
+    some (kFin.chsSc 2, rdFin.roundAlphas[1]!) at hsc1_s
+  change kFin.sigmasSc 2 = sumcheckEvalDeg2 (kFin.c0s 1)
+    (sumcheckRecoverC1 (kFin.sigmasSc 1) (kFin.c0s 1) (kFin.c2s 1)) (kFin.c2s 1) rdFin.roundAlphas[1]! at hsc1_e
+  change sampleChallengeExt5With H
+    (observeTaggedWith H (kFin.chsSc 2) .whirSumcheck (encodeSumcheckRound (kFin.c0s 2) (kFin.c2s 2))) =
+    some (kFin.chsSc (Fin.last 3), rdFin.roundAlphas[2]!) at hsc2_s
+  change kFin.sigmasSc (Fin.last 3) = sumcheckEvalDeg2 (kFin.c0s 2)
+    (sumcheckRecoverC1 (kFin.sigmasSc 2) (kFin.c0s 2) (kFin.c2s 2)) (kFin.c2s 2) rdFin.roundAlphas[2]! at hsc2_e
+  rw [hchSc0] at hsc0_s; rw [hsig0] at hsc0_e
+  have heFinCRoot : eFinC.root = eFin.root := castRoundEntry_root _ eFin
+  have heFinCCl : eFinC.claim = GoldilocksExt5.toModel claimIn := (castRoundEntry_claim _ eFin).trans hclIn
+  let w₀ := dbExtractRoundWord D ctx.pAct k eFinC.root
+  let L₀ := dbRoundJohnsonList D ctx.pAct k (ctx.rcAt k) eFinC.root
+  -- Step 1
+  obtain ⟨yS0, yA1, hDS0, hDA1, hm1⟩ := kFin.hScDb 0
+  have hr1E : rBase + (0 + 1 : ℕ).toUInt64 = rBase + 1 := rfl
+  change D (absorb1Key (rBase + (0 + 1 : ℕ).toUInt64) (kFin.chsSc 0).state (yS0 0)) = some yA1 at hDA1
+  change ChMeta (kFin.chsSc 1) (rBase + (0 + 1 : ℕ).toUInt64) (yA1 0) ByteArray.empty at hm1
+  rw [hr1E, hchSc0, hmIn.2.2.2.1] at hDA1; rw [hr1E] at hm1
+  have hdS0 : H.hashBytes .whirSumcheck (encodeSumcheckRound (kFin.c0s 0) (kFin.c2s 0)) = yS0 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDS0
+  have hPreS0 := dbPreimageSc_of_noCol hNoCol hDS0
+  have hm_sc0 : ChMeta (observeTaggedWith H chIn .whirSumcheck (encodeSumcheckRound (kFin.c0s 0) (kFin.c2s 0)))
+      rBase stIn (digest64Bytes (yS0 0)) := by
+    unfold observeTaggedWith; rw [hdS0]; exact observeDigest64_meta_empty hmIn (yS0 0)
+  obtain ⟨_, hal1⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_sc0
+    (by rw [digest64Bytes_size]; decide) hrAbs1 (absorbMsg_digest64_size_le (rBase + 1) _ _) hDA1
+  have hNoHit1 : ¬ xofHit1 (xofWords fun i : Fin 24 => yA1 i.succ) fun α0M =>
+      lineFoldMcaBad (cosetDom1 (ctx.logDomAt k) (ctx.logLeavesAt k))
+        ((ctx.rcAt k).cert.d / 2) (((ctx.rcAt k).cert.thrLo + 2 ^ 1 - 1) / 2 ^ 1)
+        (evenWord w₀ (cosetRep1 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (oddWord w₀ (cosetRep1 (ctx.logDomAt k) (ctx.logLeavesAt k))) α0M ∨
+      scStepBad (m := mOut + 2) L₀ (fun P => polyTable (mOut + 3) P) eFinC.wt
+        eFinC.claim (GoldilocksExt5.toModel (kFin.c0s 0)) (GoldilocksExt5.toModel (kFin.c2s 0)) α0M :=
+    fun hh => hNoSc1 stIn (yS0 0) yA1 hDA1
+      ⟨yS0 0, eFinC, kFin.c0s 0, kFin.c2s 0, decodeDigest64_digest64Bytes _, heFinCDb, hPreS0, hh⟩
+  obtain ⟨p1, x1, hsc1, hNoBad1'⟩ := xofHit1_not_elim hNoHit1
+  have hα0Eq := (sampleChallengeExt5With_eq_of_aligned_some hal1 hsc1 hsc0_s).1
+  have hNoBad1 : ¬ (lineFoldMcaBad (cosetDom1 (ctx.logDomAt k) (ctx.logLeavesAt k))
+        ((ctx.rcAt k).cert.d / 2) (((ctx.rcAt k).cert.thrLo + 1) / 2)
+        (evenWord w₀ (cosetRep1 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (oddWord w₀ (cosetRep1 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (GoldilocksExt5.toModel rdFin.roundAlphas[0]!) ∨
+      scStepBad (m := mOut + 2) L₀ (fun P => polyTable (mOut + 3) P) eFinC.wt
+        eFinC.claim (GoldilocksExt5.toModel (kFin.c0s 0)) (GoldilocksExt5.toModel (kFin.c2s 0))
+        (GoldilocksExt5.toModel rdFin.roundAlphas[0]!)) := by
+    have : ((ctx.rcAt k).cert.thrLo + 2 ^ 1 - 1) / 2 ^ 1 = ((ctx.rcAt k).cert.thrLo + 1) / 2 := by omega
+    rw [← this, hα0Eq]; exact hNoBad1'
+  let s1 : InterSc1State mOut := ⟨eFinC, kFin.c0s 0, kFin.c2s 0, rdFin.roundAlphas[0]!⟩
+  have hs1Db : dbInterSc1 (dbEntryAtGen ctx k) rBase D (yA1 0) = some s1 :=
+    dbInterSc1_eq (dbAbsorbInfo_of_noCol hNoCol hDA1) heFinCDb hPreS0 (hα0Eq ▸ hsc1)
+  have hs1Cl : s1.claim1 = GoldilocksExt5.toModel (kFin.sigmasSc 1) := by
+    unfold InterSc1State.claim1; dsimp only [s1]; rw [heFinCCl, hsc0_e, sumcheckEvalDeg2_refines]
+  -- Step 2
+  obtain ⟨yS1, yA2, hDS1, hDA2, hm2⟩ := kFin.hScDb 1
+  have hr2E : rBase + (1 + 1 : ℕ).toUInt64 = rBase + 2 := rfl
+  have hr12 : (rBase + 1) + 1 = rBase + 2 := by rw [add_assoc]; rfl
+  change D (absorb1Key (rBase + (1 + 1 : ℕ).toUInt64) (kFin.chsSc 1).state (yS1 0)) = some yA2 at hDA2
+  change ChMeta (kFin.chsSc 2) (rBase + (1 + 1 : ℕ).toUInt64) (yA2 0) ByteArray.empty at hm2
+  rw [hr2E, hm1.2.2.2.1] at hDA2; rw [hr2E] at hm2
+  have hdS1 : H.hashBytes .whirSumcheck (encodeSumcheckRound (kFin.c0s 1) (kFin.c2s 1)) = yS1 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDS1
+  have hPreS1 := dbPreimageSc_of_noCol hNoCol hDS1
+  have hm_sc1 : ChMeta (observeTaggedWith H (kFin.chsSc 1) .whirSumcheck (encodeSumcheckRound (kFin.c0s 1) (kFin.c2s 1)))
+      (rBase + 1) (yA1 0) (digest64Bytes (yS1 0)) := by
+    unfold observeTaggedWith; rw [hdS1]; exact observeDigest64_meta_empty hm1 (yS1 0)
+  obtain ⟨_, hal2⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_sc1
+    (by rw [digest64Bytes_size]; decide) (hr12.symm ▸ hrAbs2)
+    (absorbMsg_digest64_size_le ((rBase + 1) + 1) _ _) (by rw [hr12]; exact hDA2)
+  let α0M := GoldilocksExt5.toModel rdFin.roundAlphas[0]!
+  let w₁ := foldWordStep α0M w₀ (cosetRep1 (ctx.logDomAt k) (ctx.logLeavesAt k))
+  have hNoHit2 : ¬ xofHit1 (xofWords fun i : Fin 24 => yA2 i.succ) fun α1M =>
+      lineFoldMcaBad (cosetDom2 (ctx.logDomAt k) (ctx.logLeavesAt k))
+        ((ctx.rcAt k).cert.d / 4) (((ctx.rcAt k).cert.thrLo + 2 ^ 2 - 1) / 2 ^ 2)
+        (evenWord w₁ (cosetRep2 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (oddWord w₁ (cosetRep2 (ctx.logDomAt k) (ctx.logLeavesAt k))) α1M ∨
+      scStepBad (m := mOut + 1) L₀ (fun P => foldFirst α0M (polyTable (mOut + 3) P)) s1.wt1
+        s1.claim1 (GoldilocksExt5.toModel (kFin.c0s 1)) (GoldilocksExt5.toModel (kFin.c2s 1)) α1M :=
+    fun hh => hNoSc2 (yA1 0) (yS1 0) yA2 hDA2
+      ⟨yS1 0, s1, kFin.c0s 1, kFin.c2s 1, decodeDigest64_digest64Bytes _, hs1Db, hPreS1, hh⟩
+  obtain ⟨p2, x2, hsc2, hNoBad2'⟩ := xofHit1_not_elim hNoHit2
+  have hα1Eq := (sampleChallengeExt5With_eq_of_aligned_some hal2 hsc2 hsc1_s).1
+  have hNoBad2 : ¬ (lineFoldMcaBad (cosetDom2 (ctx.logDomAt k) (ctx.logLeavesAt k))
+        ((ctx.rcAt k).cert.d / 4) (((ctx.rcAt k).cert.thrLo + 3) / 4)
+        (evenWord w₁ (cosetRep2 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (oddWord w₁ (cosetRep2 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (GoldilocksExt5.toModel rdFin.roundAlphas[1]!) ∨
+      scStepBad (m := mOut + 1) L₀ (fun P => foldFirst α0M (polyTable (mOut + 3) P)) s1.wt1
+        s1.claim1 (GoldilocksExt5.toModel (kFin.c0s 1)) (GoldilocksExt5.toModel (kFin.c2s 1))
+        (GoldilocksExt5.toModel rdFin.roundAlphas[1]!)) := by
+    have : ((ctx.rcAt k).cert.thrLo + 2 ^ 2 - 1) / 2 ^ 2 = ((ctx.rcAt k).cert.thrLo + 3) / 4 := by omega
+    rw [← this, hα1Eq]; exact hNoBad2'
+  let s2 : InterSc2State mOut := ⟨s1, kFin.c0s 1, kFin.c2s 1, rdFin.roundAlphas[1]!⟩
+  have hs2Db : dbInterSc2 (dbEntryAtGen ctx k) rBase D (yA2 0) = some s2 :=
+    dbInterSc2_eq (dbAbsorbInfo_of_noCol hNoCol hDA2) hs1Db hPreS1 (hα1Eq ▸ hsc2)
+  have hs2Cl : s2.claim2 = GoldilocksExt5.toModel (kFin.sigmasSc 2) := by
+    unfold InterSc2State.claim2; dsimp only [s2]; rw [hs1Cl, hsc1_e, sumcheckEvalDeg2_refines]
+  -- Step 3
+  obtain ⟨yS2, yA3, hDS2, hDA3, hm3'⟩ := kFin.hScDb 2
+  have hr3E : rBase + (2 + 1 : ℕ).toUInt64 = rBase + 3 := rfl
+  have hr23 : (rBase + 2) + 1 = rBase + 3 := by rw [add_assoc]; rfl
+  change D (absorb1Key (rBase + (2 + 1 : ℕ).toUInt64) (kFin.chsSc 2).state (yS2 0)) = some yA3 at hDA3
+  change ChMeta (kFin.chsSc (Fin.last 3)) (rBase + (2 + 1 : ℕ).toUInt64) (yA3 0) ByteArray.empty at hm3'
+  rw [hr3E, hm2.2.2.2.1] at hDA3; rw [hr3E] at hm3'
+  have hm3 : ChMeta rdFin.t1 (rBase + 3) (yA3 0) ByteArray.empty := by rwa [← hchScL]
+  have hdS2 : H.hashBytes .whirSumcheck (encodeSumcheckRound (kFin.c0s 2) (kFin.c2s 2)) = yS2 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDS2
+  have hPreS2 := dbPreimageSc_of_noCol hNoCol hDS2
+  have hm_sc2 : ChMeta (observeTaggedWith H (kFin.chsSc 2) .whirSumcheck (encodeSumcheckRound (kFin.c0s 2) (kFin.c2s 2)))
+      (rBase + 2) (yA2 0) (digest64Bytes (yS2 0)) := by
+    unfold observeTaggedWith; rw [hdS2]; exact observeDigest64_meta_empty hm2 (yS2 0)
+  obtain ⟨_, hal3⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_sc2
+    (by rw [digest64Bytes_size]; decide) (hr23.symm ▸ hrAbs3)
+    (absorbMsg_digest64_size_le ((rBase + 2) + 1) _ _) (by rw [hr23]; exact hDA3)
+  let α1M := GoldilocksExt5.toModel rdFin.roundAlphas[1]!
+  let w₂ := foldWordStep α1M w₁ (cosetRep2 (ctx.logDomAt k) (ctx.logLeavesAt k))
+  have hNoHit3 : ¬ xofHit1 (xofWords fun i : Fin 24 => yA3 i.succ) fun α2M =>
+      lineFoldMcaBad (cosetDom3 (ctx.logDomAt k) (ctx.logLeavesAt k))
+        ((ctx.rcAt k).cert.d / 8) (((ctx.rcAt k).cert.thrLo + 2 ^ 3 - 1) / 2 ^ 3)
+        (evenWord w₂ (cosetRep3 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (oddWord w₂ (cosetRep3 (ctx.logDomAt k) (ctx.logLeavesAt k))) α2M ∨
+      scStepBad (m := mOut) L₀ (fun P => foldFirst α1M (foldFirst α0M (polyTable (mOut + 3) P))) s2.wt2
+        s2.claim2 (GoldilocksExt5.toModel (kFin.c0s 2)) (GoldilocksExt5.toModel (kFin.c2s 2)) α2M :=
+    fun hh => hNoSc3 (yA2 0) (yS2 0) yA3 hDA3
+      ⟨yS2 0, s2, kFin.c0s 2, kFin.c2s 2, decodeDigest64_digest64Bytes _, hs2Db, hPreS2, hh⟩
+  obtain ⟨p3, x3, hsc3, hNoBad3'⟩ := xofHit1_not_elim hNoHit3
+  have hα2Eq := (sampleChallengeExt5With_eq_of_aligned_some hal3 hsc3 hsc2_s).1
+  have hNoBad3 : ¬ (lineFoldMcaBad (cosetDom3 (ctx.logDomAt k) (ctx.logLeavesAt k))
+        ((ctx.rcAt k).cert.d / 8) (((ctx.rcAt k).cert.thrLo + 7) / 8)
+        (evenWord w₂ (cosetRep3 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (oddWord w₂ (cosetRep3 (ctx.logDomAt k) (ctx.logLeavesAt k)))
+        (GoldilocksExt5.toModel rdFin.roundAlphas[2]!) ∨
+      scStepBad (m := mOut) L₀ (fun P => foldFirst α1M (foldFirst α0M (polyTable (mOut + 3) P))) s2.wt2
+        s2.claim2 (GoldilocksExt5.toModel (kFin.c0s 2)) (GoldilocksExt5.toModel (kFin.c2s 2))
+        (GoldilocksExt5.toModel rdFin.roundAlphas[2]!)) := by
+    have : ((ctx.rcAt k).cert.thrLo + 2 ^ 3 - 1) / 2 ^ 3 = ((ctx.rcAt k).cert.thrLo + 7) / 8 := by omega
+    rw [← this, hα2Eq]; exact hNoBad3'
+  let s3 : InterSc3State mOut := ⟨s2, kFin.c0s 2, kFin.c2s 2, rdFin.roundAlphas[2]!⟩
+  have hs3Db : dbInterSc3 (dbEntryAtGen ctx k) rBase D (yA3 0) = some s3 :=
+    dbInterSc3_eq (dbAbsorbInfo_of_noCol hNoCol hDA3) hs2Db hPreS2 (hα2Eq ▸ hsc3)
+  have hs3Cl : s3.claim3 = GoldilocksExt5.toModel rdFin.claimOut := by
+    unfold InterSc3State.claim3; dsimp only [s3]
+    rw [hs2Cl, ← hsigL, hsc2_e, sumcheckEvalDeg2_refines]
+  -- === Residual + PoW + query consistency (`6*R`, `6*R + 1`) ===
+  have hDResAbs : D (absorb1Key (6 * ctx.numRounds).toUInt64 (yA3 0) (kFin.yRes 0)) = some kFin.yResAbs := by
+    have h := kFin.hResAbsDb; rw [hm3.2.2.2.1] at h; exact h
+  have hdRes : H.hashBytes .whirSumcheck rdFin.resBytes = kFin.yRes 0 := by
+    rw [rdFin.hresBytes]
+    exact whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (resArrBytes_size_le kFin.hResLe) kFin.hResDb
+  have hPreRes := dbPreimageRes_of_noCol hNoCol rdFin.hresSz kFin.hResDb
+  have hm_res : ChMeta (observeTaggedWith H rdFin.t1 .whirSumcheck rdFin.resBytes)
+      (rBase + 3) (yA3 0) (digest64Bytes (kFin.yRes 0)) := by
+    unfold observeTaggedWith; rw [hdRes]; exact observeDigest64_meta_empty hm3 (kFin.yRes 0)
+  have h6R : (rBase + 3) + 1 = (6 * ctx.numRounds).toUInt64 := by
+    apply UInt64.toNat_inj.mp; dsimp only [rBase, k]; simp [Nat.toUInt64, UInt64.toNat_add]; omega
+  have h6R1 : (6 * ctx.numRounds).toUInt64 + 1 = (6 * ctx.numRounds + 1).toUInt64 := by
+    apply UInt64.toNat_inj.mp; simp [Nat.toUInt64, UInt64.toNat_add]
+  obtain ⟨hmFlRes, _, _, _⟩ := chFlushWith_meta_for (R := ctx.numRounds) hm_res
+    (by rw [digest64Bytes_size]; decide)
+    (absorbMsg_digest64_size_le ((rBase + 3) + 1) _ _) (by rw [h6R]; exact hDResAbs)
+  have hdPowEq : H.hashBytes .whirPow (powMsg kFin.nonce.val (kFin.yResAbs 0)) = kFin.yPow 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (powMsg_size_le _ _) kFin.hPowDb
+  have hpowUnp : kFin.tPow = chFlushWith H (observeTaggedWith H rdFin.t1 .whirSumcheck rdFin.resBytes) ∧
+      kFin.dPow = kFin.yPow 0 :=
+    powDigestWith_unp kFin.hPowExt.2.1 hmFlRes.2.2.2.1 hdPowEq
+  have hm_t4 : ChMeta rdFin.t4 (6 * ctx.numRounds).toUInt64 (kFin.yResAbs 0) (digest64Bytes (kFin.yPow 0)) := by
+    rw [kFin.hPowExt.2.2.2, hpowUnp.1, hpowUnp.2, ← h6R]
+    exact observeDigest64_meta_empty hmFlRes (kFin.yPow 0)
+  obtain ⟨_, halFin⟩ := chFlushWith_aligned_pow_for (R := ctx.numRounds) hNoCol hm_t4
+    (h6R1.symm ▸ hrPowFin) (by rw [h6R1]; exact kFin.hPowAbsDb) kFin.hPowDb rfl
+  have hqBound := hctx.qBound k hkLt
+  have hqLe192 : (ctx.rcAt k).numQueries ≤ 192 := by omega
+  obtain ⟨_, hqSz, hqVal⟩ :=
+    sampleQueryIndicesWith_eq_of_aligned_flush halFin (hctx.qPos k hkLt) hqLe192 rdFin.hqs
+  let rFinSt : FinalResStateGen ctx := ⟨s3, rdFin.residual⟩
+  have hAbsRes := dbAbsorbInfo_of_noCol hNoCol hDResAbs
+  have hrFinDb : dbFinalResGen ctx D (kFin.yResAbs 0) = some rFinSt :=
+    dbFinalResGen_eq hAbsRes hs3Db hPreRes
+  have hTermStartDb := dbTermStartGen_eq (by omega) (dbAbsorbInfo_of_noCol hNoCol kFin.hPowAbsDb) hrFinDb
+  have hNoPowFin : ¬ whirFinalPowBadAtGen ctx D (kFin.yResAbs 0) kFin.yPow := fun hb => by
+    have h6Rn : (6 * ctx.numRounds).toUInt64.toNat = 6 * ctx.numRounds := by simp [Nat.toUInt64]; omega
+    exact hNoKey _ kFin.yPow kFin.hPowDb (Or.inr ⟨_, kFin.nonce.val, kFin.yResAbs 0, rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodePowMsg_powMsg],
+      ⟨_, hAbsRes, Or.inr (Or.inr ⟨h6Rn, hb⟩)⟩⟩)
+  have hlogLt : ctx.logLeavesAt k < 64 := by
+    have := hctx.domEq k hkLt; have := hctx.domLe32 k hkLt; omega
+  let wsPow := xofWords fun i : Fin 24 => kFin.yPow i.succ
+  let qIdx : Fin (ctx.rcAt k).numQueries → Fin (2 ^ ctx.logLeavesAt k) := fun j =>
+    ⟨maskQueryWord (ctx.logLeavesAt k) (wsPow ⟨j.val, by omega⟩), maskQueryWord_lt hlogLt _⟩
+  have hqIdxEq : ∀ j : Fin (ctx.rcAt k).numQueries,
+      (⟨rdFin.queries[j.val]'(by omega), kFin.hOpenExt.2.1 j.val (by omega)⟩ : Fin (2 ^ ctx.logLeavesAt k)) =
+        qIdx j := fun j => Fin.ext (hqVal j)
+  have hpowChkFin : checkPowDigest (ctx.rcAt k).qpow (kFin.yPow 0) = true := by
+    have h1 := kFin.hPowExt.2.2.1; rw [hctx.qpowEq k hkLt, hpowUnp.2] at h1; exact h1
+  have hNotAllInBFin : ¬ ∀ j : Fin (ctx.rcAt k).numQueries,
+      qIdx j ∈ finalPowBadQuerySetGen ctx D rFinSt := fun hall =>
+    hNoPowFin ⟨hlogLt, hqBound, rFinSt, hrFinDb, hpowChkFin, hall⟩
+  -- Every opened final-round query matches `(polyOfArrayExt5 rdFin.residual).eval`
+  have hLeafDomNe : ctx.pAct.mode.leafDomain ≠ .whirSqueeze := by
+    unfold WhirQromGenCtx.pAct; cases hm : ctx.p.mode <;>
+      simp [hm, WhirParams.zkExtParams, WhirMode.leafDomain]
+  have hqMatchRes : ∀ j : Fin (ctx.rcAt k).numQueries,
+      foldWordStep (GoldilocksExt5.toModel rdFin.roundAlphas[2]!) w₂
+        (cosetRep3 (ctx.logDomAt k) (ctx.logLeavesAt k))
+        (cosetDom3Pt (ctx.logDomAt k) (ctx.logLeavesAt k) (qIdx j)) =
+      (polyOfArrayExt5 rdFin.residual).eval
+        (cosetDom3Pt (ctx.logDomAt k) (ctx.logLeavesAt k) (qIdx j)) := by
+    intro j
+    have hjLt : j.val < rdFin.queries.size := by omega
+    obtain ⟨vals, xLeaf, foldedPtBase, foldedVal, hdec, hxLeaf, hfold, _, hhorner⟩ :=
+      rdFin.hfqProps j.val hjLt
+    rw [hk3Act, h23] at hdec
+    obtain ⟨lf, salt, hor, hlfEq, hpSz, hsSz⟩ := kFin.hOpenExt.2.2.1 j.val hjLt
+    rw [hk3Act, h23] at hpSz
+    have hlfSz : lf.size ≤ whirMaxHashBytes := by
+      rw [hlfEq, ByteArray.size_append, hpSz, hsSz]; unfold whirMaxHashBytes; omega
+    have hqiSome : rdFin.queries[j.val]? = some rdFin.queries[j.val] := Array.getElem?_eq_getElem hjLt
+    obtain ⟨hRecLf, hRecNd⟩ := kFin.hMkDb j.val rdFin.queries[j.val] lf hlfSz hqiSome hor
+    have hleafDb : dbExtractMerkleLeaf D ctx.pAct.mode.leafDomain eFin.root
+        (ctx.pAct.roundLeaves k) rdFin.queries[j.val] = some (rdFin.payloads[j.val]! ++ salt) := by
+      rw [← hlfEq]
+      exact dbExtractMerkleLeaf_of_prunedOpening_for (R := ctx.numRounds) hNoCol hLeafDomNe
+        kFin.hOpenExt.2.2.2 hqiSome hor hlfSz hRecLf hRecNd
+    have hvalsAg : ∀ u : Fin 8,
+        GoldilocksExt5.toModel vals[u.val]! =
+          w₀ (cosetDom0Pt (ctx.logDomAt k) (ctx.logLeavesAt k)
+            ⟨rdFin.queries[j.val], kFin.hOpenExt.2.1 j.val hjLt⟩ u) := fun u =>
+      (dbExtractRoundWord_at_leaf (hctx.domEq k hkLt) (hctx.domLe32 k hkLt)
+        ⟨rdFin.queries[j.val], kFin.hOpenExt.2.1 j.val hjLt⟩ u
+        (by rw [heFinCRoot]; exact hleafDb) hpSz hsSz hdec).symm
+    have hxBase : xLeaf = cosetLeafBasePt (ctx.logDomAt k) (ctx.logLeavesAt k) rdFin.queries[j.val] := by
+      have h1 := cosetLeafPoint_eq_some (by have := hctx.domEq k hkLt; omega) (hctx.domLe32 k hkLt)
+        (show rdFin.queries[j.val] < 2 ^ ctx.logLeavesAt k from kFin.hOpenExt.2.1 j.val hjLt)
+      rw [getElem!_pos rdFin.queries j.val hjLt] at hxLeaf
+      exact Option.some.inj (hxLeaf.symm.trans h1)
+    have halArr : rdFin.roundAlphas = #[rdFin.roundAlphas[0]!, rdFin.roundAlphas[1]!, rdFin.roundAlphas[2]!] := by
+      apply Array.ext
+      · simp [kFin.hScLen]
+      · intro m hm1 hm2
+        have hlt3 : m < 3 := by simp at hm2; exact hm2
+        rcases (show m = 0 ∨ m = 1 ∨ m = 2 by omega) with rfl | rfl | rfl
+        · simp [getElem!_pos rdFin.roundAlphas 0 (by omega)]
+        · simp [getElem!_pos rdFin.roundAlphas 1 (by omega)]
+        · simp [getElem!_pos rdFin.roundAlphas 2 (by omega)]
+    have hfold3 : foldCosetLeaf vals
+        (cosetLeafBasePt (ctx.logDomAt k) (ctx.logLeavesAt k) rdFin.queries[j.val])
+        #[rdFin.roundAlphas[0]!, rdFin.roundAlphas[1]!, rdFin.roundAlphas[2]!] = some (foldedVal, foldedPtBase) := by
+      rw [← hxBase, ← halArr]; exact hfold
+    have hfAlign := foldCosetLeaf_eq_foldWord3 (hctx.domEq k hkLt) (hctx.domLe32 k hkLt)
+      ⟨rdFin.queries[j.val], kFin.hOpenExt.2.1 j.val hjLt⟩ w₀ hvalsAg hfold3
+    have hf1 : GoldilocksExt5.toModel foldedVal =
+        foldWordStep (GoldilocksExt5.toModel rdFin.roundAlphas[2]!) w₂
+          (cosetRep3 (ctx.logDomAt k) (ctx.logLeavesAt k))
+          (cosetDom3Pt (ctx.logDomAt k) (ctx.logLeavesAt k)
+            ⟨rdFin.queries[j.val], kFin.hOpenExt.2.1 j.val hjLt⟩) := hfAlign.1
+    rw [← hqIdxEq j, ← hf1, hhorner, evalUnivariateHorner_refines,
+      goldilocksExt5_toModel_embed, hfAlign.2]
+  -- 3-step folding reconstruction on `polyOfArrayExt5 rdFin.residual`
+  let GFin : Finset (Fin (2 ^ ctx.logLeavesAt k)) := Finset.univ.filter fun idx =>
+    foldWordStep (GoldilocksExt5.toModel rdFin.roundAlphas[2]!) w₂
+      (cosetRep3 (ctx.logDomAt k) (ctx.logLeavesAt k))
+      (cosetDom3Pt (ctx.logDomAt k) (ctx.logLeavesAt k) idx) =
+    (polyOfArrayExt5 rdFin.residual).eval (cosetDom3Pt (ctx.logDomAt k) (ctx.logLeavesAt k) idx)
+  have hGFinCard : (ctx.rcAt k).cert.thrLo ≤ 8 * GFin.card := by
+    by_contra hlt; push Not at hlt
+    have hBeq := finalPowBadQuerySetGen_eq (ctx := ctx) (D := D) (rFin := rFinSt) hlt
+    apply hNotAllInBFin; intro j; rw [hBeq]
+    exact Finset.mem_filter.mpr ⟨Finset.mem_univ _, hqMatchRes j⟩
+  have hResDeg : (polyOfArrayExt5 rdFin.residual).degree < ((ctx.rcAt k).cert.d / 8 : ℕ) := by
+    have h1 := polyOfArrayExt5_degree_lt rdFin.residual
+    have hdEq : (ctx.rcAt k).cert.d / 8 = rdFin.residual.size := by
+      have h8 : (ctx.rcAt k).cert.d = 8 * 2 ^ ctx.fln := hctx.dFinDiv8
+      rw [rdFin.hresSz]; change (ctx.rcAt k).cert.d / 8 = 2 ^ ctx.fln; omega
+    rwa [hdEq]
+  let ts0 : TermScState ctx.fln :=
+    ⟨fun f => s3.wt3 (f ∘ finCongr hmeq),
+     polyTable ctx.fln (polyOfArrayExt5 rdFin.residual), s3.claim3⟩
+  have hMleTs0 : ∀ s : Fin ctx.fln → Fp5Model,
+      Multilinear.mleEval ts0.wt s = Multilinear.mleEval s3.wt3 (s ∘ finCongr hmeq) := fun s => by
+    have haux : ∀ (a b : ℕ) (h : a = b) (w : (Fin a → Bool) → Fp5Model) (pt : Fin b → Fp5Model),
+        Multilinear.mleEval (fun f : Fin b → Bool => w (f ∘ finCongr h)) pt =
+          Multilinear.mleEval w (pt ∘ finCongr h) := by
+      intro a b h; subst h; intros; rfl
+    exact haux mOut ctx.fln hmeq s3.wt3 s
+  refine ⟨ts0, hTermStartDb, hMleTs0, rfl, hs3Cl, ?_⟩
+  intro hTermCl
+  rcases whir_three_fold_reconstruct_259 (hctx.domEq k hkLt) (hctx.domLe32 k hkLt) (hctx.κGe3 k hkLt)
+      (hctx.sub1Ok259 k hkLt) (hctx.sub2Ok259 k hkLt) (hctx.sub3Ok259 k hkLt) w₀ α0M α1M
+      (GoldilocksExt5.toModel rdFin.roundAlphas[2]!) hResDeg hGFinCard
+      (fun idx hidx => (Finset.mem_filter.mp hidx).2) with
+    hL1 | hL2 | hL3 | ⟨PFin, BFin, hPDeg, hBSub, hBCard, hBAg, hFold3⟩
+  · exact False.elim (hNoBad1 (Or.inl hL1))
+  · exact False.elim (hNoBad2 (Or.inl hL2))
+  · exact False.elim (hNoBad3 (Or.inl hL3))
+  · have hPFinL : PFin ∈ L₀ := by
+      dsimp only [L₀, dbRoundJohnsonList]; rw [mem_singleJohnsonList]
+      refine ⟨hPDeg, hBCard.trans (Finset.card_le_card fun x hx =>
+        Finset.mem_filter.mpr ⟨hBSub hx, hBAg x hx⟩)⟩
+    have hpt3 : polyTable mOut (polyOfArrayExt5 rdFin.residual) =
+        foldFirst (GoldilocksExt5.toModel rdFin.roundAlphas[2]!)
+          (foldFirst α1M (foldFirst α0M (polyTable (mOut + 3) PFin))) := by
+      rw [← hFold3, polyTable_foldPoly, polyTable_foldPoly, polyTable_foldPoly]
+    have hSumEq : whirClaimSum ts0.wt ts0.poly =
+        whirClaimSum s3.wt3 (polyTable mOut (polyOfArrayExt5 rdFin.residual)) := by
+      have haux : ∀ (a b : ℕ) (h : a = b) (w : (Fin a → Bool) → Fp5Model) (P : Fp5Model[X]),
+          whirClaimSum (fun f : Fin b → Bool => w (f ∘ finCongr h)) (polyTable b P) =
+            whirClaimSum w (polyTable a P) := by
+        intro a b h; subst h; intros; rfl
+      exact haux mOut ctx.fln hmeq s3.wt3 (polyOfArrayExt5 rdFin.residual)
+    have hCl2 : s2.claim2 = whirClaimSum s2.wt2
+        (foldFirst α1M (foldFirst α0M (polyTable (mOut + 3) PFin))) := by
+      by_contra hne
+      refine hNoBad3 (Or.inr ⟨PFin, hPFinL, hne, ?_⟩)
+      change s3.claim3 = whirClaimSum s3.wt3 _
+      rw [← hpt3, ← hSumEq]; exact hTermCl
+    have hCl1 : s1.claim1 = whirClaimSum s1.wt1 (foldFirst α0M (polyTable (mOut + 3) PFin)) := by
+      by_contra hne; exact hNoBad2 (Or.inr ⟨PFin, hPFinL, hne, hCl2⟩)
+    have hCl0 : eFinC.claim = whirClaimSum eFinC.wt (polyTable (mOut + 3) PFin) := by
+      by_contra hne; exact hNoBad1 (Or.inr ⟨PFin, hPFinL, hne, hCl1⟩)
+    rw [castRoundEntry_claim, whirClaimSum_castRoundEntry] at hCl0
+    exact ⟨PFin, by dsimp only [L₀] at hPFinL; rwa [heFinCRoot] at hPFinL, hCl0⟩
+
+/-- **Generalized Terminal Sumcheck Peel (`whirTermGen_peel`):**
+Induction over `dbTermStateGen ctx D j` (`j = 0..ctx.fln`) starting at round `6 * R + 1`! -/
+theorem whirTermGen_peel
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) {D : WhirQromX → Option WhirQromY}
+    (hNoBad : ¬ WhirDbBadGen ctx D)
+    {stFin : Digest64} {ts0 : TermScState ctx.fln}
+    {curIn : TwoCursor} {chIn : V7Challenger} {evalPoint : Array GoldilocksExt5}
+    {claimIn : GoldilocksExt5} {baseOods : Array (GoldilocksExt5 × GoldilocksExt5)}
+    {combRand : GoldilocksExt5} {allFolds : Array GoldilocksExt5}
+    {glued : Array GluedClaim} {residual : Array GoldilocksExt5}
+    (hStartDb : dbTermStartGen ctx D stFin = some ts0)
+    (hmIn : ChMeta chIn (6 * ctx.numRounds + 1).toUInt64 stFin ByteArray.empty)
+    (hPoly0 : ts0.poly = polyTable ctx.fln (polyOfArrayExt5 residual))
+    (hCl0 : ts0.claim = GoldilocksExt5.toModel claimIn)
+    (td : WhirTermData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct curIn chIn evalPoint claimIn
+      baseOods combRand allFolds glued residual)
+    (kt : TermKeysInDbGen ctx.numRounds D ctx.pAct curIn chIn evalPoint claimIn baseOods combRand
+      allFolds glued residual td)
+    (hWAlign : Multilinear.mleEval ts0.wt (arrayToFinExt5 ctx.fln td.tail) =
+      GoldilocksExt5.toModel td.termW) :
+    ts0.claim = whirClaimSum ts0.wt ts0.poly := by
+  have hNoCol : ¬ DbHasCollision whirObs D := fun h => hNoBad (Or.inl h)
+  have hNoKey : ∀ x y, D x = some y → ¬ whirKeyBadAtGen ctx D x y :=
+    fun x y hx hb => hNoBad (Or.inr ⟨x, y, hx, hb⟩)
+  let H := whirOracleOfDbFor ctx.numRounds D
+  have hR6 := hctx.numRoundsLe6
+  have hflnLe9 := hctx.flnLe9
+  have hflnEq : ctx.pAct.logFinalPolyLen = ctx.fln := rfl
+  let tailSuf : (j : ℕ) → Fin (ctx.fln - j) → Fp5Model := fun j i =>
+    GoldilocksExt5.toModel td.tail[j + i.val]!
+  let tsAt : (j : ℕ) → TermScState (ctx.fln - j) :=
+    termScStateAt ctx.fln ts0 kt.c0s kt.c2s td.tail
+  have hFwd : ∀ j (hj : j ≤ ctx.fln),
+      dbTermStateGen ctx D j (kt.chsSc ⟨j, by omega⟩).state = some (tsAt j) ∧
+      ChMeta (kt.chsSc ⟨j, by omega⟩) ((6 * ctx.numRounds + 1).toUInt64 + j.toUInt64)
+        (kt.chsSc ⟨j, by omega⟩).state ByteArray.empty ∧
+      (tsAt j).claim = GoldilocksExt5.toModel (kt.sigmasSc ⟨j, by omega⟩) ∧
+      Multilinear.mleEval (tsAt j).wt (tailSuf j) =
+        Multilinear.mleEval ts0.wt (arrayToFinExt5 ctx.fln td.tail) ∧
+      Multilinear.mleEval (tsAt j).poly (tailSuf j) =
+        Multilinear.mleEval ts0.poly (arrayToFinExt5 ctx.fln td.tail) := by
+    intro j
+    induction j with
+    | zero =>
+      intro _
+      have h0 : (⟨0, by omega⟩ : Fin (ctx.pAct.logFinalPolyLen + 1)) = 0 := Fin.ext rfl
+      rw [h0, kt.hSc0.2.1, kt.hSc0.2.2.2.1]
+      refine ⟨?_, ?_, ?_, ?_, ?_⟩
+      · unfold dbTermStateGen; rw [hmIn.2.2.2.1, hStartDb]; rfl
+      · simpa [hmIn.2.2.2.1] using hmIn
+      · dsimp only [tsAt, termScStateAt]; rw [castTermScState_claim]; exact hCl0
+      · dsimp only [tsAt, termScStateAt]; rw [mleEval_castTerm_wt]; congr 1; funext i
+        simp [tailSuf, arrayToFinExt5]
+      · dsimp only [tsAt, termScStateAt]; rw [mleEval_castTerm_poly]; congr 1; funext i
+        simp [tailSuf, arrayToFinExt5]
+    | succ j ih =>
+      intro hj1
+      have hj : j < ctx.fln := by omega
+      obtain ⟨hDbPrev, hmPrev, hClPrev, hWtPrev, hPolyPrev⟩ := ih (by omega)
+      let jf : Fin ctx.pAct.logFinalPolyLen := ⟨j, by omega⟩
+      obtain ⟨ySc, yAbs, hDSc, hDAbs, hmNext⟩ := kt.hScDb jf
+      obtain ⟨_, _, _, hsc_s, hsc_e⟩ := kt.hScStep jf
+      have hcastEq : jf.castSucc = (⟨j, by omega⟩ : Fin (ctx.pAct.logFinalPolyLen + 1)) := Fin.ext rfl
+      have hsuccEq : jf.succ = (⟨j + 1, by omega⟩ : Fin (ctx.pAct.logFinalPolyLen + 1)) := Fin.ext rfl
+      rw [hcastEq] at hDAbs hsc_s hsc_e
+      rw [hsuccEq] at hmNext hsc_s hsc_e
+      have hStepR : (6 * ctx.numRounds + 1).toUInt64 + j.toUInt64 + 1 =
+          (6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64 := by
+        apply UInt64.toNat_inj.mp; simp [Nat.toUInt64, UInt64.toNat_add]; omega
+      have hTermR : (6 * ctx.numRounds + 2 + j).toUInt64 =
+          (6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64 := by
+        apply UInt64.toNat_inj.mp; simp [Nat.toUInt64, UInt64.toNat_add]; omega
+      have htn : ((6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64).toNat =
+          6 * ctx.numRounds + 2 + j := by
+        simp [Nat.toUInt64, UInt64.toNat_add]; omega
+      have hrAbs : isWhirAbsSqzRoundFor ctx.numRounds
+          ((6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64) = true := by
+        unfold isWhirAbsSqzRoundFor
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, htn]
+        right; omega
+      have hdSc : H.hashBytes .whirSumcheck (encodeSumcheckRound (kt.c0s jf) (kt.c2s jf)) = ySc 0 :=
+        whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDSc
+      have hPreSc := dbPreimageSc_of_noCol hNoCol hDSc
+      have hmObs : ChMeta (observeTaggedWith H (kt.chsSc ⟨j, by omega⟩) .whirSumcheck
+            (encodeSumcheckRound (kt.c0s jf) (kt.c2s jf)))
+          ((6 * ctx.numRounds + 1).toUInt64 + j.toUInt64) (kt.chsSc ⟨j, by omega⟩).state
+          (digest64Bytes (ySc 0)) := by
+        unfold observeTaggedWith; rw [hdSc]; exact observeDigest64_meta_empty hmPrev (ySc 0)
+      obtain ⟨_, hal⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hmObs
+        (by rw [digest64Bytes_size]; decide) (hStepR.symm ▸ hrAbs)
+        (absorbMsg_digest64_size_le (((6 * ctx.numRounds + 1).toUInt64 + j.toUInt64) + 1) _ _)
+        (by rw [hStepR]; exact hDAbs)
+      have hNoTermBad : ¬ whirTermBadAtGen ctx D j (kt.chsSc ⟨j, by omega⟩).state (digest64Bytes (ySc 0)) yAbs := by
+        intro hb
+        refine hNoKey _ yAbs hDAbs (Or.inl ⟨_, (6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64,
+          (kt.chsSc ⟨j, by omega⟩).state, digest64Bytes (ySc 0), rfl,
+          by simp [jf, BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+          Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨by omega, by omega, ?_⟩)))))))))⟩)
+        have hsub : ((6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64).toNat -
+            (6 * ctx.numRounds + 2) = j := by omega
+        rwa [hsub]
+      have hNoHit : ¬ xofHit1 (xofWords fun i : Fin 24 => yAbs i.succ) fun αM =>
+          let ts := castTermScState (by omega : ctx.fln - j = (ctx.fln - (j + 1)) + 1) (tsAt j)
+          scStepBad (m := ctx.fln - (j + 1)) ({0} : Finset Fp5Model[X]) (fun _ => ts.poly) ts.wt
+            ts.claim (GoldilocksExt5.toModel (kt.c0s jf)) (GoldilocksExt5.toModel (kt.c2s jf)) αM :=
+        fun hh => hNoTermBad ⟨hj, ySc 0, tsAt j, kt.c0s jf, kt.c2s jf,
+          decodeDigest64_digest64Bytes _, hDbPrev, hPreSc, hh⟩
+      obtain ⟨p, x, hsc, _⟩ := xofHit1_not_elim hNoHit
+      have hαEq := (sampleChallengeExt5With_eq_of_aligned_some hal hsc hsc_s).1
+      have hNextDb : dbTermStateGen ctx D (j + 1) (yAbs 0) = some (tsAt (j + 1)) := by
+        unfold dbTermStateGen
+        rw [dite_eq_left hj, dbAbsorbInfo_of_noCol hNoCol hDAbs, Option.bind_some]; dsimp only [jf]
+        rw [hTermR, ite_eq_left (beq_self_eq_true _), decodeDigest64_digest64Bytes, Option.bind_some,
+          hDbPrev, Option.bind_some, hPreSc, Option.bind_some]
+        rw [hsc, Option.map_some]; dsimp only; rw [← hαEq]
+        dsimp only [jf]
+        rw [show tsAt (j + 1) = _ from termScStateAt_succ ts0 kt.c0s kt.c2s td.tail hj]
+        rfl
+      have hConsPt :
+          Fin.cons (GoldilocksExt5.toModel td.tail[j]!) (tailSuf (j + 1)) ∘
+            finCongr (by omega : ctx.fln - j = (ctx.fln - (j + 1)) + 1) =
+          tailSuf j := by
+        funext i; dsimp only [Function.comp_apply]
+        generalize hhi : finCongr (by omega : ctx.fln - j = (ctx.fln - (j + 1)) + 1) i = hi
+        revert hhi
+        refine Fin.cases (fun hhi => ?_) (fun i' hhi => ?_) hi
+        · have hi0 : i.val = 0 := by simpa using congrArg Fin.val hhi
+          simp [tailSuf, hi0]
+        · have hiS : i.val = i'.val + 1 := by simpa using congrArg Fin.val hhi
+          simp only [Fin.cons_succ, tailSuf, hiS]
+          rw [show j + 1 + i'.val = j + (i'.val + 1) by omega]
+      have hTsSucc : tsAt (j + 1) =
+          termScStepOpt (castTermScState (by omega : ctx.fln - j = (ctx.fln - (j + 1)) + 1) (tsAt j))
+            (kt.c0s ⟨j, hj⟩) (kt.c2s ⟨j, hj⟩) td.tail[j]! :=
+        termScStateAt_succ ts0 kt.c0s kt.c2s td.tail hj
+      refine ⟨by rw [hmNext.2.2.2.1]; exact hNextDb,
+        by rw [hmNext.2.2.2.1]; exact hmNext, ?_, ?_, ?_⟩
+      · rw [hTsSucc]; unfold termScStepOpt; dsimp only
+        rw [castTermScState_claim, hClPrev, hsc_e, sumcheckEvalDeg2_refines]
+      · rw [hTsSucc, termScStepOpt_mleEval_wt, mleEval_castTerm_wt, hConsPt]; exact hWtPrev
+      · rw [hTsSucc, termScStepOpt_mleEval_poly, mleEval_castTerm_poly, hConsPt]; exact hPolyPrev
+  -- Base case `j = ctx.fln`
+  have hBase : (tsAt ctx.fln).claim = whirClaimSum (tsAt ctx.fln).wt (tsAt ctx.fln).poly := by
+    obtain ⟨_, _, hClF, hWtF, hPolyF⟩ := hFwd ctx.fln le_rfl
+    have hLast : (⟨ctx.fln, by omega⟩ : Fin (ctx.pAct.logFinalPolyLen + 1)) =
+        Fin.last ctx.pAct.logFinalPolyLen := Fin.ext hflnEq.symm
+    rw [hLast, kt.hSc0.2.2.2.2] at hClF
+    have h0mle : ∀ (f : (Fin (ctx.fln - ctx.fln) → Bool) → Fp5Model)
+        (pt : Fin (ctx.fln - ctx.fln) → Fp5Model),
+        Multilinear.mleEval f pt = f (fun i => absurd i.isLt (by omega)) := fun f pt => by
+      let _ : Unique (Fin (ctx.fln - ctx.fln) → Bool) :=
+        { default := fun i => absurd i.isLt (by omega),
+          uniq := fun g => funext fun i => absurd i.isLt (by omega) }
+      unfold Multilinear.mleEval eqPoly
+      rw [Fintype.sum_unique]
+      have hemp : (Finset.univ : Finset (Fin (ctx.fln - ctx.fln))) = ∅ :=
+        Finset.eq_empty_iff_forall_notMem.mpr fun i _ => absurd i.isLt (by omega)
+      rw [hemp, Finset.prod_empty, mul_one]; rfl
+    have h0sum : whirClaimSum (tsAt ctx.fln).wt (tsAt ctx.fln).poly =
+        (tsAt ctx.fln).wt (fun i => absurd i.isLt (by omega)) *
+        (tsAt ctx.fln).poly (fun i => absurd i.isLt (by omega)) := by
+      let _ : Unique (Fin (ctx.fln - ctx.fln) → Bool) :=
+        { default := fun i => absurd i.isLt (by omega),
+          uniq := fun g => funext fun i => absurd i.isLt (by omega) }
+      unfold whirClaimSum; rw [Fintype.sum_unique]; rfl
+    have hResEval := mleEval_refines td.hresEval
+    have hPolyEval : Multilinear.mleEval ts0.poly (arrayToFinExt5 ctx.fln td.tail) =
+        GoldilocksExt5.toModel td.resEval := by
+      rw [hPoly0, hResEval.2]
+      have hcong : ∀ (a b : ℕ) (h : a = b) (P : Fp5Model[X]) (u : Fin a → Fp5Model) (v : Fin b → Fp5Model),
+          (∀ i : Fin a, u i = v (finCongr h i)) →
+          Multilinear.mleEval (polyTable a P) u = Multilinear.mleEval (polyTable b P) v := by
+        intro a b h; subst h; intro P u v huv; congr 1; funext i; exact huv i
+      exact hcong ctx.fln td.tail.size kt.hTailSz.symm _ _ _ fun i => by
+        simp [arrayToFinExt5, getElem!_pos td.tail i.val (by rw [kt.hTailSz]; exact i.isLt)]
+        rfl
+    rw [h0mle] at hWtF hPolyF
+    rw [h0sum, hWtF, hPolyF, hWAlign, hPolyEval, hClF, td.hcheck]
+    change GoldilocksExt5.toModel (td.termW * td.resEval) = _
+    exact GoldilocksExt5.toModel_mul _ _
+  -- Backward induction `j = ctx.fln .. 0`
+  have hBwd : ∀ d (hd : d ≤ ctx.fln),
+      (tsAt (ctx.fln - d)).claim = whirClaimSum (tsAt (ctx.fln - d)).wt (tsAt (ctx.fln - d)).poly := by
+    intro d
+    induction d with
+    | zero => intro _; simpa using hBase
+    | succ d ih =>
+      intro hd
+      set j := ctx.fln - (d + 1)
+      have hj : j < ctx.fln := by omega
+      have hj1 : j + 1 = ctx.fln - d := by omega
+      have hNext := ih (by omega)
+      rw [← hj1] at hNext
+      obtain ⟨hDbPrev, hmPrev, _, _, _⟩ := hFwd j (by omega)
+      let jf : Fin ctx.pAct.logFinalPolyLen := ⟨j, by omega⟩
+      obtain ⟨ySc, yAbs, hDSc, hDAbs, _⟩ := kt.hScDb jf
+      obtain ⟨_, _, _, hsc_s, _⟩ := kt.hScStep jf
+      have hcastEq : jf.castSucc = (⟨j, by omega⟩ : Fin (ctx.pAct.logFinalPolyLen + 1)) := Fin.ext rfl
+      have hsuccEq : jf.succ = (⟨j + 1, by omega⟩ : Fin (ctx.pAct.logFinalPolyLen + 1)) := Fin.ext rfl
+      rw [hcastEq] at hDAbs hsc_s; rw [hsuccEq] at hsc_s
+      have hStepR : (6 * ctx.numRounds + 1).toUInt64 + j.toUInt64 + 1 =
+          (6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64 := by
+        apply UInt64.toNat_inj.mp; simp [Nat.toUInt64, UInt64.toNat_add]; omega
+      have htn : ((6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64).toNat =
+          6 * ctx.numRounds + 2 + j := by
+        simp [Nat.toUInt64, UInt64.toNat_add]; omega
+      have hrAbs : isWhirAbsSqzRoundFor ctx.numRounds
+          ((6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64) = true := by
+        unfold isWhirAbsSqzRoundFor
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, htn]
+        right; omega
+      have hdSc : H.hashBytes .whirSumcheck (encodeSumcheckRound (kt.c0s jf) (kt.c2s jf)) = ySc 0 :=
+        whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (scRoundBytes_size_le _ _) hDSc
+      have hPreSc := dbPreimageSc_of_noCol hNoCol hDSc
+      have hmObs : ChMeta (observeTaggedWith H (kt.chsSc ⟨j, by omega⟩) .whirSumcheck
+            (encodeSumcheckRound (kt.c0s jf) (kt.c2s jf)))
+          ((6 * ctx.numRounds + 1).toUInt64 + j.toUInt64) (kt.chsSc ⟨j, by omega⟩).state
+          (digest64Bytes (ySc 0)) := by
+        unfold observeTaggedWith; rw [hdSc]; exact observeDigest64_meta_empty hmPrev (ySc 0)
+      obtain ⟨_, hal⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hmObs
+        (by rw [digest64Bytes_size]; decide) (hStepR.symm ▸ hrAbs)
+        (absorbMsg_digest64_size_le (((6 * ctx.numRounds + 1).toUInt64 + j.toUInt64) + 1) _ _)
+        (by rw [hStepR]; exact hDAbs)
+      have hNoTermBad : ¬ whirTermBadAtGen ctx D j (kt.chsSc ⟨j, by omega⟩).state (digest64Bytes (ySc 0)) yAbs := by
+        intro hb
+        refine hNoKey _ yAbs hDAbs (Or.inl ⟨_, (6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64,
+          (kt.chsSc ⟨j, by omega⟩).state, digest64Bytes (ySc 0), rfl,
+          by simp [jf, BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+          Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨by omega, by omega, ?_⟩)))))))))⟩)
+        have hsub : ((6 * ctx.numRounds + 1).toUInt64 + (j + 1).toUInt64).toNat -
+            (6 * ctx.numRounds + 2) = j := by omega
+        rwa [hsub]
+      let ts := castTermScState (by omega : ctx.fln - j = (ctx.fln - (j + 1)) + 1) (tsAt j)
+      have hNoHit : ¬ xofHit1 (xofWords fun i : Fin 24 => yAbs i.succ) fun αM =>
+          scStepBad (m := ctx.fln - (j + 1)) ({0} : Finset Fp5Model[X]) (fun _ => ts.poly) ts.wt
+            ts.claim (GoldilocksExt5.toModel (kt.c0s jf)) (GoldilocksExt5.toModel (kt.c2s jf)) αM :=
+        fun hh => hNoTermBad ⟨hj, ySc 0, tsAt j, kt.c0s jf, kt.c2s jf,
+          decodeDigest64_digest64Bytes _, hDbPrev, hPreSc, hh⟩
+      obtain ⟨p, x, hsc, hNoSc'⟩ := xofHit1_not_elim hNoHit
+      have hαEq := (sampleChallengeExt5With_eq_of_aligned_some hal hsc hsc_s).1
+      have hNoSc : ¬ scStepBad (m := ctx.fln - (j + 1)) ({0} : Finset Fp5Model[X])
+          (fun _ => ts.poly) ts.wt ts.claim
+          (GoldilocksExt5.toModel (kt.c0s jf)) (GoldilocksExt5.toModel (kt.c2s jf))
+          (GoldilocksExt5.toModel td.tail[j]!) := by rw [hαEq]; exact hNoSc'
+      have hTsSucc := termScStateAt_succ ts0 kt.c0s kt.c2s td.tail hj
+      change (termScStateAt ctx.fln ts0 kt.c0s kt.c2s td.tail (j + 1)).claim =
+        whirClaimSum (termScStateAt ctx.fln ts0 kt.c0s kt.c2s td.tail (j + 1)).wt
+          (termScStateAt ctx.fln ts0 kt.c0s kt.c2s td.tail (j + 1)).poly at hNext
+      rw [hTsSucc] at hNext
+      unfold termScStepOpt at hNext
+      have htsEq : ts.claim = whirClaimSum ts.wt ts.poly := by
+        by_contra hne; exact hNoSc ⟨0, Finset.mem_singleton_self 0, hne, hNext⟩
+      dsimp only [ts] at htsEq
+      rwa [castTermScState_claim, whirClaimSum_castTerm] at htsEq
+  have h0 := hBwd ctx.fln le_rfl
+  rw [Nat.sub_self] at h0
+  dsimp only [tsAt, termScStateAt] at h0
+  rwa [castTermScState_claim, whirClaimSum_castTerm] at h0
+
+
+
+/-- **Unified Inductive Peel across Rounds `r .. R - 1` + Terminal Sumcheck (`whirInterChainGen_peel`):**
+Simultaneously propagates the exact multilinear weight evaluation invariant forward AND peels
+the Johnson-list claim backward across ALL `rem` remaining intermediate rounds, the final round
+`rFin = R - 1`, and the `ctx.fln` terminal sumcheck rounds — uniformly for ANY `R ∈ {4, 5, 6}`! -/
+private theorem whirInterChainGen_peel
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) {D : WhirQromX → Option WhirQromY}
+    (hNoBad : ¬ WhirDbBadGen ctx D)
+    {evalPoint : Array GoldilocksExt5}
+    (hevalSz : evalPoint.size = ctx.m0)
+    {baseOods : Array (GoldilocksExt5 × GoldilocksExt5)} {combRand : GoldilocksExt5}
+    {bg : GoldilocksExt5} {zOpt : Option GoldilocksExt5}
+    {rFin : ℕ} (hrFinEq : rFin = ctx.numRounds - 1)
+    {curEnd : TwoCursor} {chEnd : V7Challenger} {claimEnd : GoldilocksExt5} {rootEnd : Digest64}
+    {foldsEnd : Array GoldilocksExt5} {gluedEnd : Array GluedClaim}
+    (rdFin : WhirFinalRoundData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct rFin
+      curEnd chEnd claimEnd rootEnd (ctx.rcAt rFin).numQueries)
+    (td : WhirTermData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct rdFin.c5 rdFin.t5 evalPoint
+      rdFin.claimOut baseOods combRand (foldsEnd ++ rdFin.roundAlphas) gluedEnd rdFin.residual)
+    (kFin : FinalRoundKeysInDbGen ctx.numRounds rFin D ctx.pAct curEnd chEnd claimEnd rootEnd
+      (ctx.rcAt rFin).numQueries rdFin)
+    (kTerm : TermKeysInDbGen ctx.numRounds D ctx.pAct rdFin.c5 rdFin.t5 evalPoint rdFin.claimOut
+      baseOods combRand (foldsEnd ++ rdFin.roundAlphas) gluedEnd rdFin.residual td)
+    {r rem : ℕ} {curIn : TwoCursor} {chIn : V7Challenger} {claimIn : GoldilocksExt5}
+    {rootIn : Digest64} {foldsIn : Array GoldilocksExt5} {gluedIn : Array GluedClaim}
+    (chain : WhirInterChain (whirOracleOfDbFor ctx.numRounds D) ctx.pAct bg zOpt
+      (fun k => (ctx.rcAt k).numQueries) r rem curIn chIn claimIn rootIn foldsIn gluedIn
+      curEnd chEnd claimEnd rootEnd foldsEnd gluedEnd)
+    (kChain : InterChainKeysInDbGen ctx.numRounds D ctx.pAct bg zOpt
+      (fun k => (ctx.rcAt k).numQueries) chain)
+    (hr1 : 1 ≤ r) (hsum : r + rem = ctx.numRounds - 1)
+    (hFoldsSz : foldsIn.size = 3 * r)
+    {stIn : Digest64} {eIn : RoundEntryState (ctx.mAt r)}
+    (heInDb : dbRoundEntryGen ctx r D stIn = some eIn)
+    (hmIn : ChMeta chIn (6 * r + 2).toUInt64 stIn ByteArray.empty)
+    (heInRoot : eIn.root = rootIn)
+    (hclIn : eIn.claim = GoldilocksExt5.toModel claimIn)
+    (hWtAlign :
+      let fullPoint := (foldsEnd ++ rdFin.roundAlphas) ++ td.tail
+      let suf (o k : ℕ) : Fin k → Fp5Model := fun i => GoldilocksExt5.toModel fullPoint[o + i.val]!
+      let glTerm (g : GluedClaim) : Fp5Model :=
+        GoldilocksExt5.toModel g.scalar *
+          GoldilocksExt5.toModel (Cryptix.CertiWHIR.univariateWeightEval g.point
+            (fullPoint.extract g.foldStart fullPoint.size))
+      Multilinear.mleEval eIn.wt (suf (3 * r) (ctx.mAt r)) =
+        GoldilocksExt5.toModel td.baseW + ∑ i : Fin gluedIn.size, glTerm gluedIn[i.val]) :
+    ∃ PIn ∈ dbRoundJohnsonList D ctx.pAct r (ctx.rcAt r) eIn.root,
+      eIn.claim = whirClaimSum eIn.wt (polyTable (ctx.mAt r) PIn) := by
+  have hk3Act : ctx.pAct.foldingFactor = 3 := by
+    unfold WhirQromGenCtx.pAct; cases ctx.p.mode <;> exact hctx.foldK3
+  revert rdFin td kFin kTerm hr1 hsum hFoldsSz stIn eIn heInDb hmIn heInRoot hclIn hWtAlign
+  induction kChain with
+  | @nil r cur ch claim root folds glued =>
+    intro rdFin td kFin kTerm hr1 hsum hFoldsSz stIn eIn heInDb hmIn heInRoot hclIn hWtAlign
+    have hrEq : r = ctx.numRounds - 1 := by omega
+    subst hrEq
+    have hRge2 := hctx.numRoundsGe2
+    let fullPoint := (folds ++ rdFin.roundAlphas) ++ td.tail
+    let suf (o k : ℕ) : Fin k → Fp5Model := fun i => GoldilocksExt5.toModel fullPoint[o + i.val]!
+    have hmIn' : ChMeta ch (6 * rFin + 2).toUInt64 stIn ByteArray.empty := by
+      rw [hrFinEq]; exact hmIn
+    obtain ⟨ts0, hStartDb, hMleTs0, hPoly0, hCl0, hPeelFin⟩ :=
+      whirFinalRoundGen_step hctx hNoBad hrFinEq heInDb hmIn' heInRoot hclIn rdFin kFin
+    have hWAlignTerm : Multilinear.mleEval ts0.wt (arrayToFinExt5 ctx.fln td.tail) =
+        GoldilocksExt5.toModel td.termW := by
+      have hglRef := (evalGluedWeight_refines td.htermW).2
+      rw [hglRef, ← hWtAlign]
+      rw [hMleTs0, mleEval_foldFirst3, mleEval_castRoundEntry]
+      have hfpFin : ∀ t (ht : t < 3), fullPoint[3 * (ctx.numRounds - 1) + t]! = rdFin.roundAlphas[t]! := fun t ht => by
+        dsimp only [fullPoint]
+        rw [arr_getElem!_append_left (folds ++ rdFin.roundAlphas) td.tail
+              (by rw [Array.size_append, hFoldsSz, kFin.hScLen]; omega),
+            arr_getElem!_append_right folds rdFin.roundAlphas (by omega)
+              (by rw [hFoldsSz, kFin.hScLen]; omega)]
+        simp [hFoldsSz]
+      have hTailSuf : arrayToFinExt5 ctx.fln td.tail ∘
+          finCongr (by unfold WhirQromGenCtx.mAt; omega : ctx.mAt ((ctx.numRounds - 1) + 1) = ctx.fln) =
+          suf (3 * (ctx.numRounds - 1) + 3) (ctx.mAt ((ctx.numRounds - 1) + 1)) := by
+        funext i; dsimp only [Function.comp_apply, arrayToFinExt5, suf, fullPoint]
+        have hszFR : (folds ++ rdFin.roundAlphas).size = 3 * (ctx.numRounds - 1) + 3 := by
+          rw [Array.size_append, hFoldsSz, kFin.hScLen]
+        have hiLt : i.val < ctx.fln := by
+          have := i.isLt; unfold WhirQromGenCtx.mAt at this; omega
+        rw [arr_getElem!_append_right (folds ++ rdFin.roundAlphas) td.tail
+          (by omega) (by rw [hszFR, kTerm.hTailSz]; exact Nat.add_lt_add_left hiLt _)]
+        simp [hszFR]
+      rw [hTailSuf, ← hfpFin 0 (by decide), ← hfpFin 1 (by decide), ← hfpFin 2 (by decide),
+        arr_getElem!_suf_cons3]
+      congr 1
+    have hTermEq := whirTermGen_peel hctx hNoBad hStartDb kFin.hMetaOut hPoly0 hCl0 td kTerm hWAlignTerm
+    exact hPeelFin hTermEq
+  | @cons r rem cur ch claim root folds glued curEnd chEnd claimEnd rootEnd foldsEnd gluedEnd
+      rd rest kd kRest ih =>
+    intro rdFin td kFin kTerm hr1 hsum hFoldsSz stIn eIn heInDb hmIn heInRoot hclIn hWtAlign
+    have hkNext : r + 1 < ctx.numRounds := by have := hctx.numRoundsGe2; omega
+    have hkLt : r < ctx.numRounds := by omega
+    let fullPoint := (foldsEnd ++ rdFin.roundAlphas) ++ td.tail
+    have hfpSz : fullPoint.size = ctx.m0 := td.hfullSz.trans hevalSz
+    let suf (o k : ℕ) : Fin k → Fp5Model := fun i => GoldilocksExt5.toModel fullPoint[o + i.val]!
+    let glTerm (g : GluedClaim) : Fp5Model :=
+      GoldilocksExt5.toModel g.scalar *
+        GoldilocksExt5.toModel (Cryptix.CertiWHIR.univariateWeightEval g.point
+          (fullPoint.extract g.foldStart fullPoint.size))
+    obtain ⟨eOut, qPts, heOutDb, heOutRoot, heOutCl, heOutWt, hqPts, hoSz, hfqSz, hPeelStep⟩ :=
+      whirInterRoundGen_step hctx hNoBad hr1 hkNext heInDb hmIn heInRoot hclIn rd kd
+    have hNextR : (6 * r + 2).toUInt64 + 6 = (6 * (r + 1) + 2).toUInt64 := by
+      apply UInt64.toNat_inj.mp; have := hctx.numRoundsLe6
+      simp [Nat.toUInt64, UInt64.toNat_add]; omega
+    have hmNext : ChMeta rd.t6 (6 * (r + 1) + 2).toUInt64 (kd.yAbsPow 0) ByteArray.empty := by
+      rw [← hNextR]; exact kd.hMetaOut
+    have hFoldsNext : (folds ++ rd.roundAlphas).size = 3 * (r + 1) := by
+      have h1 : (folds ++ rd.roundAlphas).size = folds.size + rd.roundAlphas.size := Array.size_append
+      have h2 := kd.hScLen
+      omega
+    have hWtNext : Multilinear.mleEval eOut.wt (suf (3 * (r + 1)) (ctx.mAt (r + 1))) =
+        GoldilocksExt5.toModel td.baseW +
+          ∑ i : Fin (glued ++ rd.gluedAdded).size, glTerm (glued ++ rd.gluedAdded)[i.val] := by
+      obtain ⟨fTail, _, hfEq, _⟩ := whirInterChain_exists_suffix rest
+      have hfpRd : ∀ t (ht : t < 3), fullPoint[3 * r + t]! = rd.roundAlphas[t]! := fun t ht => by
+        dsimp only [fullPoint]
+        have hlt2 : 3 * r + t < foldsEnd.size := by
+          have h1 : ((folds ++ rd.roundAlphas) ++ fTail).size =
+              (folds ++ rd.roundAlphas).size + fTail.size := Array.size_append
+          rw [hfEq]; omega
+        have hlt1 : 3 * r + t < (foldsEnd ++ rdFin.roundAlphas).size := by
+          have h1 : (foldsEnd ++ rdFin.roundAlphas).size = foldsEnd.size + rdFin.roundAlphas.size :=
+            Array.size_append
+          omega
+        have hsc3 := kd.hScLen
+        rw [arr_getElem!_append_left (foldsEnd ++ rdFin.roundAlphas) td.tail hlt1,
+            arr_getElem!_append_left foldsEnd rdFin.roundAlphas hlt2,
+            hfEq,
+            arr_getElem!_append_left (folds ++ rd.roundAlphas) fTail (by omega),
+            arr_getElem!_append_right folds rd.roundAlphas (by omega) (by omega)]
+        simp [hFoldsSz]
+      have hFoldSzFull : 3 * (r + 1) + ctx.mAt (r + 1) = fullPoint.size := by
+        rw [hfpSz]; unfold WhirQromGenCtx.m0 WhirQromGenCtx.mAt; omega
+      have hGlRd := gluedRound_sum_eq_at (m := ctx.mAt (r + 1)) rd (by omega : folds.size + ctx.pAct.foldingFactor = 3 * (r + 1))
+        fullPoint hFoldSzFull hoSz hfqSz qPts hqPts
+      rw [heOutWt, mleEval_whirWeightShift, mleEval_foldFirst3, mleEval_castRoundEntry]
+      have h3r3 : 3 * (r + 1) = 3 * r + 3 := by omega
+      have hFoldBack :
+          Multilinear.mleEval eIn.wt
+            ((Fin.cons (GoldilocksExt5.toModel rd.roundAlphas[0]!)
+              (Fin.cons (GoldilocksExt5.toModel rd.roundAlphas[1]!)
+                (Fin.cons (GoldilocksExt5.toModel rd.roundAlphas[2]!)
+                  (suf (3 * (r + 1)) (ctx.mAt (r + 1)))))) ∘
+              finCongr (WhirQromGenCtx.OK.mAt_step hkLt)) =
+          Multilinear.mleEval eIn.wt (suf (3 * r) (ctx.mAt r)) := by
+        rw [h3r3, ← hfpRd 0 (by decide), ← hfpRd 1 (by decide), ← hfpRd 2 (by decide),
+          arr_getElem!_suf_cons3]
+        congr 1
+      rw [hFoldBack, hWtAlign, fin_sum_append_arr (f := glTerm)]
+      dsimp only [glTerm, suf]
+      rw [hGlRd]; ring
+    exact hPeelStep (ih rdFin td kFin kTerm (by omega) (by omega) hFoldsNext heOutDb hmNext
+      heOutRoot heOutCl hWtNext)
+
+/-! ### Full Generalized Transparent & ZK Causal Reductions (`R ∈ {4, 5, 6}`) -/
+
+private theorem whirCoreGen_implies_r1Entry
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) {D : WhirQromX → Option WhirQromY}
+    (hNoBad : ¬ WhirDbBadGen ctx D)
+    {evalPoint : Array GoldilocksExt5}
+    (hevalSz : evalPoint.size = ctx.m0)
+    (hevalPt : ∀ i : Fin ctx.m0, GoldilocksExt5.toModel evalPoint[i.val]! = ctx.evalPt i)
+    {baseOods : Array (GoldilocksExt5 × GoldilocksExt5)} (hboSz : baseOods.size = 2)
+    {combRand : GoldilocksExt5}
+    {curInit : TwoCursor} {chInit : V7Challenger} {claimInit : GoldilocksExt5}
+    {root0 : Digest64} {bg : GoldilocksExt5} {zOpt : Option GoldilocksExt5}
+    {curMid : TwoCursor} {chMid : V7Challenger} {claimMid : GoldilocksExt5} {rootMid : Digest64}
+    {foldsMid : Array GoldilocksExt5} {gluedMid : Array GluedClaim}
+    {rFin : ℕ} (hrFinEq : rFin = ctx.numRounds - 1)
+    {rd0 : WhirInterRoundData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct 0 curInit chInit
+      claimInit root0 bg zOpt (ctx.rcAt 0).numQueries ((#[] : Array GoldilocksExt5).size + ctx.pAct.foldingFactor)}
+    {rest : WhirInterChain (whirOracleOfDbFor ctx.numRounds D) ctx.pAct bg zOpt
+      (fun k => (ctx.rcAt k).numQueries) 1 (ctx.numRounds - 2) rd0.c5 rd0.t6 rd0.claimOut rd0.nextRoot
+      (#[] ++ rd0.roundAlphas) (#[] ++ rd0.gluedAdded) curMid chMid claimMid rootMid foldsMid gluedMid}
+    (rdFin : WhirFinalRoundData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct rFin
+      curMid chMid claimMid rootMid (ctx.rcAt rFin).numQueries)
+    (td : WhirTermData (whirOracleOfDbFor ctx.numRounds D) ctx.pAct rdFin.c5 rdFin.t5 evalPoint
+      rdFin.claimOut baseOods combRand (foldsMid ++ rdFin.roundAlphas) gluedMid rdFin.residual)
+    (k0 : InterRoundKeysInDbGen ctx.numRounds D ctx.pAct 0 2 curInit chInit claimInit root0 bg zOpt
+      (ctx.rcAt 0).numQueries ((#[] : Array GoldilocksExt5).size + ctx.pAct.foldingFactor) rd0)
+    (kRest : InterChainKeysInDbGen ctx.numRounds D ctx.pAct bg zOpt
+      (fun k => (ctx.rcAt k).numQueries) rest)
+    (kFin : FinalRoundKeysInDbGen ctx.numRounds rFin D ctx.pAct curMid chMid claimMid rootMid
+      (ctx.rcAt rFin).numQueries rdFin)
+    (kTerm : TermKeysInDbGen ctx.numRounds D ctx.pAct rdFin.c5 rdFin.t5 evalPoint rdFin.claimOut
+      baseOods combRand (foldsMid ++ rdFin.roundAlphas) gluedMid rdFin.residual td)
+    {e1 : RoundEntryState ctx.m1} {qPts0 : Fin (ctx.rcAt 0).numQueries → Fp5Model}
+    (he1Db : dbRoundEntryGen ctx 1 D (k0.yAbsPow 0) = some e1)
+    (he1Root : e1.root = rd0.nextRoot)
+    (he1Cl : e1.claim = GoldilocksExt5.toModel rd0.claimOut)
+    (he1Wt : e1.wt = whirWeightShift
+      (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[2]!)
+        (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[1]!)
+          (foldFirst (GoldilocksExt5.toModel rd0.roundAlphas[0]!)
+            (whirWeight0 (ctx.evalPt3 (by have := hctx.numRoundsGe2; omega))
+              (GoldilocksExt5.toModel combRand)
+              (GoldilocksExt5.toModel (baseOods[0]!).1)
+              (GoldilocksExt5.toModel (baseOods[1]!).1)))))
+      (GoldilocksExt5.toModel rd0.shiftRand)
+      (GoldilocksExt5.toModel (rd0.nextOod[0]!).1)
+      (GoldilocksExt5.toModel (rd0.nextOod[1]!).1) qPts0)
+    (hq0 : ∀ j, qPts0 j = GoldilocksExt5.toModel (rd0.foldedQueries[j.val]!).1)
+    (ho0 : rd0.nextOod.size = 2) (hfq0 : rd0.foldedQueries.size = (ctx.rcAt 0).numQueries) :
+    ∃ P₁ ∈ dbRoundJohnsonList D ctx.pAct 1 (ctx.rcAt 1) e1.root,
+      e1.claim = whirClaimSum e1.wt (polyTable ctx.m1 P₁) := by
+  have hRge2 := hctx.numRoundsGe2
+  have hk3Act : ctx.pAct.foldingFactor = 3 := by
+    unfold WhirQromGenCtx.pAct; cases ctx.p.mode <;> exact hctx.foldK3
+  let fullPoint := (foldsMid ++ rdFin.roundAlphas) ++ td.tail
+  have hfpSz : fullPoint.size = ctx.m0 := td.hfullSz.trans hevalSz
+  let suf (o k : ℕ) : Fin k → Fp5Model := fun i => GoldilocksExt5.toModel fullPoint[o + i.val]!
+  let glTerm (g : GluedClaim) : Fp5Model :=
+    GoldilocksExt5.toModel g.scalar *
+      GoldilocksExt5.toModel (Cryptix.CertiWHIR.univariateWeightEval g.point
+        (fullPoint.extract g.foldStart fullPoint.size))
+  -- Establish base weight alignment at Round 1 (`r = 1`): `e1.wt` at `suf 3 ctx.m1 = baseW + glSum (#[] ++ rd0.gluedAdded)`
+  have hWt1 : Multilinear.mleEval e1.wt (suf 3 ctx.m1) =
+      GoldilocksExt5.toModel td.baseW +
+        ∑ i : Fin (#[] ++ rd0.gluedAdded).size, glTerm (#[] ++ rd0.gluedAdded)[i.val] := by
+    obtain ⟨fTail, _, hfEq, _⟩ := whirInterChain_exists_suffix rest
+    have hfp0 : ∀ t (ht : t < 3), fullPoint[t]! = rd0.roundAlphas[t]! := fun t ht => by
+      dsimp only [fullPoint]
+      rw [arr_getElem!_append_left (foldsMid ++ rdFin.roundAlphas) td.tail
+            (by rw [Array.size_append, hfEq, Array.size_append, Array.empty_append, k0.hScLen]; omega),
+          arr_getElem!_append_left foldsMid rdFin.roundAlphas
+            (by rw [hfEq, Array.size_append, Array.empty_append, k0.hScLen]; omega),
+          hfEq, Array.empty_append,
+          arr_getElem!_append_left rd0.roundAlphas fTail (by rw [k0.hScLen]; omega)]
+    have heqRef := eqEval_refines td.heq
+    have hfp0Sz : 0 + ctx.m0 = fullPoint.size := by omega
+    have hfp1Sz : (#[] : Array GoldilocksExt5).size + ctx.pAct.foldingFactor + ctx.m1 = fullPoint.size := by
+      rw [hfpSz, hk3Act]; simp only [Array.size_empty, zero_add]
+      unfold WhirQromGenCtx.m0 WhirQromGenCtx.m1 WhirQromGenCtx.mAt; omega
+    have hbaseW : GoldilocksExt5.toModel td.baseW =
+        eqPoly ctx.evalPt (suf 0 ctx.m0) +
+        GoldilocksExt5.toModel combRand *
+          (∏ j : Fin ctx.m0, (((1 : Fp5Model) - suf 0 ctx.m0 j) + suf 0 ctx.m0 j *
+            (GoldilocksExt5.toModel (baseOods[0]!).1) ^ (2 ^ j.val))) +
+        (GoldilocksExt5.toModel combRand) ^ 2 *
+          (∏ j : Fin ctx.m0, (((1 : Fp5Model) - suf 0 ctx.m0 j) + suf 0 ctx.m0 j *
+            (GoldilocksExt5.toModel (baseOods[1]!).1) ^ (2 ^ j.val))) := by
+      rw [td.hbaseW, heqRef.2]
+      have heqPt : eqPoly (fun i : Fin evalPoint.size => GoldilocksExt5.toModel evalPoint[i.val])
+          (fun i : Fin evalPoint.size => GoldilocksExt5.toModel (fullPoint[i.val]'(by omega))) =
+          eqPoly ctx.evalPt (suf 0 ctx.m0) := by
+        unfold eqPoly
+        rw [← Equiv.prod_comp (finCongr hevalSz.symm)]
+        refine Finset.prod_congr rfl fun i _ => ?_
+        simp only [finCongr_apply, Fin.val_cast, ← getElem!_pos evalPoint i.val (by omega), hevalPt i]
+        dsimp only [suf]; simp [getElem!_pos fullPoint i.val (by omega)]
+      have hbo0E : baseOods[0]! = baseOods[0]'(by omega) := getElem!_pos baseOods 0 (by omega)
+      have hbo1E : baseOods[1]! = baseOods[1]'(by omega) := getElem!_pos baseOods 1 (by omega)
+      have hboSum : ∑ i : Fin baseOods.size,
+          (GoldilocksExt5.toModel combRand) ^ (1 + i.val) *
+            GoldilocksExt5.toModel (Cryptix.CertiWHIR.univariateWeightEval baseOods[i.val].1 fullPoint) =
+          GoldilocksExt5.toModel combRand *
+            (∏ j : Fin ctx.m0, (((1 : Fp5Model) - suf 0 ctx.m0 j) + suf 0 ctx.m0 j *
+              (GoldilocksExt5.toModel (baseOods[0]!).1) ^ (2 ^ j.val))) +
+          (GoldilocksExt5.toModel combRand) ^ 2 *
+            (∏ j : Fin ctx.m0, (((1 : Fp5Model) - suf 0 ctx.m0 j) + suf 0 ctx.m0 j *
+              (GoldilocksExt5.toModel (baseOods[1]!).1) ^ (2 ^ j.val))) := by
+        rw [← Equiv.sum_comp (finCongr hboSz.symm), Fin.sum_univ_two]
+        simp only [finCongr_apply, Fin.val_cast, Fin.val_zero, Fin.val_one, add_zero, pow_one, hbo0E, hbo1E]
+        have hexAll : fullPoint = fullPoint.extract 0 fullPoint.size := by
+          apply Array.ext
+          · simp
+          · intro i hi1 hi2; simp
+        conv_lhs => rw [hexAll]
+        rw [univW_extract_eq fullPoint 0 ctx.m0 hfp0Sz, univW_extract_eq fullPoint 0 ctx.m0 hfp0Sz]
+      rw [heqPt, hboSum, add_assoc]
+    have hfp1Sz' : 3 + ctx.m1 = fullPoint.size := by
+      rw [hfpSz]; unfold WhirQromGenCtx.m0 WhirQromGenCtx.m1 WhirQromGenCtx.mAt; omega
+    have hGl0 := gluedRound_sum_eq_at (m := ctx.m1) rd0 (by simp [hk3Act]) fullPoint hfp1Sz' ho0 hfq0 qPts0 hq0
+    rw [he1Wt, mleEval_whirWeightShift, mleEval_foldFirst3,
+      ← hfp0 0 (by decide), ← hfp0 1 (by decide), ← hfp0 2 (by decide)]
+    have hcons0 := arr_getElem!_suf_cons3 fullPoint 0 ctx.m1
+    simp only [Nat.zero_add] at hcons0
+    rw [hcons0, mleEval_whirWeight0]
+    have hm13 : ctx.m1 + 3 = ctx.m0 := by unfold WhirQromGenCtx.m0 WhirQromGenCtx.m1 WhirQromGenCtx.mAt; omega
+    have hEqC : eqPoly (ctx.evalPt3 (by omega)) (suf 0 (ctx.m1 + 3)) = eqPoly ctx.evalPt (suf 0 ctx.m0) := by
+      unfold eqPoly
+      rw [← Equiv.prod_comp (finCongr hm13)]
+      refine Finset.prod_congr rfl fun i _ => ?_
+      simp only [WhirQromGenCtx.evalPt3, suf, finCongr_apply, Fin.val_cast]; rfl
+    have hProdC : ∀ z : Fp5Model,
+        (∏ j : Fin (ctx.m1 + 3), ((1 - suf 0 (ctx.m1 + 3) j) + suf 0 (ctx.m1 + 3) j * z ^ (2 ^ j.val))) =
+        (∏ j : Fin ctx.m0, ((1 - suf 0 ctx.m0 j) + suf 0 ctx.m0 j * z ^ (2 ^ j.val))) := fun z => by
+      rw [← Equiv.prod_comp (finCongr hm13)]
+      refine Finset.prod_congr rfl fun i _ => ?_
+      simp only [suf, finCongr_apply, Fin.val_cast]
+    dsimp only [suf] at hEqC hProdC; simp only [Nat.zero_add] at hEqC hProdC
+    have hGlSum : (∑ i : Fin (#[] ++ rd0.gluedAdded).size, glTerm (#[] ++ rd0.gluedAdded)[i.val]) =
+        ∑ i : Fin rd0.gluedAdded.size,
+          GoldilocksExt5.toModel rd0.gluedAdded[i.val].scalar *
+            GoldilocksExt5.toModel (Cryptix.CertiWHIR.univariateWeightEval rd0.gluedAdded[i.val].point
+              (fullPoint.extract rd0.gluedAdded[i.val].foldStart fullPoint.size)) :=
+      Finset.sum_equiv (finCongr (by simp : (#[] ++ rd0.gluedAdded).size = rd0.gluedAdded.size))
+        (by simp) (fun i _ => by simp [glTerm])
+    rw [hEqC, hProdC, hProdC, hbaseW, hGlSum, hGl0]
+    dsimp only [suf]; simp only [Nat.zero_add]; ring
+  have hm1In : ChMeta rd0.t6 (6 * 1 + 2).toUInt64 (k0.yAbsPow 0) ByteArray.empty := k0.hMetaOut
+  exact whirInterChainGen_peel hctx hNoBad hevalSz hrFinEq rdFin td kFin kTerm rest kRest
+    le_rfl (by omega) (by simp [k0.hScLen]) he1Db hm1In he1Root he1Cl hWt1
+
+/-- **Full Generalized `R`-Round + Terminal Causal Reduction (Transparent Mode, `R ∈ {4, 5, 6}`):** -/
+theorem whirForgeTransparentGen_implies_bad_of_allQueries {A : Type*}
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .transparent)
+    (proofOf : A → ByteArray) (a : A) (D : WhirQromX → Option WhirQromY)
+    (hAll : ∃ H : WhirQromX → WhirQromY, AllQueriesInDb H D (whirVerCompGen ctx (proofOf a)))
+    (hf : WhirForgeTransparentGen ctx proofOf (a, D)) :
+    WhirDbBadGen ctx D := by
+  by_contra hNoBad
+  obtain ⟨H_or, hAllH⟩ := hAll
+  obtain ⟨root0', hpr0, hacc, hNoOpen⟩ := hf
+  have hRge2 := hctx.numRoundsGe2
+  have h0Lt : 0 < ctx.numRounds := by omega
+  have hNoCol : ¬ DbHasCollision whirObs D := fun h => hNoBad (Or.inl h)
+  have hNoKey : ∀ x y, D x = some y → ¬ whirKeyBadAtGen ctx D x y :=
+    fun x y hx hb => hNoBad (Or.inr ⟨x, y, hx, hb⟩)
+  let H := whirOracleOfDbFor ctx.numRounds D
+  obtain ⟨_, _, hevalSz, htargSz, _⟩ := verifyTransparentMultiWith_guards_full hacc
+  obtain ⟨cur0, cur1, cur2, ch2, ch3, ch4, claim0, root0, batchGamma, baseOods, combRand,
+    y1, yO0, yO1, y2, hcur0, hr0Read, hy1, hDO0, hDO1, hD2, _, hgamma, hoods0, hcomb, hcl0Eq,
+    ⟨coreKeys⟩⟩ :=
+    whirVerCompGen_records_all_keys_transparent hNoCol hctx hmode hacc hAllH
+  have hroot0Eq : root0 = root0' := by
+    unfold proofRoot0 at hpr0; rw [← hcur0, hr0Read, Option.map_some] at hpr0
+    exact Option.some.inj hpr0
+  subst hroot0Eq
+  have hpActEq : ctx.pAct = ctx.p := by unfold WhirQromGenCtx.pAct; rw [hmode]
+  have hpR : ctx.pAct.numRounds = ctx.numRounds := WhirQromGenCtx.OK.pAct_numRounds (ctx := ctx)
+  rw [hctx.ood2] at hoods0
+  -- Peel Round 0 off `coreKeys.ext.inter`
+  obtain ⟨rd0, rest, ⟨k0⟩, ⟨kRest⟩⟩ := peel_chain_head hpR hRge2 coreKeys.ext.inter rfl coreKeys.kInter
+  -- (1) Round 1 transparent causal alignment (`r = 1`)
+  set ch0 := initWhirChallengerMultiWith H ctx.p ctx.evalPointArr ctx.targetsArr
+  have hm0 : ChMeta ch0 0 ch0.state ByteArray.empty := chInitWith_meta H _
+  have hm_r0 : ChMeta (ch0.observeDigest64 root0) 0 ch0.state (digest64Bytes root0) :=
+    observeDigest64_meta_empty hm0 root0
+  obtain ⟨hmFl1, hal1⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_r0
+    (by rw [digest64Bytes_size]; decide) (isWhirAbsSqzRoundFor_num hRge2 (by decide) (by decide))
+    (absorbMsg_digest64_size_le 1 _ _) hy1
+  have hNoR1 : ¬ whirR1TransBadGen ctx D (digest64Bytes root0) y1 := fun hb =>
+    hNoKey _ y1 hy1 (Or.inl ⟨_, 1, ch0.state, digest64Bytes root0, rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inl ⟨rfl, Or.inl ⟨hmode, hb⟩⟩⟩)
+  have hNoR1Body : ¬ (xofScanThreeExt5 (xofWords fun i : Fin 24 => y1 i.succ) 0 = none ∨
+      xofHit1 (xofWords fun i : Fin 24 => y1 i.succ) fun γM =>
+        colMcaBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20
+          (dbExtractTransCols D ctx.p root0) γM ∨
+        colClaimBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20
+          (dbExtractTransCols D ctx.p root0) ctx.evalPt ctx.targets γM) := fun hb =>
+    hNoR1 ⟨root0, decodeDigest64_digest64Bytes _, hb⟩
+  obtain ⟨p1a, γ1, p1b, z00_1, p1c, z01_1, hsc1a, hsc1c, hsc1e, hsc1⟩ :=
+    xofScanThreeExt5_of_ne_none (fun hn => hNoR1Body (Or.inl hn))
+  obtain ⟨hγEq, hal1b⟩ := sampleChallengeExt5With_eq_of_aligned_some hal1 hsc1a hgamma
+  have hm1 : ChMeta ch2 1 (y1 0) ByteArray.empty := sampleChallengeExt5With_meta hmFl1 hgamma
+  obtain ⟨hboSz, chs0_1, _, _, h010, _, _, _, _, h01st, _⟩ := readOodSamplesWith_extract hoods0
+  have hbo0E : baseOods[0]! = baseOods[0]'(by omega) := getElem!_pos baseOods 0 (by omega)
+  have hbo1E : baseOods[1]! = baseOods[1]'(by omega) := getElem!_pos baseOods 1 (by omega)
+  have hfl1b : chFlushWith H (chs0_1 0) = chs0_1 0 := by rw [h010]; unfold chFlushWith; simp [hm1.2.2.2.2]
+  have hs00 := h01st 0
+  change sampleChallengeExt5With H (chs0_1 0) = some (chs0_1 1, (baseOods[0]'(by omega)).1) at hs00
+  rw [← hbo0E] at hs00
+  obtain ⟨hz00Eq, hal1c⟩ := sampleChallengeExt5With_eq_of_aligned_some
+    (by rw [hfl1b, h010]; exact hal1b) hsc1c hs00
+  have hfl1c : chFlushWith H (chs0_1 1) = chs0_1 1 := by
+    have hm1b := sampleChallengeExt5With_meta (by rw [hfl1b, h010]; exact hm1) hs00
+    unfold chFlushWith; simp [hm1b.2.2.2.2]
+  have hs01 := h01st 1
+  change sampleChallengeExt5With H (chs0_1 1) = some (chs0_1 (Fin.last 2), (baseOods[1]'(by omega)).1) at hs01
+  rw [← hbo1E] at hs01
+  have hz01Eq := (sampleChallengeExt5With_eq_of_aligned_some (by rwa [hfl1c]) hsc1e hs01).1
+  let r1 : R1State := ⟨root0, none, none, batchGamma, (baseOods[0]!).1, (baseOods[1]!).1⟩
+  have hr1Db : dbR1OfStGen ctx D (y1 0) = some r1 :=
+    dbR1OfStGen_eq_trans hmode (dbAbsorbInfo_of_noCol hNoCol hy1) (hγEq ▸ hz00Eq ▸ hz01Eq ▸ hsc1)
+  have hNoColMca : ¬ colMcaBad (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+      (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20 (dbExtractTransCols D ctx.p root0)
+      (GoldilocksExt5.toModel batchGamma) := fun hb =>
+    hNoR1Body (Or.inr (Or.inr ⟨p1a, γ1, hsc1a, Or.inl (hγEq ▸ hb)⟩))
+  have hNoColCl : ¬ colClaimBad (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+      (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20 (dbExtractTransCols D ctx.p root0)
+      ctx.evalPt ctx.targets (GoldilocksExt5.toModel batchGamma) := fun hb =>
+    hNoR1Body (Or.inr (Or.inr ⟨p1a, γ1, hsc1a, Or.inr (hγEq ▸ hb)⟩))
+  -- (2) Align `claim0` and Round-0 folded queries
+  have hcl0' : GoldilocksExt5.toModel claim0 =
+      r1.batchedClaimGen ctx +
+      GoldilocksExt5.toModel combRand * GoldilocksExt5.toModel (baseOods[0]!).2 +
+      (GoldilocksExt5.toModel combRand) ^ 2 * GoldilocksExt5.toModel (baseOods[1]!).2 := by
+    rw [hcl0Eq]
+    have hbt : ∑ c : Fin ctx.targetsArr.size,
+        GoldilocksExt5.toModel ctx.targetsArr[c.val] * (GoldilocksExt5.toModel batchGamma) ^ c.val =
+        r1.batchedClaimGen ctx := by
+      unfold R1State.batchedClaimGen WhirQromGenCtx.targets arrayToFinExt5; dsimp only [r1]
+      have ht20 : ctx.targetsArr.size = 20 := htargSz.trans hctx.numCols20
+      rw [← Equiv.sum_comp (finCongr ht20.symm)]
+      refine Finset.sum_congr rfl fun c _ => by
+        simp only [finCongr_apply, Fin.val_cast, getElem!_pos ctx.targetsArr c.val (by omega)]
+    have ho0 : ∑ i : Fin baseOods.size,
+        (GoldilocksExt5.toModel combRand) ^ (1 + i.val) * GoldilocksExt5.toModel baseOods[i.val].2 =
+        GoldilocksExt5.toModel combRand * GoldilocksExt5.toModel (baseOods[0]!).2 +
+        (GoldilocksExt5.toModel combRand) ^ 2 * GoldilocksExt5.toModel (baseOods[1]!).2 := by
+      rw [← Equiv.sum_comp (finCongr hboSz.symm), Fin.sum_univ_two]
+      simp only [finCongr_apply, Fin.val_cast, Fin.val_zero, Fin.val_one, add_zero, pow_one, hbo0E, hbo1E]
+    rw [hbt, ho0]; ring
+  have hlogL0 : ctx.p.roundLeaves 0 = ctx.logLeaves0 := by unfold WhirQromGenCtx.logLeaves0; rw [hpActEq]
+  have hlogD0 : ctx.p.roundDomain 0 = ctx.logDom0 := by unfold WhirQromGenCtx.logDom0; rw [hpActEq]
+  have hfqAlign0 : ∀ i : Fin rd0.queries.size,
+      let idx : Fin (2 ^ ctx.logLeaves0) := ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩
+      let w₀ := dbRound0WordGen ctx D r1
+      let w₁ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[0]!) w₀
+        (cosetRep1 ctx.logDom0 ctx.logLeaves0)
+      let w₂ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[1]!) w₁
+        (cosetRep2 ctx.logDom0 ctx.logLeaves0)
+      let w₃ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+        (cosetRep3 ctx.logDom0 ctx.logLeaves0)
+      GoldilocksExt5.toModel (rd0.foldedQueries[i.val]'(by have := rd0.hfqSz; omega)).2 =
+        w₃ (cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx) ∧
+      GoldilocksExt5.toModel (rd0.foldedQueries[i.val]'(by have := rd0.hfqSz; omega)).1 =
+        cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx := by
+    intro i
+    obtain ⟨combinedVals, xLeaf, foldedPtBase, foldedVal, hdec0, hxLeaf, hfold, hfqEq⟩ :=
+      rd0.hfqProps i.val i.isLt
+    simp only [beq_self_eq_true, ↓reduceIte] at hdec0
+    obtain ⟨cols, baseComb, hdec, hbc, hcvEq⟩ := hdec0
+    have hk3Act : ctx.pAct.foldingFactor = 3 := by rw [hpActEq]; exact hctx.foldK3
+    have h2k : 2 ^ ctx.pAct.foldingFactor = 8 := by rw [hk3Act]; rfl
+    rw [h2k] at hdec hbc; rw [hcvEq] at hfold
+    obtain ⟨lf, salt, hor, hlfEq, hpSz, hsSz⟩ := k0.hOpenExt.2.2.1 i.val i.isLt
+    simp only [beq_self_eq_true, ↓reduceIte, h2k] at hpSz
+    have hsalt0 : ctx.p.zkSaltBytes = 0 := zkSaltBytes_eq_zero_of_transparent hctx.shapeOk hmode
+    have hlfSz : lf.size ≤ whirMaxHashBytes := by
+      rw [hlfEq, ByteArray.size_append, hpSz, hsSz, hpActEq, hctx.numCols20, hsalt0]
+      simp only [whirMaxHashBytes, whirRound0Cols]; omega
+    have hqiSome : rd0.queries[i.val]? = some rd0.queries[i.val] := Array.getElem?_eq_getElem i.isLt
+    obtain ⟨hRecLf, hRecNd⟩ := k0.hMkDb i.val rd0.queries[i.val] lf hlfSz hqiSome hor
+    have hLeafDomNe : ctx.pAct.mode.leafDomain ≠ .whirSqueeze := by rw [hpActEq, hmode]; decide
+    have hleafDb : dbExtractMerkleLeaf D ctx.pAct.mode.leafDomain root0 ctx.logLeaves0 rd0.queries[i.val] =
+        some (rd0.payloads[i.val]! ++ salt) := by
+      rw [← hlfEq]
+      exact dbExtractMerkleLeaf_of_prunedOpening_for (R := ctx.numRounds) hNoCol hLeafDomNe
+        k0.hOpenExt.2.2.2 hqiSome hor hlfSz hRecLf hRecNd
+    have hcolsSz : cols.size = 20 :=
+      decodeBaseColsLeaf_size (by simpa [whirRound0Cols, hpActEq, hctx.numCols20] using hdec)
+    have hextr : cols.extract 0 ctx.pAct.numCols = cols := by
+      apply Array.ext
+      · simp [hpActEq, hctx.numCols20, hcolsSz]
+      · intro m hm1 hm2; simp [Array.getElem_extract]
+    rw [hextr] at hbc
+    have hbcRef := combineBaseColsLeaf_refines hcolsSz hbc
+    have hvalsAg : ∀ u : Fin 8,
+        GoldilocksExt5.toModel baseComb[u.val]! =
+          dbRound0WordGen ctx D r1
+            (cosetDom0Pt ctx.logDom0 ctx.logLeaves0 ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩ u) := by
+      intro u; rw [hbcRef.2 u]; unfold dbRound0WordGen; rw [hmode]; dsimp only [r1]
+      refine Finset.sum_congr rfl fun c _ => congrArg ((GoldilocksExt5.toModel batchGamma) ^ c.val * ·) ?_
+      unfold dbExtractTransCols; rw [hlogD0, hlogL0]
+      exact (dbExtractBaseCol_at_leaf (hctx.domEq 0 h0Lt) (hctx.domLe32 0 h0Lt)
+        ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩ u (by rw [← hpActEq]; exact hleafDb)
+        (by simpa [whirRound0Cols, hpActEq] using hpSz) (by rw [← hpActEq]; exact hsSz)
+        (by simpa [whirRound0Cols, hpActEq] using hdec) c.val).symm
+    have hxBase : xLeaf = cosetLeafBasePt ctx.logDom0 ctx.logLeaves0 rd0.queries[i.val] := by
+      have h1 := cosetLeafPoint_eq_some (logDom := ctx.logDom0) (logLeaves := ctx.logLeaves0)
+        (by have : ctx.logDom0 = ctx.logLeaves0 + 3 := hctx.domEq 0 h0Lt; omega)
+        (hctx.domLe32 0 h0Lt)
+        (show rd0.queries[i.val] < 2 ^ ctx.logLeaves0 from k0.hOpenExt.2.1 i.val i.isLt)
+      rw [getElem!_pos rd0.queries i.val i.isLt] at hxLeaf
+      exact Option.some.inj (hxLeaf.symm.trans h1)
+    have halArr : rd0.roundAlphas = #[rd0.roundAlphas[0]!, rd0.roundAlphas[1]!, rd0.roundAlphas[2]!] := by
+      apply Array.ext
+      · simp [k0.hScLen]
+      · intro m hm1 hm2
+        have hlt3 : m < 3 := by simp at hm2; exact hm2
+        rcases (show m = 0 ∨ m = 1 ∨ m = 2 by omega) with rfl | rfl | rfl
+        · simp [getElem!_pos rd0.roundAlphas 0 (by omega)]
+        · simp [getElem!_pos rd0.roundAlphas 1 (by omega)]
+        · simp [getElem!_pos rd0.roundAlphas 2 (by omega)]
+    have hfold3 : foldCosetLeaf baseComb (cosetLeafBasePt ctx.logDom0 ctx.logLeaves0 rd0.queries[i.val])
+        #[rd0.roundAlphas[0]!, rd0.roundAlphas[1]!, rd0.roundAlphas[2]!] = some (foldedVal, foldedPtBase) := by
+      rw [← hxBase, ← halArr]; exact hfold
+    have hfAlign := foldCosetLeaf_eq_foldWord3 (hctx.domEq 0 h0Lt) (hctx.domLe32 0 h0Lt)
+      ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩ (dbRound0WordGen ctx D r1) hvalsAg hfold3
+    rw [hfqEq]
+    exact ⟨hfAlign.1, by rw [goldilocksExt5_toModel_embed]; exact hfAlign.2⟩
+  -- (3) Compose Stage 0 + Inductive Chain (`whirCoreGen_implies_r1Entry`) → `(P₀, B₀)`
+  obtain ⟨e1, qPts0, he1Db, he1Root, he1Cl, he1Wt, hq0, ho0, hfq0, hPeel0⟩ :=
+    whirRound0Gen_forward_and_peel hctx hNoBad hr1Db hm1 hoods0 rfl rfl hcomb hDO0 hDO1 hD2 hcl0'
+      rd0 k0 hfqAlign0
+  have hm0Eq := hctx.m0_eq_trans hmode
+  have hevalM0 : ctx.evalPointArr.size = ctx.m0 := hevalSz.trans hm0Eq.symm
+  have hevalPt : ∀ i : Fin ctx.m0, GoldilocksExt5.toModel ctx.evalPointArr[i.val]! = ctx.evalPt i := fun i => by
+    unfold WhirQromGenCtx.evalPt arrayToFinExt5; simp only [hmode]
+  have hR1Entry := whirCoreGen_implies_r1Entry hctx hNoBad hevalM0 hevalPt hboSz
+    (by rw [hpR]) coreKeys.ext.rdFin coreKeys.ext.td k0 kRest coreKeys.kFin coreKeys.kTerm
+    he1Db he1Root he1Cl he1Wt hq0 ho0 hfq0
+  obtain ⟨P₀, B₀, hP₀Deg, hB₀Sub, hB₀Card, hB₀Ag, hBatchedEq⟩ := hPeel0 hR1Entry
+  -- (4) Peel `batchGamma` → `ExistsValidWhirOpeningTransparent`!
+  have hB₀Ag' : ∀ x ∈ B₀,
+      ∑ c : Fin 20, (GoldilocksExt5.toModel batchGamma) ^ c.val *
+        dbExtractTransCols D ctx.p root0 c x = P₀.eval x := fun x hx => by
+    have h := hB₀Ag x hx; unfold dbRound0WordGen at h; rw [hmode] at h; exact h
+  have hexV : ∃ v : Fin 20 → Fp5Model[X],
+      (∀ c, (v c).degree < (ctx.rcAt 0).cert.d) ∧
+      ∀ c, ∀ x ∈ B₀, dbExtractTransCols D ctx.p root0 c x = (v c).eval x := by
+    by_contra hno; exact hNoColMca ⟨P₀, hP₀Deg, B₀, hB₀Sub, hB₀Card, hB₀Ag', hno⟩
+  obtain ⟨v, hvDeg, hvAg⟩ := hexV
+  have hvL : v ∈ tupleJohnsonList (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+      (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20 (dbExtractTransCols D ctx.p root0) := by
+    rw [mem_tupleJohnsonList]
+    refine ⟨hvDeg, hB₀Card.trans (Finset.card_le_card fun x hx =>
+      Finset.mem_filter.mpr ⟨hB₀Sub hx, fun c => hvAg c x hx⟩)⟩
+  have hP₀EqSum : P₀ = ∑ c : Fin 20,
+      Polynomial.C ((GoldilocksExt5.toModel batchGamma) ^ c.val) * v c := by
+    refine poly_eq_of_agree_on_finset hP₀Deg ?_ ((d0_le_thrLo_gen hctx).trans hB₀Card) ?_
+    · refine (Polynomial.degree_sum_le Finset.univ _).trans_lt ?_
+      rw [Finset.sup_lt_iff (WithBot.bot_lt_coe _)]
+      intro c _; exact degree_C_mul_lt (hvDeg c)
+    · intro x hx
+      rw [← hB₀Ag' x hx, ← Polynomial.coe_evalRingHom, map_sum]
+      refine Finset.sum_congr rfl fun c _ => by simp [hvAg c x hx]
+  have hSumMle : ∑ c : Fin 20, (GoldilocksExt5.toModel batchGamma) ^ c.val *
+        Multilinear.mleEval (polyTable ctx.m0 (v c)) ctx.evalPt =
+      ∑ c : Fin 20, (GoldilocksExt5.toModel batchGamma) ^ c.val * ctx.targets c := by
+    have hlin := congrFun (polyTable_linear_comb (m := ctx.m0)
+      (fun c : Fin 20 => (GoldilocksExt5.toModel batchGamma) ^ c.val) v) ctx.evalPt
+    rw [← hP₀EqSum] at hlin; rw [← hlin, ← hBatchedEq]
+    unfold R1State.batchedClaimGen; dsimp only [r1]
+    refine Finset.sum_congr rfl fun c _ => mul_comm _ _
+  have hvEval : ∀ c : Fin 20,
+      Multilinear.mleEval (polyTable ctx.m0 (v c)) ctx.evalPt = ctx.targets c := fun c => by
+    by_contra hne; exact hNoColCl ⟨v, hvL, ⟨c, hne⟩, hSumMle⟩
+  apply hNoOpen
+  refine ⟨v, hvDeg, ⟨B₀, by rw [hlogD0, hlogL0]; exact hB₀Sub, hB₀Card, hvAg⟩, fun c => ?_⟩
+  have hc := hvEval c
+  unfold WhirQromGenCtx.evalPt WhirQromGenCtx.targets arrayToFinExt5 at hc
+  simp only [hmode] at hc
+  rw [← hc]
+  clear hc hSumMle hNoColCl hNoColMca hP₀EqSum hvL hvAg hvDeg hBatchedEq hB₀Ag' hB₀Ag hB₀Card hB₀Sub
+    hevalPt hR1Entry hPeel0
+  revert hm0Eq; generalize ctx.m0 = m0'; rintro rfl; rfl
+
+/-- **Full Generalized `R`-Round + Terminal Causal Reduction (ZK Mode, `R ∈ {4, 5, 6}`):** -/
+theorem whirForgeZkGen_implies_bad_of_allQueries {A : Type*}
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .zk)
+    (proofOf : A → ByteArray) (a : A) (D : WhirQromX → Option WhirQromY)
+    (hAll : ∃ H : WhirQromX → WhirQromY, AllQueriesInDb H D (whirVerCompGen ctx (proofOf a)))
+    (hf : WhirForgeZkGen ctx proofOf (a, D)) :
+    WhirDbBadGen ctx D := by
+  by_contra hNoBad
+  obtain ⟨H_or, hAllH⟩ := hAll
+  obtain ⟨root0', hpr0, hacc, hNoOpen⟩ := hf
+  have hRge2 := hctx.numRoundsGe2
+  have h0Lt : 0 < ctx.numRounds := by omega
+  have hNoCol : ¬ DbHasCollision whirObs D := fun h => hNoBad (Or.inl h)
+  have hNoKey : ∀ x y, D x = some y → ¬ whirKeyBadAtGen ctx D x y :=
+    fun x y hx hb => hNoBad (Or.inr ⟨x, y, hx, hb⟩)
+  let H := whirOracleOfDbFor ctx.numRounds D
+  obtain ⟨_, hsalt64, _, hevalSz, htargSz, _⟩ := verifyZkMultiWith_guards_full hacc
+  obtain ⟨cur0, cur1, cur2, cur3, ch3, ch4, ch5, ch6, claim0, root0, maskTarget, zookRho,
+    batchGamma, baseOods, combRand, yMask, y1, yO0, yO1, y2,
+    hcur0, hr0Read, _, hDMask, hy1, hDO0, hDO1, hD2, _, hrho, hgamma, hoods0, hcomb, hcl0Eq,
+    ⟨coreKeys⟩⟩ :=
+    whirVerCompGen_records_all_keys_zk hNoCol hctx hmode hacc hAllH
+  have hroot0Eq : root0 = root0' := by
+    unfold proofRoot0 at hpr0; rw [← hcur0, hr0Read, Option.map_some] at hpr0
+    exact Option.some.inj hpr0
+  subst hroot0Eq
+  have hpActEq : ctx.pAct = ctx.p.zkExtParams := by unfold WhirQromGenCtx.pAct; rw [hmode]
+  have hpR : ctx.pAct.numRounds = ctx.numRounds := WhirQromGenCtx.OK.pAct_numRounds (ctx := ctx)
+  rw [hctx.ood2] at hoods0
+  -- Peel Round 0 off `coreKeys.ext.inter`
+  obtain ⟨rd0, rest, ⟨k0⟩, ⟨kRest⟩⟩ := peel_chain_head hpR hRge2 coreKeys.ext.inter rfl coreKeys.kInter
+  -- (1) Round 1 ZK causal alignment
+  set ch0 := initWhirChallengerMultiWith H ctx.p ctx.evalPointArr ctx.targetsArr
+  have hm0 : ChMeta ch0 0 ch0.state ByteArray.empty := chInitWith_meta H _
+  have hdMask : H.hashBytes .whirSumcheck (GoldilocksExt5.pushBytes ByteArray.empty maskTarget) = yMask 0 :=
+    whirOracleOfDbFor_hashBytes_ne_sqz (by decide) (ext5Bytes_size_le _) hDMask
+  have hPreMask := dbPreimageExt5_of_noCol hNoCol hDMask
+  have hm_r0_2 : ChMeta (observeTaggedWith H (ch0.observeDigest64 root0) .whirSumcheck
+      (GoldilocksExt5.pushBytes ByteArray.empty maskTarget))
+      0 ch0.state (digest64PairBytes root0 (yMask 0)) := by
+    unfold observeTaggedWith; rw [hdMask]
+    exact observeDigest64_meta_one (observeDigest64_meta_empty hm0 root0) (yMask 0)
+  obtain ⟨hmFl1, hal1⟩ := chFlushWith_aligned_abs_for (R := ctx.numRounds) hNoCol hm_r0_2
+    (by rw [digest64PairBytes_size]; decide) (isWhirAbsSqzRoundFor_num hRge2 (by decide) (by decide))
+    (absorbMsg_digest64Pair_size_le 1 _ _ _) hy1
+  have hNoR1 : ¬ whirR1ZkBadGen ctx D (digest64PairBytes root0 (yMask 0)) y1 := fun hb =>
+    hNoKey _ y1 hy1 (Or.inl ⟨_, 1, ch0.state, digest64PairBytes root0 (yMask 0), rfl,
+      by simp [BoundedBytes.toByteArray_ofByteArray, decodeAbsorbMsg_absorbMsg],
+      Or.inl ⟨rfl, Or.inr ⟨hmode, hb⟩⟩⟩)
+  let uCols := dbExtractZkCols D ctx.p root0
+  let uMask := dbExtractZkMaskCol D ctx.p root0
+  let mtM := GoldilocksExt5.toModel maskTarget
+  have hNoR1Body : ¬ (xofScanFourExt5 (xofWords fun i : Fin 24 => y1 i.succ) 0 = none ∨
+      xofHit2 (xofWords fun i : Fin 24 => y1 i.succ)
+        (fun ρM =>
+          colMcaBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 2
+            ![uCols 0, uMask] ρM ∨
+          colClaimBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 2
+            ![uCols 0, uMask] ctx.evalPt ![ctx.targets 0, mtM] ρM)
+        (fun ρM γM =>
+          colMcaBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20
+            (zkShiftCols uCols uMask ρM) γM ∨
+          colClaimBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20
+            (zkShiftCols uCols uMask ρM) ctx.evalPt (zkShiftTargets ctx.targets mtM ρM) γM)) :=
+    fun hb => hNoR1 ⟨root0, yMask 0, maskTarget, decodeDigest64Pair_eq _ _, hPreMask, hb⟩
+  obtain ⟨p1a, ρ1, p1b, γ1, p1c, z00_1, p1d, z01_1, hsc1a, hsc1c, hsc1e, hsc1g, hsc1Two, hsc1⟩ :=
+    xofScanFourExt5_of_ne_none (fun hn => hNoR1Body (Or.inl hn))
+  obtain ⟨hρEq, hal1b⟩ := sampleChallengeExt5With_eq_of_aligned_some hal1 hsc1a hrho
+  have hm1a : ChMeta ch3 1 (y1 0) ByteArray.empty := sampleChallengeExt5With_meta hmFl1 hrho
+  have hfl1a : chFlushWith H ch3 = ch3 := by unfold chFlushWith; simp [hm1a.2.2.2.2]
+  obtain ⟨hγEq, hal1c⟩ := sampleChallengeExt5With_eq_of_aligned_some (by rwa [hfl1a]) hsc1c hgamma
+  have hm1 : ChMeta ch4 1 (y1 0) ByteArray.empty :=
+    sampleChallengeExt5With_meta (by rw [hfl1a]; exact hm1a) hgamma
+  obtain ⟨hboSz, chs0_1, _, _, h010, _, _, _, _, h01st, _⟩ := readOodSamplesWith_extract hoods0
+  have hbo0E : baseOods[0]! = baseOods[0]'(by omega) := getElem!_pos baseOods 0 (by omega)
+  have hbo1E : baseOods[1]! = baseOods[1]'(by omega) := getElem!_pos baseOods 1 (by omega)
+  have hfl1b : chFlushWith H (chs0_1 0) = chs0_1 0 := by rw [h010]; unfold chFlushWith; simp [hm1.2.2.2.2]
+  have hs00 := h01st 0
+  change sampleChallengeExt5With H (chs0_1 0) = some (chs0_1 1, (baseOods[0]'(by omega)).1) at hs00
+  rw [← hbo0E] at hs00
+  obtain ⟨hz00Eq, hal1d⟩ := sampleChallengeExt5With_eq_of_aligned_some
+    (by rw [hfl1b, h010]; exact hal1c) hsc1e hs00
+  have hfl1c : chFlushWith H (chs0_1 1) = chs0_1 1 := by
+    have hm1b := sampleChallengeExt5With_meta (by rw [hfl1b, h010]; exact hm1) hs00
+    unfold chFlushWith; simp [hm1b.2.2.2.2]
+  have hs01 := h01st 1
+  change sampleChallengeExt5With H (chs0_1 1) = some (chs0_1 (Fin.last 2), (baseOods[1]'(by omega)).1) at hs01
+  rw [← hbo1E] at hs01
+  have hz01Eq := (sampleChallengeExt5With_eq_of_aligned_some (by rwa [hfl1c]) hsc1g hs01).1
+  let r1 : R1State := ⟨root0, some maskTarget, some zookRho, batchGamma, (baseOods[0]!).1, (baseOods[1]!).1⟩
+  have hr1Db : dbR1OfStGen ctx D (y1 0) = some r1 :=
+    dbR1OfStGen_eq_zk hmode (dbAbsorbInfo_of_noCol hNoCol hy1) hPreMask
+      (hρEq ▸ hγEq ▸ hz00Eq ▸ hz01Eq ▸ hsc1)
+  have hNoRhoMca : ¬ colMcaBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 2
+      ![uCols 0, uMask] (GoldilocksExt5.toModel zookRho) := fun hb =>
+    hNoR1Body (Or.inr (Or.inr ⟨p1b, ρ1, γ1, hsc1Two, Or.inl (Or.inl (hρEq ▸ hb))⟩))
+  have hNoRhoCl : ¬ colClaimBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 2
+      ![uCols 0, uMask] ctx.evalPt ![ctx.targets 0, mtM] (GoldilocksExt5.toModel zookRho) := fun hb =>
+    hNoR1Body (Or.inr (Or.inr ⟨p1b, ρ1, γ1, hsc1Two, Or.inl (Or.inr (hρEq ▸ hb))⟩))
+  have hNoGamMca : ¬ colMcaBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20
+      (zkShiftCols uCols uMask (GoldilocksExt5.toModel zookRho)) (GoldilocksExt5.toModel batchGamma) := fun hb =>
+    hNoR1Body (Or.inr (Or.inr ⟨p1b, ρ1, γ1, hsc1Two, Or.inr (Or.inl (hρEq ▸ hγEq ▸ hb))⟩))
+  have hNoGamCl : ¬ colClaimBad (cosetDom0 ctx.logDom0 ctx.logLeaves0) (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20
+      (zkShiftCols uCols uMask (GoldilocksExt5.toModel zookRho)) ctx.evalPt
+      (zkShiftTargets ctx.targets mtM (GoldilocksExt5.toModel zookRho))
+      (GoldilocksExt5.toModel batchGamma) := fun hb =>
+    hNoR1Body (Or.inr (Or.inr ⟨p1b, ρ1, γ1, hsc1Two, Or.inr (Or.inr (hρEq ▸ hγEq ▸ hb))⟩))
+  -- (2) Align `claim0` and Round-0 ZK folded queries
+  have hcl0' : GoldilocksExt5.toModel claim0 =
+      r1.batchedClaimGen ctx +
+      GoldilocksExt5.toModel combRand * GoldilocksExt5.toModel (baseOods[0]!).2 +
+      (GoldilocksExt5.toModel combRand) ^ 2 * GoldilocksExt5.toModel (baseOods[1]!).2 := by
+    rw [hcl0Eq]
+    have hbt : (∑ c : Fin ctx.targetsArr.size,
+        GoldilocksExt5.toModel ctx.targetsArr[c.val] * (GoldilocksExt5.toModel batchGamma) ^ c.val) +
+        GoldilocksExt5.toModel maskTarget * GoldilocksExt5.toModel zookRho =
+        r1.batchedClaimGen ctx := by
+      change _ + _ = (∑ c : Fin 20, ctx.targets c * (GoldilocksExt5.toModel batchGamma) ^ c.val) +
+        GoldilocksExt5.toModel maskTarget * GoldilocksExt5.toModel zookRho
+      have ht20 : ctx.targetsArr.size = 20 := htargSz.trans hctx.numCols20
+      refine congrArg (· + GoldilocksExt5.toModel maskTarget * GoldilocksExt5.toModel zookRho) ?_
+      unfold WhirQromGenCtx.targets arrayToFinExt5
+      rw [← Equiv.sum_comp (finCongr ht20.symm)]
+      refine Finset.sum_congr rfl fun c _ => by
+        simp only [finCongr_apply, Fin.val_cast, getElem!_pos ctx.targetsArr c.val (by omega)]
+    have ho0 : ∑ i : Fin baseOods.size,
+        (GoldilocksExt5.toModel combRand) ^ (1 + i.val) * GoldilocksExt5.toModel baseOods[i.val].2 =
+        GoldilocksExt5.toModel combRand * GoldilocksExt5.toModel (baseOods[0]!).2 +
+        (GoldilocksExt5.toModel combRand) ^ 2 * GoldilocksExt5.toModel (baseOods[1]!).2 := by
+      rw [← Equiv.sum_comp (finCongr hboSz.symm), Fin.sum_univ_two]
+      simp only [finCongr_apply, Fin.val_cast, Fin.val_zero, Fin.val_one, add_zero, pow_one, hbo0E, hbo1E]
+    rw [hbt, ho0]; ring
+  have hlogL0 : ctx.p.zkExtParams.roundLeaves 0 = ctx.logLeaves0 := by unfold WhirQromGenCtx.logLeaves0; rw [hpActEq]
+  have hlogD0 : ctx.p.zkExtParams.roundDomain 0 = ctx.logDom0 := by unfold WhirQromGenCtx.logDom0; rw [hpActEq]
+  have hfqAlign0 : ∀ i : Fin rd0.queries.size,
+      let idx : Fin (2 ^ ctx.logLeaves0) := ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩
+      let w₀ := dbRound0WordGen ctx D r1
+      let w₁ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[0]!) w₀
+        (cosetRep1 ctx.logDom0 ctx.logLeaves0)
+      let w₂ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[1]!) w₁
+        (cosetRep2 ctx.logDom0 ctx.logLeaves0)
+      let w₃ := foldWordStep (GoldilocksExt5.toModel rd0.roundAlphas[2]!) w₂
+        (cosetRep3 ctx.logDom0 ctx.logLeaves0)
+      GoldilocksExt5.toModel (rd0.foldedQueries[i.val]'(by have := rd0.hfqSz; omega)).2 =
+        w₃ (cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx) ∧
+      GoldilocksExt5.toModel (rd0.foldedQueries[i.val]'(by have := rd0.hfqSz; omega)).1 =
+        cosetDom3Pt ctx.logDom0 ctx.logLeaves0 idx := by
+    intro i
+    obtain ⟨combinedVals, xLeaf, foldedPtBase, foldedVal, hdec0, hxLeaf, hfold, hfqEq⟩ :=
+      rd0.hfqProps i.val i.isLt
+    simp only [beq_self_eq_true, ↓reduceIte] at hdec0
+    obtain ⟨cols, baseComb, hdec, hbc, hcvEq⟩ := hdec0
+    have hk3Act : ctx.pAct.foldingFactor = 3 := by rw [hpActEq]; exact hctx.foldK3
+    have h2k : 2 ^ ctx.pAct.foldingFactor = 8 := by rw [hk3Act]; rfl
+    rw [h2k] at hdec hbc; rw [hcvEq] at hfold
+    obtain ⟨lf, salt, hor, hlfEq, hpSz, hsSz⟩ := k0.hOpenExt.2.2.1 i.val i.isLt
+    simp only [beq_self_eq_true, ↓reduceIte, h2k] at hpSz
+    have hlfSz : lf.size ≤ whirMaxHashBytes := by
+      rw [hlfEq, ByteArray.size_append, hpSz, hsSz, hpActEq]
+      change (whirRound0Cols ctx.p.numCols (some zookRho)) * 8 * 8 + ctx.p.zkSaltBytes ≤ whirMaxHashBytes
+      rw [hctx.numCols20, hsalt64]; simp only [whirMaxHashBytes, whirRound0Cols]; omega
+    have hqiSome : rd0.queries[i.val]? = some rd0.queries[i.val] := Array.getElem?_eq_getElem i.isLt
+    obtain ⟨hRecLf, hRecNd⟩ := k0.hMkDb i.val rd0.queries[i.val] lf hlfSz hqiSome hor
+    have hLeafDomNe : ctx.pAct.mode.leafDomain ≠ .whirSqueeze := by
+      rw [hpActEq]; change ctx.p.mode.leafDomain ≠ .whirSqueeze; rw [hmode]; decide
+    have hleafDb : dbExtractMerkleLeaf D ctx.p.mode.leafDomain root0 ctx.logLeaves0 rd0.queries[i.val] =
+        some (rd0.payloads[i.val]! ++ salt) := by
+      rw [← hlfEq]
+      have h1 := dbExtractMerkleLeaf_of_prunedOpening_for (R := ctx.numRounds) hNoCol hLeafDomNe
+        k0.hOpenExt.2.2.2 hqiSome hor hlfSz hRecLf hRecNd
+      have hdm : ctx.pAct.mode.leafDomain = ctx.p.mode.leafDomain := by rw [hpActEq]; rfl
+      rwa [hdm] at h1
+    have hcolsSz : cols.size = 25 :=
+      decodeBaseColsLeaf_size (by
+        have hnc : ctx.pAct.numCols = 20 := by rw [hpActEq]; exact hctx.numCols20
+        simpa [whirRound0Cols, hnc] using hdec)
+    have hwitSz : (cols.extract 0 ctx.pAct.numCols).size = 20 := by
+      have hnc : ctx.pAct.numCols = 20 := by rw [hpActEq]; exact hctx.numCols20
+      rw [Array.size_extract, hcolsSz, hnc]; omega
+    have hbcRef := combineBaseColsLeaf_refines hwitSz hbc
+    have hvalsAg : ∀ u : Fin 8,
+        GoldilocksExt5.toModel ((whirRound0CombinedVals ctx.pAct cols baseComb (some zookRho))[u.val]!) =
+          dbRound0WordGen ctx D r1
+            (cosetDom0Pt ctx.logDom0 ctx.logLeaves0 ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩ u) := by
+      intro u
+      rw [whirRound0CombinedVals_zk_refines hk3Act, hbcRef.2 u]
+      unfold dbRound0WordGen; rw [hmode]; dsimp only [r1]
+      have hncAct : ctx.pAct.numCols = ctx.p.numCols := by rw [hpActEq]; rfl
+      have hsaltAct : ctx.pAct.zkSaltBytes = ctx.p.zkSaltBytes := by rw [hpActEq]; rfl
+      refine congrArg₂ (· + ·) ?_ ?_
+      · refine Finset.sum_congr rfl fun c _ => congrArg ((GoldilocksExt5.toModel batchGamma) ^ c.val * ·) ?_
+        have hexC : (cols.extract 0 ctx.pAct.numCols)[c.val]! = cols[c.val]! := by
+          have hltE : c.val < (cols.extract 0 ctx.pAct.numCols).size := by rw [hwitSz]; exact c.isLt
+          rw [getElem!_pos _ c.val hltE, Array.getElem_extract]
+          simp [getElem!_pos cols c.val (by omega)]
+        rw [hexC]; unfold dbExtractZkCols; rw [hlogD0, hlogL0]
+        exact (dbExtractBaseCol_at_leaf (hctx.domEq 0 h0Lt) (hctx.domLe32 0 h0Lt)
+          ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩ u hleafDb
+          (by simpa [whirRound0Cols, hncAct] using hpSz) (by rwa [← hsaltAct])
+          (by simpa [whirRound0Cols, hncAct] using hdec) c.val).symm
+      · refine congrArg (GoldilocksExt5.toModel zookRho * ·) ?_
+        conv_lhs => rw [hncAct]
+        have hmk := dbExtractZkMaskCol_at_leaf (p := ctx.p)
+          (by rw [hlogD0, hlogL0]; exact hctx.domEq 0 h0Lt)
+          (by rw [hlogD0]; exact hctx.domLe32 0 h0Lt)
+          ⟨rd0.queries[i.val], by rw [hlogL0]; exact k0.hOpenExt.2.1 i.val i.isLt⟩ u
+          (hlogL0.symm ▸ hleafDb)
+          (by simpa [whirRound0Cols, hncAct] using hpSz) (by rwa [← hsaltAct])
+          (by simpa [whirRound0Cols, hncAct] using hdec)
+        have hptEq : cosetDom0Pt ctx.logDom0 ctx.logLeaves0 ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩ u =
+            cosetDom0Pt (ctx.p.zkExtParams.roundDomain 0) (ctx.p.zkExtParams.roundLeaves 0)
+              ⟨rd0.queries[i.val], by rw [hlogL0]; exact k0.hOpenExt.2.1 i.val i.isLt⟩ u := by
+          unfold cosetDom0Pt cosetLeafBasePt; simp only [hlogD0, hlogL0]
+        rw [hptEq, hmk]
+    have hxBase : xLeaf = cosetLeafBasePt ctx.logDom0 ctx.logLeaves0 rd0.queries[i.val] := by
+      have h1 := cosetLeafPoint_eq_some (logDom := ctx.logDom0) (logLeaves := ctx.logLeaves0)
+        (by have : ctx.logDom0 = ctx.logLeaves0 + 3 := hctx.domEq 0 h0Lt; omega)
+        (hctx.domLe32 0 h0Lt)
+        (show rd0.queries[i.val] < 2 ^ ctx.logLeaves0 from k0.hOpenExt.2.1 i.val i.isLt)
+      rw [getElem!_pos rd0.queries i.val i.isLt] at hxLeaf
+      exact Option.some.inj (hxLeaf.symm.trans h1)
+    have halArr : rd0.roundAlphas = #[rd0.roundAlphas[0]!, rd0.roundAlphas[1]!, rd0.roundAlphas[2]!] := by
+      apply Array.ext
+      · simp [k0.hScLen]
+      · intro m hm1 hm2
+        have hlt3 : m < 3 := by simp at hm2; exact hm2
+        rcases (show m = 0 ∨ m = 1 ∨ m = 2 by omega) with rfl | rfl | rfl
+        · simp [getElem!_pos rd0.roundAlphas 0 (by omega)]
+        · simp [getElem!_pos rd0.roundAlphas 1 (by omega)]
+        · simp [getElem!_pos rd0.roundAlphas 2 (by omega)]
+    have hfold3 : foldCosetLeaf (whirRound0CombinedVals ctx.pAct cols baseComb (some zookRho))
+        (cosetLeafBasePt ctx.logDom0 ctx.logLeaves0 rd0.queries[i.val])
+        #[rd0.roundAlphas[0]!, rd0.roundAlphas[1]!, rd0.roundAlphas[2]!] = some (foldedVal, foldedPtBase) := by
+      rw [← hxBase, ← halArr]; exact hfold
+    have hfAlign := foldCosetLeaf_eq_foldWord3 (hctx.domEq 0 h0Lt) (hctx.domLe32 0 h0Lt)
+      ⟨rd0.queries[i.val], k0.hOpenExt.2.1 i.val i.isLt⟩ (dbRound0WordGen ctx D r1) hvalsAg hfold3
+    rw [hfqEq]
+    exact ⟨hfAlign.1, by rw [goldilocksExt5_toModel_embed]; exact hfAlign.2⟩
+  -- (3) Compose Stage 0 + Inductive Chain → `(P₀, B₀)`
+  obtain ⟨e1, qPts0, he1Db, he1Root, he1Cl, he1Wt, hq0, ho0, hfq0, hPeel0⟩ :=
+    whirRound0Gen_forward_and_peel hctx hNoBad hr1Db hm1 hoods0 rfl rfl hcomb hDO0 hDO1 hD2 hcl0'
+      rd0 k0 hfqAlign0
+  have hm0Eq := hctx.m0_eq_zk hmode
+  have hevalM0 : (ctx.evalPointArr.push GoldilocksExt5.zero).size = ctx.m0 := by
+    rw [Array.size_push, hevalSz, hm0Eq]
+  have hevalPt : ∀ i : Fin ctx.m0,
+      GoldilocksExt5.toModel (ctx.evalPointArr.push GoldilocksExt5.zero)[i.val]! = ctx.evalPt i := fun i => by
+    unfold WhirQromGenCtx.evalPt; simp only [hmode]
+    rw [getElem!_pos (ctx.evalPointArr.push GoldilocksExt5.zero) i.val (by omega)]
+    by_cases hi : i.val < ctx.p.logNumRows
+    · rw [ite_eq_left hi, Array.getElem_push_lt (by omega), getElem!_pos ctx.evalPointArr i.val (by omega)]
+    · rw [ite_eq_right hi]
+      have hiEq : i.val = ctx.evalPointArr.size := by omega
+      simp only [hiEq, Array.getElem_push_eq]
+      exact GoldilocksExt5.toModel_zero
+  have hR1Entry := whirCoreGen_implies_r1Entry hctx hNoBad hevalM0 hevalPt hboSz
+    (by rw [hpR]) coreKeys.ext.rdFin coreKeys.ext.td k0 kRest coreKeys.kFin coreKeys.kTerm
+    he1Db he1Root he1Cl he1Wt hq0 ho0 hfq0
+  obtain ⟨P₀, B₀, hP₀Deg, hB₀Sub, hB₀Card, hB₀Ag, hBatchedEq⟩ := hPeel0 hR1Entry
+  -- (4) 2-Stage ZOOK Peeling → `ExistsValidWhirOpeningZk`!
+  have hShiftWord : ∀ x,
+      ∑ c : Fin 20, (GoldilocksExt5.toModel batchGamma) ^ c.val *
+        zkShiftCols uCols uMask (GoldilocksExt5.toModel zookRho) c x =
+      dbRound0WordGen ctx D r1 x := fun x => by
+    unfold dbRound0WordGen zkShiftCols; rw [hmode]; dsimp only [r1, uCols, uMask]
+    exact zkShift_sum_eq (fun c => dbExtractZkCols D ctx.p root0 c x)
+      (dbExtractZkMaskCol D ctx.p root0 x)
+      (GoldilocksExt5.toModel batchGamma) (GoldilocksExt5.toModel zookRho)
+  have hShiftTarg :
+      ∑ c : Fin 20, (GoldilocksExt5.toModel batchGamma) ^ c.val *
+        zkShiftTargets ctx.targets mtM (GoldilocksExt5.toModel zookRho) c =
+      r1.batchedClaimGen ctx := by
+    unfold R1State.batchedClaimGen zkShiftTargets; dsimp only [r1, mtM]
+    rw [zkShift_sum_eq ctx.targets (GoldilocksExt5.toModel maskTarget)
+      (GoldilocksExt5.toModel batchGamma) (GoldilocksExt5.toModel zookRho)]
+    refine congrArg₂ (· + ·) (Finset.sum_congr rfl fun c _ => mul_comm _ _) (mul_comm _ _)
+  have hexV' : ∃ v' : Fin 20 → Fp5Model[X],
+      (∀ c, (v' c).degree < (ctx.rcAt 0).cert.d) ∧
+      ∀ c, ∀ x ∈ B₀, zkShiftCols uCols uMask (GoldilocksExt5.toModel zookRho) c x = (v' c).eval x := by
+    by_contra hno
+    exact hNoGamMca ⟨P₀, hP₀Deg, B₀, hB₀Sub, hB₀Card,
+      fun x hx => (hShiftWord x).trans (hB₀Ag x hx), hno⟩
+  obtain ⟨v', hv'Deg, hv'Ag⟩ := hexV'
+  have hv'L : v' ∈ tupleJohnsonList (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+      (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 20
+      (zkShiftCols uCols uMask (GoldilocksExt5.toModel zookRho)) := by
+    rw [mem_tupleJohnsonList]
+    refine ⟨hv'Deg, hB₀Card.trans (Finset.card_le_card fun x hx =>
+      Finset.mem_filter.mpr ⟨hB₀Sub hx, fun c => hv'Ag c x hx⟩)⟩
+  have hP₀EqSum : P₀ = ∑ c : Fin 20,
+      Polynomial.C ((GoldilocksExt5.toModel batchGamma) ^ c.val) * v' c := by
+    refine poly_eq_of_agree_on_finset hP₀Deg ?_ ((d0_le_thrLo_gen hctx).trans hB₀Card) ?_
+    · refine (Polynomial.degree_sum_le Finset.univ _).trans_lt ?_
+      rw [Finset.sup_lt_iff (WithBot.bot_lt_coe _)]
+      intro c _; exact degree_C_mul_lt (hv'Deg c)
+    · intro x hx
+      rw [← hB₀Ag x hx, ← hShiftWord x, ← Polynomial.coe_evalRingHom, map_sum]
+      refine Finset.sum_congr rfl fun c _ => by simp [hv'Ag c x hx]
+  have hSumMle1 : ∑ c : Fin 20, (GoldilocksExt5.toModel batchGamma) ^ c.val *
+        Multilinear.mleEval (polyTable ctx.m0 (v' c)) ctx.evalPt =
+      ∑ c : Fin 20, (GoldilocksExt5.toModel batchGamma) ^ c.val *
+        zkShiftTargets ctx.targets mtM (GoldilocksExt5.toModel zookRho) c := by
+    have hlin := congrFun (polyTable_linear_comb (m := ctx.m0)
+      (fun c : Fin 20 => (GoldilocksExt5.toModel batchGamma) ^ c.val) v') ctx.evalPt
+    rw [← hP₀EqSum] at hlin; rw [← hlin, ← hBatchedEq, hShiftTarg]
+  have hv'Eval : ∀ c : Fin 20,
+      Multilinear.mleEval (polyTable ctx.m0 (v' c)) ctx.evalPt =
+        zkShiftTargets ctx.targets mtM (GoldilocksExt5.toModel zookRho) c := fun c => by
+    by_contra hne; exact hNoGamCl ⟨v', hv'L, ⟨c, hne⟩, hSumMle1⟩
+  have hRhoWord : ∀ x ∈ B₀,
+      ∑ k : Fin 2, (GoldilocksExt5.toModel zookRho) ^ k.val * ![uCols 0, uMask] k x =
+        (v' 0).eval x := fun x hx => by
+    rw [Fin.sum_univ_two]
+    have h0 := hv'Ag 0 x hx; unfold zkShiftCols at h0
+    simp only [Fin.val_zero, Fin.val_one, pow_zero, one_mul, pow_one, Matrix.cons_val_zero,
+      Matrix.cons_val_one, ↓reduceIte] at h0 ⊢
+    exact h0
+  have hexU : ∃ u : Fin 2 → Fp5Model[X],
+      (∀ k, (u k).degree < (ctx.rcAt 0).cert.d) ∧
+      ∀ k, ∀ x ∈ B₀, ![uCols 0, uMask] k x = (u k).eval x := by
+    by_contra hno; exact hNoRhoMca ⟨v' 0, hv'Deg 0, B₀, hB₀Sub, hB₀Card, hRhoWord, hno⟩
+  obtain ⟨u, huDeg, huAg⟩ := hexU
+  have huL : u ∈ tupleJohnsonList (cosetDom0 ctx.logDom0 ctx.logLeaves0)
+      (ctx.rcAt 0).cert.d (ctx.rcAt 0).cert.thrLo 2 ![uCols 0, uMask] := by
+    rw [mem_tupleJohnsonList]
+    refine ⟨huDeg, hB₀Card.trans (Finset.card_le_card fun x hx =>
+      Finset.mem_filter.mpr ⟨hB₀Sub hx, fun k => huAg k x hx⟩)⟩
+  have hv'0EqSum : v' 0 = ∑ k : Fin 2,
+      Polynomial.C ((GoldilocksExt5.toModel zookRho) ^ k.val) * u k := by
+    refine poly_eq_of_agree_on_finset (hv'Deg 0) ?_ ((d0_le_thrLo_gen hctx).trans hB₀Card) ?_
+    · refine (Polynomial.degree_sum_le Finset.univ _).trans_lt ?_
+      rw [Finset.sup_lt_iff (WithBot.bot_lt_coe _)]
+      intro k _; exact degree_C_mul_lt (huDeg k)
+    · intro x hx
+      rw [← hRhoWord x hx, ← Polynomial.coe_evalRingHom, map_sum]
+      refine Finset.sum_congr rfl fun k _ => by simp [huAg k x hx]
+  have hSumMle2 : ∑ k : Fin 2, (GoldilocksExt5.toModel zookRho) ^ k.val *
+        Multilinear.mleEval (polyTable ctx.m0 (u k)) ctx.evalPt =
+      ∑ k : Fin 2, (GoldilocksExt5.toModel zookRho) ^ k.val * ![ctx.targets 0, mtM] k := by
+    have hlin := congrFun (polyTable_linear_comb (m := ctx.m0)
+      (fun k : Fin 2 => (GoldilocksExt5.toModel zookRho) ^ k.val) u) ctx.evalPt
+    rw [← hv'0EqSum] at hlin; rw [← hlin, hv'Eval 0, Fin.sum_univ_two]
+    unfold zkShiftTargets
+    simp only [Fin.val_zero, Fin.val_one, pow_zero, one_mul, pow_one,
+      Matrix.cons_val_zero, Matrix.cons_val_one, ↓reduceIte]
+  have hu0Eval : Multilinear.mleEval (polyTable ctx.m0 (u 0)) ctx.evalPt = ctx.targets 0 := by
+    by_contra hne; exact hNoRhoCl ⟨u, huL, ⟨0, hne⟩, hSumMle2⟩
+  let v : Fin 20 → Fp5Model[X] := fun c => if c.val = 0 then u 0 else v' c
+  have hvDeg : ∀ c : Fin 20, (v c).degree < (ctx.rcAt 0).cert.d := fun c => by
+    dsimp only [v]; split_ifs; exact huDeg 0; exact hv'Deg c
+  have hvAg : ∀ c : Fin 20, ∀ x ∈ B₀, dbExtractZkCols D ctx.p root0 c x = (v c).eval x := fun c x hx => by
+    dsimp only [v]
+    by_cases hc0 : c.val = 0
+    · rw [ite_eq_left hc0]; have hc : c = 0 := Fin.ext hc0; rw [hc]; exact huAg 0 x hx
+    · rw [ite_eq_right hc0]; have h := hv'Ag c x hx; unfold zkShiftCols at h; rw [ite_eq_right hc0] at h; exact h
+  have hvEval : ∀ c : Fin 20,
+      Multilinear.mleEval (polyTable ctx.m0 (v c)) ctx.evalPt = ctx.targets c := fun c => by
+    dsimp only [v]
+    by_cases hc0 : c.val = 0
+    · have hc : c = 0 := Fin.ext hc0; rw [ite_eq_left hc0, hc]; exact hu0Eval
+    · rw [ite_eq_right hc0]; have h := hv'Eval c; unfold zkShiftTargets at h; rw [ite_eq_right hc0] at h; exact h
+  apply hNoOpen
+  refine ⟨v, hvDeg, ⟨B₀, by rw [hlogD0, hlogL0]; exact hB₀Sub, hB₀Card, hvAg⟩, fun c => ?_⟩
+  have hc := hvEval c
+  unfold WhirQromGenCtx.evalPt WhirQromGenCtx.targets arrayToFinExt5 at hc
+  simp only [hmode] at hc
+  rw [← hc]
+  exact mleEval_polyTable_cast_zk hm0Eq (v c) ctx.evalPointArr
+
+/-! ### Generalized 128-bit PQ QROM-Q1 Soundness (`2 ≤ R ≤ 6`, covering locked `R ∈ {4, 5, 6}`) -/
+
+set_option maxRecDepth 2000 in
+/-- Generic 128-bit PQ QROM-Q1 soundness theorem for ANY `2 ≤ R ≤ 6` transparent context
+(covering all locked `R ∈ {4, 5, 6}` presets). -/
+theorem qrom_soundness_whir_gen_transparent_128 {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .transparent)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeTransparentGen ctx
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    measProb
+      (WhirForgeTransparentGen ctx
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+        ((Q + Nv : ℝ) / (2 : ℝ) ^ 128) ^ 2 ∧
+    measProb
+      (WhirForgeTransparentGen ctx
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) := by
+  have h1 := runVerifierInQromGen_measProb_le hctx proofOf hAdvU hψ0 hNv hN _
+    (fun s D hAll hf => whirForgeTransparentGen_implies_bad_of_allQueries hctx hmode
+      (fun s' => proofOf (verSavedAdv s')) s D hAll hf)
+  exact ⟨h1.trans mul_62_64_le_sq, lt_of_le_of_lt h1 (mul_62_64_lt_one (k := 128) hN)⟩
+
+set_option maxRecDepth 2000 in
+/-- Generic 128-bit PQ QROM-Q1 decay corollary for ANY `2 ≤ R ≤ 6` transparent context:
+whenever `Q + Nv ≤ 2 ^ (128 - s)` (for example `s = 50`, `Q + Nv ≤ 2 ^ 78`), the forgery
+probability decays quadratically to `≤ 1 / 2 ^ (2 * s)` (`≤ 2 ^ (-100)` at `s = 50`). -/
+theorem qrom_soundness_whir_gen_transparent_128_decay {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .transparent)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 128) (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ (128 - s))
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeTransparentGen ctx
+      (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))] :
+    measProb
+      (WhirForgeTransparentGen ctx
+        (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+        1 / (2 : ℝ) ^ (2 * s) := by
+  have hN128 : Q + Nv ≤ 2 ^ 128 := hN.trans (Nat.pow_le_pow_right (by decide) (by omega))
+  have h1 := (qrom_soundness_whir_gen_transparent_128 hctx hmode hAdvU hψ0 hNv hN128 proofOf).1
+  rw [← Nat.cast_add] at h1
+  exact h1.trans (whir_qrom_128_decay hs hN)
+
+set_option maxRecDepth 2000 in
+/-- Generic 128-bit PQ QROM-Q1 soundness theorem for ANY `2 ≤ R ≤ 6` ZK context
+(covering all locked `R ∈ {4, 5, 6}` presets). -/
+theorem qrom_soundness_whir_gen_zk_128 {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .zk)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {Q Nv : ℕ} (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ 128)
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeZkGen ctx
+      (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))] :
+    measProb
+      (WhirForgeZkGen ctx
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+        ((Q + Nv : ℝ) / (2 : ℝ) ^ 128) ^ 2 ∧
+    measProb
+      (WhirForgeZkGen ctx
+        (fun s : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv s)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) < (1 : ℝ) := by
+  have h1 := runVerifierInQromGen_measProb_le hctx proofOf hAdvU hψ0 hNv hN _
+    (fun s D hAll hf => whirForgeZkGen_implies_bad_of_allQueries hctx hmode
+      (fun s' => proofOf (verSavedAdv s')) s D hAll hf)
+  exact ⟨h1.trans mul_62_64_le_sq, lt_of_le_of_lt h1 (mul_62_64_lt_one (k := 128) hN)⟩
+
+set_option maxRecDepth 2000 in
+/-- Generic 128-bit PQ QROM-Q1 decay corollary for ANY `2 ≤ R ≤ 6` ZK context:
+whenever `Q + Nv ≤ 2 ^ (128 - s)` (for example `s = 50`, `Q + Nv ≤ 2 ^ 78`), the forgery
+probability decays quadratically to `≤ 1 / 2 ^ (2 * s)` (`≤ 2 ^ (-100)` at `s = 50`). -/
+theorem qrom_soundness_whir_gen_zk_128_decay {W_aux : Type*} [Fintype W_aux]
+    {ctx : WhirQromGenCtx} (hctx : ctx.OK) (hmode : ctx.p.mode = .zk)
+    {advU : ℕ → QState (WhirQromX × (WhirQromY × W_aux)) → QState (WhirQromX × (WhirQromY × W_aux))}
+    (hAdvU : ∀ k, IsUnitary (advU k))
+    {ψ0 : QState (WhirQromX × (WhirQromY × W_aux))} (hψ0 : IsUnitState ψ0)
+    {s Q Nv : ℕ} (hs : s ≤ 128) (hNv : whirVerifierQueryBound ≤ Nv) (hN : Q + Nv ≤ 2 ^ (128 - s))
+    (proofOf : (WhirQromX × (WhirQromY × W_aux)) → ByteArray)
+    [DecidablePred (WhirForgeZkGen ctx
+      (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))] :
+    measProb
+      (WhirForgeZkGen ctx
+        (fun st : VerState WhirQromX WhirQromY W_aux Nv => proofOf (verSavedAdv st)))
+      (runVerifierInQromGen ctx proofOf hAdvU hψ0 Q Nv) ≤
+        1 / (2 : ℝ) ^ (2 * s) := by
+  have hN128 : Q + Nv ≤ 2 ^ 128 := hN.trans (Nat.pow_le_pow_right (by decide) (by omega))
+  have h1 := (qrom_soundness_whir_gen_zk_128 hctx hmode hAdvU hψ0 hNv hN128 proofOf).1
+  rw [← Nat.cast_add] at h1
+  exact h1.trans (whir_qrom_128_decay hs hN)
+
+/-! ## 9. Strict Axiom Fences (`⊆ [propext, Classical.choice, Quot.sound]`) -/
+
+/--
+info: 'Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_transparent_128' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_transparent_128
+
+/--
+info: 'Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128
+
+/--
+info: 'Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_transparent_128_decay' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_transparent_128_decay
+
+/--
+info: 'Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128_decay' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Cryptix.CertiWHIR.Qrom.qrom_soundness_whir_gen_zk_128_decay
+
+end Cryptix.CertiWHIR.Qrom

@@ -1,5 +1,5 @@
 import CryptixProofs.CertiWHIR.Qrom.WhirDomain
-import CryptixProofs.CertiWHIR.Exec.Hop4AirSound
+import CryptixProofs.CertiWHIR.Exec.Hop4AirSound.ZkMask
 
 /-!
 # Algebraic Bad Events, Multilinear Weights & `FractionLE` Bounds (`P0-1.B`)

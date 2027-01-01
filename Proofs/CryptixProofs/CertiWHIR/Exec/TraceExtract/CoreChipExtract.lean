@@ -1,5 +1,6 @@
 import CryptixProofs.CertiWHIR.Exec.TraceExtract.BusAuthDag
 import CryptixProofs.CertiWHIR.Exec.Hop3AirSound
+import Cryptix.CertiWHIR.Hop3Pins
 
 /-!
 # Boundary 1, Stage 1G: Complete `Hop 3` `CoreChipAir` v2 Trace Extraction

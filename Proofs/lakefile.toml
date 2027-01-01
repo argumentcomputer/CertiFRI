@@ -20,9 +20,11 @@ path = ".."
 
 [[lean_lib]]
 name = "CryptixProofs"
+moreLeancArgs = ["-O0"]
 
 # Theorems' runnable hypotheses evaluated on the test fixtures; imports the
 # root package's test library, so it is not part of the default target.
 [[lean_lib]]
 name = "CryptixProofsFixtures"
 roots = ["CryptixProofs.CertiFRI.Audit128.CompleteFinalFixtures", "CryptixProofs.CertiFRI.Audit128.CompleteWitness"]
+moreLeancArgs = ["-O0"]

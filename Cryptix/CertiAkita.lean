@@ -50,6 +50,7 @@ import Cryptix.CertiAkita.ShellPathBytes
 import Cryptix.CertiAkita.V7Transport
 import Cryptix.CertiAkita.V7Prefix
 import Cryptix.CertiAkita.V7System
+import Cryptix.CertiAkita.WideFrame
 
 /-!
 # CertiAkita

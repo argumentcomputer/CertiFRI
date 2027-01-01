@@ -182,6 +182,12 @@ import CryptixProofs.CertiAkita.LiveChainAudit
 import CryptixProofs.CertiAkita.V7LiveRowsAudit
 import CryptixProofs.CertiAkita.V7LivePhysicalAudit
 import CryptixProofs.CertiAkita.WideLimbAudit
+import CryptixProofs.CertiAkita.WideAirPrefixAudit
+import CryptixProofs.CertiAkita.WideBalanceAudit
+import CryptixProofs.CertiAkita.WideFrameAudit
+import CryptixProofs.CertiAkita.WideMemoryAudit
+import CryptixProofs.CertiAkita.WideSlotsAudit
+import CryptixProofs.CertiAkita.WideSupplyAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

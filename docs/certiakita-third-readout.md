@@ -7,6 +7,11 @@ residual event with one failed readout test and explicit costs on
 the same measured prover. The public packet and the 21- or
 22-coordinate terminal obligation are unchanged.
 
+The [constructive recovery extension](certiakita-fork-recovery.md)
+replaces the independently supplied second carry with a decoded
+column in a separate, conditional retry experiment. Its new controller
+and loss terms must be included when using that result.
+
 ## What the theorem concerns
 
 The original event is [Route.bad](../Proofs/CryptixProofs/CertiAkita/DirectTailReadout.lean).

@@ -1,6 +1,14 @@
 # Direct CertiAkita QROM proof status
 
-## Current conditional theorem
+## Constructive recovery option
+
+[The fork recovery theorem](certiakita-fork-recovery.md) constructs the
+second carry from measured responses using the actual PLane03 addresses.
+It adds a joint retry controller and charges the original prover and
+controller at separate query counts. It preserves the public wire and
+keeps the remaining observations and computational costs explicit.
+
+## Recorded readout theorem
 
 [Check.pinned](../Proofs/CryptixProofs/CertiAkita/DirectTailCheckPinned.lean)
 covers the third signed tape and the energy product. Its covered

@@ -64,6 +64,7 @@ import Cryptix.CertiAkita.DirectClaimExact
 import Cryptix.CertiAkita.DirectTraceLine
 import Cryptix.CertiAkita.DirectNative
 import Cryptix.CertiAkita.DirectTailReader
+import Cryptix.CertiAkita.DirectForkRecover
 
 /-!
 # CertiAkita

@@ -5,6 +5,12 @@ Rust and Lean on pinned Init A after Hop 2.5 without WHIR proof hops.
 Its four sections total 153,328 bytes. The remaining release work
 includes the size cap, a joint QROM theorem and Route D certification.
 
+The [digest audit](certiakita-hash-widths.md) identifies the short
+bindings in the pinned Ix claim and Akita v8. The
+[QROM sumcheck reduction](certiakita-link-qrom.md) accounts for
+the query order of the linked proof. The single-field price exceeds
+the deployment budget.
+
 The [Route A comparison](certiakita-v7-route-a.md) now verifies the
 original v7 and APQ2 bodies together. It provides a conditional QROM
 bound for the joint model and a checklist for the single-proof route.

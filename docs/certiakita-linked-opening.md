@@ -114,6 +114,10 @@ and may be retried. No retry cost is hidden inside the security claim.
 
 ## What the theorem says
 
+See the [hash-width audit](certiakita-hash-widths.md) for the 64-byte
+outer and 32-byte inner bindings, and the [linked QROM result](certiakita-link-qrom.md)
+for the sumcheck query model.
+
 The [Ix receipt](../scripts/akita-ixcc/CheckLinkedCertificate.lean)
 has the exact premise `Ix.Cert.Akita.Wide.checkLinked … = true`.
 It fixes the machine, original output digest, key identities and
@@ -131,11 +135,17 @@ agree with the decoded columns.
 * A false product sum reaches a correct endpoint through the quadratic rounds.
 * The algebraic sample misses a discrepancy.
 
-Only the last event is priced by `LinkCombined.fault_rate`. With a
+The third event is priced by `LinkCombined.fault_rate`. With a
 fixed matrix and independent uniform draws, its upper bound is
 `19/|Fp5| + 2^(-290) + 834/q`, with q the fp128 prime. The last
 numerator is 130 for the diagonals and 704 for the sign reports.
 This interactive bound cannot certify 128-bit QROM security.
+
+The second event now has a [QROM price](certiakita-link-qrom.md)
+for the pinned linked channel. With N = Q + 36 and N ≤ 2⁶⁴ the added
+term is N²/2¹⁰⁸ + 286720/2⁵¹². The first and third events keep their
+actual probabilities in the same experiment. The bound exceeds one
+at the top of that range.
 
 The [separate prefix theorem](../Proofs/CryptixProofs/CertiAkita/LinkAir.lean)
 charges three WHIR block-oracle queries for the two LogUp challenges.
@@ -145,7 +155,7 @@ trace layout and rational equality obligations still matter.
 
 The full target requires a production schedule and challenge budget,
 hidden multi-fold extraction with computational assumptions at the
-extractor's cost, sumcheck and GKR soundness, and a joint physical
+extractor's cost, a stronger sumcheck budget, GKR soundness and a joint physical
 BLAKE2b QROM argument including retries. It also requires the original
 Ix execution correspondence and the final Route D binary and four
 reviewed pins. Route B requires its own hiding and joint-view proof.

@@ -216,9 +216,18 @@ import CryptixProofs.CertiAkita.DirectExtractAudit
 import CryptixProofs.CertiAkita.DirectProductAudit
 import CryptixProofs.CertiAkita.DirectFoldAudit
 import CryptixProofs.CertiAkita.DirectSignedAudit
+import CryptixProofs.CertiAkita.DirectPairAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
+
+`Direct.Product.Physical.Pair.pinned_sound` separates computed
+short-vector outputs from full BLAKE2b digest disagreements. It
+uses the actual measured arrays in four two-run comparisons plus
+one single-run program. The bound depends on the weighted set of
+contested keys. `Pair.pinned_cutoff` gives the rare-key alternative.
+Both require explicit game limits, circuit realizations, and bounds
+on missing openings and measurement disturbance.
 
 `Direct.Product.Physical.pinned_fresh` puts both signed challenge
 tapes, both range and product arguments and the trace switch on

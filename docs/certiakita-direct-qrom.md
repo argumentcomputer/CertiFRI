@@ -55,6 +55,14 @@ digests are conformance pins and confer no release authority.
 
 ## Pinned PCS reduction
 
+The [measured evidence proof](certiakita-measured-evidence.md) now
+specifies all five comparison programs and their output checks.
+[Pair.pinned_sound](../Proofs/CryptixProofs/CertiAkita/DirectPairSound.lean)
+separates the short-vector and fixed-hash games at explicit resource
+reservations. It can charge the weighted number of disputed keys
+without selecting a frequency threshold. This remains conditional on
+the measurement plan, program realizations and numerical game limits.
+
 The [signed-fold theorem](certiakita-signed-folds.md) now places both
 signed lane vectors on the same oracle as the range, product and line
 queries. [Physical.pinned_fresh](../Proofs/CryptixProofs/CertiAkita/DirectSignedSound.lean)
@@ -140,8 +148,9 @@ the probability of continuing by the sum of the following terms.
    `2√ε₁ + 2√ε₂`. A separate bound uses the suffix operators.
 
 This theorem quantifies over a readout plan. It supplies no plan with
-small losses. The conditional disagreement formula also needs an
-effective reduction before it can invoke a computational assumption.
+small losses. The paired reduction
+gives a finite comparison process for each disagreement term. Concrete
+classical programs and their resource-indexed game limits remain open.
 
 The [shared stopping bound](certiakita-extract-repeat.md) uses a single
 allowance of 2dK fresh attempts for eligible width sum K and certified
@@ -162,9 +171,9 @@ losses still need production instantiations.
    terminal inner state, trace, response bounds, nonce, aborts and every
    envelope byte. Require one complete packet under the cap.
 2. **Fold consistency costs.** Bound the remaining hash and matrix
-   disagreement events on the shared setup. The two signed challenges
-   now have a joint price. The [four fresh comparisons](certiakita-signed-folds.md)
-   need concrete computational reductions and bounds on rare keys.
+   disagreement events on the shared setup. Realize the recorded
+   circuit and five classical postprocessors. Bound the weighted
+   disagreement factors or their alternative rare-key charges.
 3. **Adversarial registration and extraction.** Produce useful readouts
    from the hidden multilayer commitments and recover the live cells. Account for collapsing,
    shared setup, response and compression paths, readout loss, incompatible

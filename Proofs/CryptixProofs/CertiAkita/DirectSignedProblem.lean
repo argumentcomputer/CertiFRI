@@ -112,10 +112,30 @@ def label (front : Front) (b : Packet) (H : Hash) (cells u v : Array F) : Edge �
   | .first => ((start (reader front) b H).map (fun h => initial h cells u)).getD empty
   | .second => ((Sequential.middle (reader front) b H).map (fun h => carried h u v)).getD empty
 
+/-- Admission records the header selected on this execution, together
+with the actual cell and successor arrays. Coincidence of partial
+labels alone is insufficient for a two-execution reduction. -/
+def Attested (front : Front) (b : Packet) (H : Hash) (cells u v : Array F)
+    (x : Input) (e : Edge) (d : Digest64) (p : Problem) :=
+  match e with
+  | .first => ∃ q : SourcePair x, parentSeed q.h = d ∧ initial q.h q.cells q.u = p ∧
+      start (frozen front H) b H = some q.h ∧ q.cells = cells ∧ q.u = u
+  | .second => ∃ q : CarriedPair x, Second.seed q.h = d ∧ carried q.h q.u q.v = p ∧
+      Sequential.middle (frozen front H) b H = some q.h ∧ q.u = u ∧ q.v = v
+
+theorem Attested.admitted {front : Front} {b : Packet} {H : Hash} {cells u v : Array F}
+    {x : Input} {e : Edge} {d : Digest64} {p : Problem}
+    (a : Attested front b H cells u v x e d p) : Admitted x e d p := by
+  cases e
+  · obtain ⟨row,key,pair,_⟩ := a
+    exact ⟨row,key,pair⟩
+  · obtain ⟨row,key,pair,_⟩ := a
+    exact ⟨row,key,pair⟩
+
 def Live (front : Front) (b : Packet) (H : Hash) (cells u v : Array F) (e : Edge) :=
   let d := seedAt front b H e
   let p := label front b H cells u v e
-  Admitted b.x e d p ∧ p.saved ≠ p.actual ∧ p.Folded e d H
+  Attested front b H cells u v b.x e d p ∧ p.saved ≠ p.actual ∧ p.Folded e d H
 
 theorem label_first {front : Front} {b : Packet} {H : Hash} {h : Header}
     (hit : start (frozen front H) b H = some h) (cells u v : Array F) :

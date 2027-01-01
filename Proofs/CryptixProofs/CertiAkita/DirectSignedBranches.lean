@@ -86,7 +86,7 @@ theorem child_branch (run : Ran (frozen front H) b H r) (cells u v : Array F)
       (report.checked run).2,ranged⟩
   unfold Live
   rw [seed_child _ g.joined,label_second g.joined]
-  refine ⟨⟨pair,rfl,rfl⟩,?_,child_match H g.child u v ok⟩
+  refine ⟨⟨pair,rfl,rfl,g.joined,rfl,rfl⟩,?_,child_match H g.child u v ok⟩
   simp only [carried]
   exact ne
 
@@ -109,6 +109,6 @@ theorem parent_branch (run : Ran (frozen front H) b H r) (cells u v : Array F) :
     ⟨g.parent,cells,u,g.table,g.bound,g.root,g.setup,prior,(report.checked run).2⟩
   unfold Live
   rw [seed_parent _ g.entered,label_first g.entered]
-  exact ⟨⟨pair,rfl,rfl⟩,ne,parent_match H g.parent cells u ok⟩
+  exact ⟨⟨pair,rfl,rfl,g.entered,rfl,rfl⟩,ne,parent_match H g.parent cells u ok⟩
 
 end Cryptix.CertiAkita.Direct.Product.Physical

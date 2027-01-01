@@ -79,7 +79,7 @@ theorem ask_local {e : Edge} {q : Query} {α : Type} {k : E → Program α} {H G
   unfold ask
   split
   · next good =>
-    rw [OracleComp.run_queryBind,OracleComp.run_queryBind,agree _ ⟨q,good,rfl⟩]
+    rw [OracleComp.run_queryBind,OracleComp.run_queryBind,agree _ (in_region good)]
     cases QuadDraw.draw? (G (addr e q good)) with
     | none => rfl
     | some x => exact rest _

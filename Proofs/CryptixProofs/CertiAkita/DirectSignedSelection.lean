@@ -80,10 +80,15 @@ def bill :=
   let S := data T x front cells e
   ∑ k ∈ S.keys, pairs T x front cells e k / S.total k
 
-theorem valid {ω : World W} (hit : eligible T x front cells e ω) :
-    Admitted x e (key T front e ω).2 (read T front cells e ω) := by
+theorem attested {ω : World W} (hit : eligible T x front cells e ω) :
+    Attested front (T.input ω.2.2.2) ω.1 (cells ω.2.2.2) (T.read .first ω) (T.read .second ω)
+      x e (key T front e ω).2 (read T front cells e ω) := by
   rw [← hit.1]
   exact hit.2.1
+
+theorem valid {ω : World W} (hit : eligible T x front cells e ω) :
+    Admitted x e (key T front e ω).2 (read T front cells e ω) :=
+  (attested T x front cells e hit).admitted
 
 theorem pair_eq (k : Hash × Digest64) :
     (data T x front cells e).disagree k = pairs T x front cells e k := by

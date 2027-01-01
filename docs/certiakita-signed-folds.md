@@ -1,5 +1,9 @@
 # Signed challenges in the direct CertiAkita proof
 
+The [measured evidence proof](certiakita-measured-evidence.md)
+extends this result with a deterministic witness search, reversible
+oracle selectors, and separate games for the hash and matrix outputs.
+
 ## Result at the public verifier
 
 [Physical.pinned_fresh](../Proofs/CryptixProofs/CertiAkita/DirectSignedSound.lean)
@@ -128,8 +132,10 @@ refresh loss. It requires a circuit realizing the measured prover, a
 compatible reader, and a conversion and game limit for those outcomes.
 It leaves the four pair terms and readout disturbance separate.
 
-The four experiments need executable reductions, bounds on rare keys
-and resource accounting for obtaining the disagreement witnesses.
+The newer [pair theorem](../Proofs/CryptixProofs/CertiAkita/DirectPairSound.lean)
+provides explicit comparison programs and a bound that can replace
+the rare-key charges. These still require verified classical program
+implementations and numerical estimates for the measured outcomes.
 The hash events on roots and fold seeds are explicit. Those hashes
 remain fixed computations in this model. No numerical bound on these
 events, readout loss or matrix terms has been supplied. The p275

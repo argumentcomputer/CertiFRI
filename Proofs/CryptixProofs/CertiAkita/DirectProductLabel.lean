@@ -83,16 +83,26 @@ theorem recover {e f : Edge} {q r : Query} {hq : q.live e} {hr : r.live f}
     Cursor.mk.injEq .. |>.mpr ⟨TraceLine.points_injective xs,QuadField.encode_injective v⟩,
     QuadField.encode_injective lo,QuadField.encode_injective hi,start,nonce⟩,shape⟩
 
-def region (e : Edge) (z : Space) := ∃ (q : Query) (h : Query.live e q), addr e q h = z
+/-- Reserve every address with the product personalization and
+the visible edge tag. This also reserves malformed addresses with
+the same prefix. Deciding membership requires no transcript decoder. -/
+def region (e : Edge) (z : Space) :=
+  z.personal = tag ∧ z.message.extract 16 32 = e.tag
 
-theorem region_tag {e : Edge} {z : Space} (h : region e z) : z.personal = tag := by
-  obtain ⟨_,_,rfl⟩ := h
-  rfl
+theorem in_region {e : Edge} {q : Query} (h : q.live e) : region e (addr e q h) := by
+  have head : (framed q.parts).extract 8 (8+q.pre.size) = q.pre := by
+    rw [Query.parts,DigitCheck.frame_cons,← ByteArray.append_assoc]
+    exact Direct.middle _ _ _ (le_size ..).symm (by rw [le_size])
+  have length := congrArg ByteArray.size h.1
+  rw [ByteArray.size_extract,Edge.length_tag] at length
+  have read := congrArg (fun b : ByteArray => b.extract 8 24) head
+  rw [ByteArray.extract_extract,Nat.min_eq_left (by omega),h.1] at read
+  exact ⟨rfl,read⟩
 
-theorem disjoint {e f : Edge} {z : Space} (a : region e z) (b : region f z) : e = f := by
-  obtain ⟨_,_,rfl⟩ := a
-  obtain ⟨_,_,eq⟩ := b
-  exact (recover eq.symm).2
+theorem region_tag {e : Edge} {z : Space} (h : region e z) : z.personal = tag := h.1
+
+theorem disjoint {e f : Edge} {z : Space} (a : region e z) (b : region f z) : e = f :=
+  Edge.unique (a.2.symm.trans b.2)
 
 theorem separate {e : Edge} {z : Space} (h : region e z) : ¬Sequential.reserved z := by
   have same := region_tag h

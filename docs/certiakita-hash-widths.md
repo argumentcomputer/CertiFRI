@@ -134,6 +134,32 @@ The [existing pin generator](../scripts/check-akita-outer-ixcc.sh#L124-L143)
 produces candidates for other examples. The linked verifier still
 needs its own reviewed pins and certified executable.
 
+## Compiler equation addresses
+
+There are also 256-bit constants in the IxCC compiler. On the isolated
+Ix branch at `06c28ed7b4`, `IxCC/IxCC/Src/AutoHints.lean` contains
+three older pairs for string operations alongside a 512-bit pair for
+`ByteArray.copySlice`. `IxCC/IxCC/Src/Pinned.lean` also has legacy
+`lazyPins`. Its `addrOfNat` encodes every number as 64 big-endian
+bytes. A 256-bit literal gets 32 leading zero bytes. Matching compares
+the *entire* address. The consequence for a new address is a missed
+compiler hint, without truncating the new digest.
+
+For example, the Lean 4.37.1 matrix export at Ix `d2c5271c37` contains
+both `String.decEq` and `IxStringEquations.String_decEq`. Their
+64-byte addresses begin with `73a41abca255fc6b` and
+`100031d4e31d278b`. The old pairs cannot select that equation. These
+lookup failures occur during compilation, separately from the 32-byte
+prefixes bound into every Ix claim. The four Route D review addresses
+are still 64 bytes each.
+
+Ix `a88a4f63aa` registers both full addresses for string equality
+and the 64-byte pair for `ByteArray.decEq` and its [equality theorem](../scripts/akita-ixcc/MatrixDecEq.lean).
+The repaired table proposes these equations for the matrix input.
+The kernel still checks each proposal. The older table entries remain
+for compatibility. These changes leave the claim encoding and Akita
+v8 digest suite unchanged.
+
 ## If every live binding must use 512 bits
 
 1. Version the Ix claim encoding and its circuits. Keeping one u32

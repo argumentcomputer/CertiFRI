@@ -179,6 +179,25 @@ inspect the call graph from the program roots and the Nat roots
 before changing the array checker. The compiler change affects
 specialization replay and lives on the isolated 0.7 branch.
 
+The [stdin and manifest checks](certiakita-matrix-fold.md#checking-the-stdin-verifier-and-the-key-manifest)
+also give two diagnostics for large 0.6 closures. Repeated empty
+options can make source checking explore many types. A named constant
+of type `Option String` for the four digest slots preserves the exact
+parser result. When `Array.casesOn` disappears from the inferred
+source types, check that the compiler actually selected the equality
+equations. The current matrix experiment needs complete 64-byte
+addresses for the subjects and theorems. Extract them from the
+matching named export before assessing a backport.
+
+On the 0.7 branch, `d2c5271c37` fixes the manifest initializer and
+`a88a4f63aa` registers the two full-width equality pairs. The latter
+also compares the endorsement against the existing key strings with a
+proof that all five equal the formatted digest words. Together with
+the [byte equality equation](../scripts/akita-ixcc/MatrixDecEq.lean)
+these changes kept the actual stdin root through source checking.
+The original Ix claim still uses two 32-byte prefixes. Changing that
+wire format would require a separate coordinated migration.
+
 ## What the 0.6 session can return now
 
 1. For the same public one-shard input, save the original VK, claims

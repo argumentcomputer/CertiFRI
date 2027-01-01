@@ -82,11 +82,14 @@ base=$(lake env printenv LEAN_PATH)
 extra=$(cd IxCC && lake env printenv LEAN_PATH)
 export LEAN_PATH="$out:$proof:$extra:$base"
 
-for mod in CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin; do
+for mod in MatrixDecEq CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin; do
   lean -DautoImplicit=false -DwarningAsError=true -R "$src" -o "$out/$mod.olean" "$src/$mod.lean"
 done
-lean --run Scripts/KernelReplay.lean --worker-strict Ix.Cert.Akita.MatrixStdin CheckMatrixStdin
-sed 's/^import Cryptix\.CertiAkita\.OuterPinned$/import Ix.Cert.Akita.MatrixStdin/' "$src/Export.lean" > "$out/Export.lean"
+lean --run Scripts/KernelReplay.lean --worker-strict Ix.Cert.Akita.MatrixStdin MatrixDecEq CheckMatrixStdin
+{
+  echo 'import MatrixDecEq'
+  sed 's/^import Cryptix\.CertiAkita\.OuterPinned$/import Ix.Cert.Akita.MatrixStdin/' "$src/Export.lean"
+} > "$out/Export.lean"
 printf '\ndef airBase : Cryptix.CertiAkita.Fp128.F := 0\ndef quadBase : Cryptix.CertiAkita.QuadField.F := 0\n' >> "$out/Export.lean"
 printf 'import MatrixLength\nimport CheckMatrixStdin\n' > "$out/ExportSound.lean"
 lean -DwarningAsError=true -R "$out" -o "$out/Export.olean" "$out/Export.lean"
@@ -107,7 +110,7 @@ done
 for name in toLimbs_zero toLimbs_succ ofLimbs_nil ofLimbs_cons; do
   seeds="$seeds,IxCC.NatRep.${name}_eqn"
 done
-seeds="$seeds,q2U8,airBase,quadBase"
+seeds="$seeds,q2U8,airBase,quadBase,IxMatrixEquations.ByteArray_decEq"
 "$compiler" --no-build --consts "$verifier$seeds" --equations \
   --report "$out/bin.json" --out "$out/bin.ixe" "$out/Export.lean"
 entries="$verifier,$theorem,IxStringEquations.String_length,ep1GetDNil,ep1GetDZero$seeds"

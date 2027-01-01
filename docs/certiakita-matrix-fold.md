@@ -242,12 +242,11 @@ covers the four sections. The expected output and key are external
 public inputs. The caller must compare the expected digest to the
 application's intended claim.
 
-The single-input export uses local Ix commit
-`bcf114b77bf3cf18b485f586d1774302f7b691fb`. For the compiler replay
-use `06c28ed7b4e919d43d3f103eb842fd96d70a2a55` on the same isolated
-branch with the original binary input. The initial closure comparison
-used `b0a8e7e2f34aaae2bceed082948a23575407c5f5`. All three keep the
-same manifest bytes. The entry-index parser has a proof of equality to
+Use local Ix commit `a88a4f63aac5670a60c51abef702b357910bcd32`
+on `jcb/ix-0.7-certiakita` for the single-input export below.
+The earlier closure comparisons and compiler diagnostics refer to
+their own revisions. All keep the same manifest bytes. The
+entry-index parser has a proof of equality to
 `String.toNat?`. Splitting the long literal across constants and
 moving two fixed lists out of the parser reduces the largest
 first-pass ANF definition from 16,882 nodes to 13,522, below the
@@ -255,7 +254,8 @@ first-pass ANF definition from 16,882 nodes to 13,522, below the
 the single-input pins with the seven-argument receipt's addresses.
 
 The export script elaborates Ix's `String.length` equation in the
-same environment for both closures. The independent Route D reader
+same environment for both closures and includes the [byte equality
+theorem](../scripts/akita-ixcc/MatrixDecEq.lean) in each. The independent Route D reader
 offers an opt-in `--large-theorem` mode with a 256 MiB theorem file
 limit and 131,072 records and blobs. The default remains 128 MiB and
 65,536 records and blobs. The binary cap is separately set to 160 MiB.
@@ -380,6 +380,41 @@ for specialization received new pins. The proof bridge builds with
 eight deprecation warnings across `WordTernary` and `RootCheckExt`,
 so the full warnings-as-errors build fails. The changed Lean files
 passed their individual warnings-as-errors checks.
+
+### Checking the stdin verifier and the key manifest
+
+The full array layout check precedes other native compiler checks.
+The first native retry on the earlier `bcf114b77b` input was stopped
+after 45 minutes while investigating slow source checking. Four
+`none` bindings in `parseV7AggrPinFor` each admitted 90 possible
+types in the initial certificate, giving 65,610,000 combinations.
+At Ix `d2c5271c37` they share one constant of type `Option String`.
+The kernel replayed an equality by reflexivity against the original
+parser for all text and program strings. All 6,430 entries completed
+the first source check in twelve groups. That revision's native
+compiler later refused a 64-bit packed store in `f1010` at `x18`.
+The source shape check separately lost the verifier root.
+
+The first function lost entirely during source checking was
+`Array.casesOn`. The rejection propagated through string and byte
+equality to the frame parser. The [full-width equation addresses](certiakita-hash-widths.md#compiler-equation-addresses)
+keep both comparisons on the verified byte path. A separate rejection
+at `Digest64.hexDigit` affected the endorsement check. The code now
+compares the manifest with the five strings already present in
+`PinnedAggrV7Program`. The theorem `Binding.authHex` proves each
+string equals the computed hexadecimal encoding of all 64 bytes.
+The statement of `endorsed_iff` is unchanged.
+
+At Ix `a88a4f63aa` two exports agreed on all 152,326,111 bytes of
+`bin.ixe`. The export has 22,584 constants and zero ungrounded
+dependencies. The input passed the positive Lean replay and rejected
+all ten altered frames. The lowered program has 1,262 functions with
+disjoint verifier and arithmetic call graphs. In the source check,
+5,571 of 6,406 initial instances survived, including the verifier.
+IxCC accepted the array-aware source certificate for the single
+`ByteArray` input, Boolean result and 14 arithmetic entries. The
+scalar-only fallback cannot type this target. This stage does not
+certify machine code.
 
 ## Remaining work
 

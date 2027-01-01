@@ -802,6 +802,25 @@ environment matched the earlier file byte for byte. The executable
 therefore still reads exactly the original frame. The new theorem
 file digest and theorem address need their own independent review.
 
+The `certiakita-ix07-successor` review kit pins Cryptix `998fc85e`
+and Ix `57325c3bbd`. The checks below used the four addresses from
+the producer. The original ELF, program environment, embedded
+certificate and Init A frame were reused. Only the theorem environment
+and its two addresses changed in the verification inputs.
+
+| Successor receipt check on the Xeon | Result |
+|---|---|
+| Strict kernel replay | 25 modules, 704 declarations |
+| IxCK theorem admission and program sub-reading | Exit 5 in 86.32 s, the expected partial result |
+| Closure check with one changed theorem digest digit | Rejected with exit 3 |
+| Full Route D including executable | Exit 0 in 657.66 s, peak 12,339,296 KiB |
+| Init A native regression | `#1` in 26.154 s, all ten altered frames returned `#0` |
+
+The receipt records a conditional bound and honest successor existence.
+In particular, exit 0 printing `#1` supplies no evidence that a prover
+actually sent a successor payload or established any of the three
+remaining computational bounds.
+
 ## Remaining work
 
 The public checker must still verify a recursive argument for the

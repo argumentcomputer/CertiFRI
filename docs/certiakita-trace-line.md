@@ -9,9 +9,9 @@ authorized by this document.
 ## What fits under 100,000 bytes
 
 The first three numeric columns below are measured on all six native
-CheckEnv examples. The new message was generated and replayed on the
-two synthetic controls at the same dimensions. Its length is fixed in
-Lean. Neither pending record nor the serialized IXOPREQ1 request belongs
+CheckEnv examples. The [full-width v3 handoffs](certiakita-direct-qrom.md) now include
+this message for all six native cases. Both readers matched every
+packed output. Its length is fixed in Lean. Neither pending record nor the serialized IXOPREQ1 request belongs
 in the packet.
 
 | Profile | Arithmetic | Heights + F | Two reductions | Line | Subtotal | Left through 99,999 |

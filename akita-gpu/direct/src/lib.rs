@@ -10,6 +10,7 @@ pub type Image = [u8; 256];
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub mod backend;
+pub mod native;
 #[path = "../../p275/signed.rs"]
 mod signed;
 pub mod wire;

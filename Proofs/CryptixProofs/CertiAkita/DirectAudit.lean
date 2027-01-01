@@ -1,3 +1,4 @@
+import CryptixProofs.CertiAkita.DirectSequenceNative
 import CryptixProofs.CertiAkita.DirectCommit
 import CryptixProofs.CertiAkita.DirectMLE
 import CryptixProofs.CertiAkita.DirectTraceBudget
@@ -202,3 +203,75 @@ open Cryptix.CertiAkita.Direct
 /-- info: 'Cryptix.CertiAkita.Direct.TraceLine.Budget.need_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms TraceLine.Budget.need_change
+
+/-- info: 'Cryptix.CertiAkita.Direct.DigitCheck.frame_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms DigitCheck.frame_inj
+
+/-- info: 'Cryptix.CertiAkita.Direct.DigitCheck.addr_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms DigitCheck.addr_inj
+
+/-- info: 'Cryptix.CertiAkita.Direct.DigitCheck.cost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms DigitCheck.cost
+
+/-- info: 'Cryptix.CertiAkita.Direct.DigitCheck.reduce_blake' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms DigitCheck.reduce_blake
+
+/-- info: 'Cryptix.CertiAkita.Direct.DigitCheck.clear_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms DigitCheck.clear_iff
+
+/-- info: 'Cryptix.CertiAkita.Direct.DigitCheck.clean_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms DigitCheck.clean_run
+
+/-- info: 'Cryptix.CertiAkita.Direct.DigitCheck.joint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms DigitCheck.joint
+
+/-- info: 'Cryptix.CertiAkita.Direct.Native.context_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Native.context_inj
+
+/-- info: 'Cryptix.CertiAkita.Direct.Native.input_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Native.input_exact
+
+/-- info: 'Cryptix.CertiAkita.Direct.Native.root_room' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Native.root_room
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.execute_blake' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.execute_blake
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.select_stable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.select_stable
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.line_stable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.line_stable
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.joint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.joint
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.reduction' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.reduction
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.checkEnv_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.checkEnv_iff
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.scope' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.scope
+
+/-- info: 'Cryptix.CertiAkita.Direct.Sequential.native_reduction' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Sequential.native_reduction

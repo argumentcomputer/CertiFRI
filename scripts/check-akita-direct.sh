@@ -49,4 +49,13 @@ if [[ -f "$source_dir/v2-p275/SHA256SUMS" ]]; then
     "$lean" "$source_dir" "$native" --handoff "$name"
   done
 fi
+if [[ -f "$source_dir/v3-p275-b2/SHA256SUMS" ]]; then
+  native="$source_dir/v3-p275-b2"
+  (cd "$native" && sha256sum --strict --quiet -c SHA256SUMS)
+  for request in "$native"/*/request; do
+    name=$(basename "$(dirname "$request")")
+    "$rust" "$source_dir" "$native" --handoff-b2 "$name"
+    "$lean" "$source_dir" "$native" --handoff-b2 "$name"
+  done
+fi
 echo 'Public backend vectors agree. Terminal PCS authentication remains pending.'

@@ -1,10 +1,13 @@
 //! Interoperability vectors. No authorization or arithmetic proof is produced.
 //! Statement and VK labels are from the public release fixture set.
 //! The column stream, arithmetic length and transcript below are synthetic.
-use certi_akita_direct::reduction;
 use certi_akita_direct::{
     commit, evaluate, lane, prepare_opening, wire::leaf, Digest, Input, OpeningRequestV1, Profile,
     Result, E, F, Q,
+};
+use certi_akita_direct::{
+    native::{Layout, Pins},
+    reduction,
 };
 use jolt_field::Ring;
 use std::{fs, path::Path, time::Instant};
@@ -25,6 +28,39 @@ fn fixture_key(a: Profile) -> Digest {
         _=>"e209df0207e6dae90404d94889a26f2e2ce937fd8f5b515f45214614d760b085d6b753b9b619e85b139d9ca5c0001dd27b1dea24b2a835a4391868164eeffe2d",
     };
     std::array::from_fn(|i| u8::from_str_radix(&raw[2 * i..2 * i + 2], 16).unwrap())
+}
+
+fn fixture_pins(a: Profile) -> Pins {
+    let (program,key)=match a{
+        Profile::C30=>("4449570bc57311b3a22052d23e58a6d11ba4c9277cfffb74393ebe9668dce98bac6a8cadabe786043527fad5e8dbcfea0dbd1e993f8c22acbf2971bbc0f5a745","02bc426305cc9f7acb8496087c8b0a59bc3aca92be9c57674012f73700154c0da5e0f478d5dbdf56ff682240097ed2d78b69e725e484e216956107c934a335cd"),
+        _=>("08bea4a6dcd6fcf7cdb06bf64b3c66c8d7e1b1640af12a618614d4f8f267cb05183b9fa3bc76a224e655ef827aac6fa3c4a92239dfe1858a24d39b83ef70683e","0f9af98315fda1179b18f997ddd4d56cba9947b2798212e68c2b7cde2c9b23ea33776c75283f27a452576e7ae439a32ad9af6bb083b12a57b0f8a460c824efea"),
+    };
+    let decode = |raw: &str| {
+        std::array::from_fn(|i| u8::from_str_radix(&raw[2 * i..2 * i + 2], 16).unwrap())
+    };
+    Pins {
+        profile: a,
+        vk_auth: fixture_key(a),
+        package_id: decode(program),
+        standalone: decode(key),
+    }
+}
+
+fn layout(live: usize) -> Result<Layout> {
+    let (rank, lookups) = match live {
+        122803712 => (65403392, 79692288),
+        133250048 => (71552000, 86466048),
+        185680384 => (93270016, 125912064),
+        950237184 => (601826816, 558874624),
+        120556032 => (63767552, 78384640),
+        922058240 => (574578688, 548123136),
+        _ => return Err("unregistered layout".into()),
+    };
+    Ok(Layout {
+        live,
+        rank,
+        lookups,
+    })
 }
 
 fn check(
@@ -73,33 +109,69 @@ fn check(
         ]
         .concat()
     );
-    if mode == "--handoff" {
+    if matches!(mode, "--handoff" | "--handoff-b2") {
         // Public arithmetic output shared by the native team. The independent
         // expected bindings and shape come from the separate v1 set.
         let get = |name: &str| fs::read(dir.join(name));
         assert_eq!(statement, get("statement")?);
         assert_eq!(heights, get("heights")?);
-        let context = read("context")?;
-        assert_eq!(context, get("context")?);
+        let old_context = read("context")?;
         let arithmetic = get("arithmetic")?;
         assert_eq!(arithmetic.len(), arith * 2);
         for limb in arithmetic.chunks_exact(16) {
             assert!(u128::from_le_bytes(limb.try_into()?) < Q);
         }
-        let x = Input {
-            profile: a,
-            live: old_live,
-            arithmetic_size: arithmetic.len(),
-            statement: expected,
-            vk_auth,
-            claim,
-            context,
+        let wide = mode == "--handoff-b2";
+        let x = if wide {
+            let pins = fixture_pins(a);
+            let x = pins.input(layout(old_live)?, &heights, expected, &statement, &claims)?;
+            assert_eq!(&x.context[52..116], &pins.package_id);
+            assert_eq!(&x.context[124..188], &pins.standalone);
+            assert_eq!(x.context.len(), old_context.len() + 32);
+            for name in [
+                "reduction.bin",
+                "pending.bin",
+                "fold2.bin",
+                "pending2.bin",
+                "line.bin",
+                "trace.bin",
+            ] {
+                if !dir.join(name).is_file() {
+                    return Err(format!("missing full-width segment {name}").into());
+                }
+            }
+            x
+        } else {
+            Input {
+                profile: a,
+                live: old_live,
+                arithmetic_size: arithmetic.len(),
+                statement: expected,
+                vk_auth,
+                claim,
+                context: old_context.clone(),
+            }
         };
+        assert_eq!(x.context, get("context")?);
         assert_eq!(x.prefix()?.as_slice(), get("prefix")?);
         let cm = get("cm")?.as_slice().try_into()?;
         let op = get("opening")?.as_slice().try_into()?;
         assert_eq!(x.root(&cm)?.as_slice(), get("root")?);
-        let q = x.parse_fixture(&cm, &get("request")?)?;
+        let request = get("request")?;
+        let q = x.parse_fixture(&cm, &request)?;
+        if wide {
+            let old = Input {
+                context: old_context,
+                ..x.clone()
+            };
+            assert!(old.parse_fixture(&cm, &request).is_err());
+            for off in [52, 83, 84, 115, 124, 155, 156, 187, x.context.len() - 1] {
+                let mut changed = x.clone();
+                changed.context[off] ^= 1;
+                assert!(changed.parse_fixture(&cm, &request).is_err());
+            }
+            println!("full-width package context={} B", x.context.len());
+        }
         assert!(x.parse_fixture(&cm, &stock).is_err());
         let seed = q.fold_seed(&x, &op)?;
         assert_eq!(seed.as_slice(), get("fold-seed")?);
@@ -369,7 +441,7 @@ fn check(
 fn main() -> Result<()> {
     let argv: Vec<_> = std::env::args_os().collect();
     if !matches!(argv.len(), 3 | 5) {
-        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff|--both|--prefix|--line|--check-line|--fold-two|--check-two CASE]".into());
+        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff|--handoff-b2|--both|--prefix|--line|--check-line|--fold-two|--check-two CASE]".into());
     }
     let mode = if argv.len() == 5 {
         argv[3].to_str().ok_or("invalid operation")?

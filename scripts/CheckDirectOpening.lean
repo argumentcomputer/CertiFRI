@@ -1,4 +1,4 @@
-import Cryptix.CertiAkita.DirectTraceLine
+import Cryptix.CertiAkita.DirectNative
 
 /-!
 # Full-width direct PCS fixture replay
@@ -41,6 +41,23 @@ private def liveV1 : String → Nat
   | "leaf-c" => 922058240
   | _ => 0
 
+private def fixturePins (a : Profile) (vk : Digest64) : Option Native.Pins := do
+  let (program,key) := match a with
+    | .c30 => ("4449570bc57311b3a22052d23e58a6d11ba4c9277cfffb74393ebe9668dce98bac6a8cadabe786043527fad5e8dbcfea0dbd1e993f8c22acbf2971bbc0f5a745",
+        "02bc426305cc9f7acb8496087c8b0a59bc3aca92be9c57674012f73700154c0da5e0f478d5dbdf56ff682240097ed2d78b69e725e484e216956107c934a335cd")
+    | _ => ("08bea4a6dcd6fcf7cdb06bf64b3c66c8d7e1b1640af12a618614d4f8f267cb05183b9fa3bc76a224e655ef827aac6fa3c4a92239dfe1858a24d39b83ef70683e",
+        "0f9af98315fda1179b18f997ddd4d56cba9947b2798212e68c2b7cde2c9b23ea33776c75283f27a452576e7ae439a32ad9af6bb083b12a57b0f8a460c824efea")
+  return ⟨a,vk,← Digest64.ofHex? program,← Digest64.ofHex? key⟩
+
+private def fixtureLayout : Nat → Option Native.Layout
+  | 122803712 => some ⟨122803712,65403392,79692288⟩
+  | 133250048 => some ⟨133250048,71552000,86466048⟩
+  | 185680384 => some ⟨185680384,93270016,125912064⟩
+  | 950237184 => some ⟨950237184,601826816,558874624⟩
+  | 120556032 => some ⟨120556032,63767552,78384640⟩
+  | 922058240 => some ⟨922058240,574578688,548123136⟩
+  | _ => none
+
 private def flipAt (b : ByteArray) (i : Nat) := b.set! i (b[i]! ^^^ 1)
 
 private def checkLine (dir : System.FilePath) (a : Profile) (prev : Reduction.Pending) : IO Unit := do
@@ -58,7 +75,8 @@ private def checkLine (dir : System.FilePath) (a : Profile) (prev : Reduction.Pe
     throw (IO.userError "trace mutation or invalid length")
   IO.println s!"line={raw.size} coordinates={q.point.length} packed claim pending"
 
-private def checkHandoff (source dir : System.FilePath) (profile : Profile) (live arith : Nat) :
+private def checkHandoff (source dir : System.FilePath) (profile : Profile) (live arith : Nat)
+    (wide : Bool) :
     IO Unit := do
   let read := fun name => IO.FS.readBinFile (source / name)
   let actual := fun name => IO.FS.readBinFile (dir / name)
@@ -66,13 +84,25 @@ private def checkHandoff (source dir : System.FilePath) (profile : Profile) (liv
   let stmt ← read "statement"
   let some b := leaf? key.toBytes (← read "statement.digest64") stmt (← read "claims") |
     throw (IO.userError "statement binding")
-  let context ← read "context"
+  let oldContext ← read "context"
   let heights ← read "heights"
-  unless context == (← actual "context") && heights == (← actual "heights") &&
+  let x : Input ← if wide then do
+    let some pins := fixturePins profile key | throw (IO.userError "package pins")
+    let some layout := fixtureLayout live | throw (IO.userError "layout")
+    let some input := Native.input? pins layout heights (← read "statement.digest64") stmt
+        (← read "claims") | throw (IO.userError "native role")
+    unless input.context.size == oldContext.size+32 && input.arithmeticSize == arith &&
+        input.context.extract 52 116 == pins.packageId.toBytes &&
+        input.context.extract 124 188 == pins.standalone.toBytes do
+      throw (IO.userError "full-width context")
+    for f in ["reduction.bin","fold2.bin","line.bin","pending.bin","pending2.bin","trace.bin"] do
+      unless ← (dir / f).pathExists do throw (IO.userError s!"missing native {f}")
+    pure input
+  else pure ⟨profile,b,live,arith,oldContext⟩
+  unless x.context == (← actual "context") && heights == (← actual "heights") &&
       profile.heights == heights.size && stmt == (← actual "statement") &&
       key.toBytes == (← read "vk_auth.digest64") && b.claims.toBytes == (← read "claim.digest64") do
     throw (IO.userError "handoff binding mismatch")
-  let x : Input := ⟨profile,b,live,arith,context⟩
   let raw ← actual "arithmetic"
   unless raw.size == arith && x.preamble == (← actual "prefix") do
     throw (IO.userError "profile or arithmetic size")
@@ -81,7 +111,15 @@ private def checkHandoff (source dir : System.FilePath) (profile : Profile) (liv
   let cm ← actual "cm"
   let some f := readImage? cm | throw (IO.userError "F")
   let some h := readImage? (← actual "opening") | throw (IO.userError "H")
-  let some q := readV1? x cm (← actual "request") | throw (IO.userError "handoff request")
+  let request ← actual "request"
+  let some q := readV1? x cm request | throw (IO.userError "handoff request")
+  if wide then
+    unless (readV1? {x with context := oldContext} cm request).isNone do
+      throw (IO.userError "accepted legacy package context")
+    for off in [52,83,84,115,124,155,156,187,x.context.size-1] do
+      unless (readV1? {x with context := flipAt x.context off} cm request).isNone do
+        throw (IO.userError s!"accepted changed context at {off}")
+    IO.println s!"full-width package context={x.context.size} B"
   unless (readV1? x cm (← read "request")).isNone && q.root.toBytes == (← actual "root") &&
       (seed x q h).toBytes == (← actual "fold-seed") do
     throw (IO.userError "seed or root")
@@ -186,8 +224,12 @@ def main (args : List String) : IO Unit := do
   | ["--handoff",name] =>
     let some (_,profile,arith) := casesV1.find? (·.1 == name) | throw (IO.userError "unknown case")
     checkHandoff (System.FilePath.mk a / "v1" / name) (System.FilePath.mk b / name)
-      profile (liveV1 name) arith
+      profile (liveV1 name) arith false
+  | ["--handoff-b2",name] =>
+    let some (_,profile,arith) := casesV1.find? (·.1 == name) | throw (IO.userError "unknown case")
+    checkHandoff (System.FilePath.mk a / "v1" / name) (System.FilePath.mk b / name)
+      profile (liveV1 name) arith true
   | ["--reduce",name] =>
     let some (_,profile,arith) := casesV1.find? (·.1 == name) | throw (IO.userError "unknown case")
     testCase (System.FilePath.mk a / "v1" / name) (System.FilePath.mk b / name) profile arith true
-  | _ => throw (IO.userError "expected --handoff or --reduce and case name")
+  | _ => throw (IO.userError "expected --handoff-b2, --handoff or --reduce and case name")

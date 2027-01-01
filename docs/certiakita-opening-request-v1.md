@@ -1,5 +1,9 @@
 # Direct Aiur opening interface for CertiAkita 0.7
 
+See the [joint proof status and v3 input](certiakita-direct-qrom.md)
+for the current full-width package identity, measured native controls
+and remaining proof obligations. Preserve v2-p275 as a regression set.
+
 ## Backend contract for Session A
 
 Session A owns the direct arithmetic verifier, the CheckEnv workload,
@@ -244,6 +248,6 @@ assumed.
 
 A [separate trace candidate](certiakita-trace-line.md) changes the
 representation of the pending evaluation after these two checks. Its
-budget is measured on synthetic controls at the native dimensions.
+length and public replay now match the native v3-p275-b2 controls.
 The 99,999-byte cap remains in force. The candidate uses an experimental
 line restriction in place of a tensor sum-check for this transition.

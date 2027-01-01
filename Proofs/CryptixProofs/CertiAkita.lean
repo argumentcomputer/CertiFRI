@@ -216,6 +216,12 @@ import CryptixProofs.CertiAkita.DirectAudit
 /-!
 # CertiAkita extraction and quantum oracle bounds
 
+`Direct.Sequential.native_reduction` prices both digit range arguments
+and the trace switch together. The measured packet can be adaptive.
+Its residual event retains the registered lengths, five openings per
+fold and packed evaluation. The product and arithmetic checks require
+separate security arguments.
+
 `Direct.TraceLine.checkEnv_exact` connects the full-width native statement
 and selected front end through two reductions and a conjugate line
 to one pending packed p275² opening. `Direct.TraceLine.transition`

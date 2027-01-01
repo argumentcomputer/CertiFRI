@@ -194,6 +194,12 @@ do not certify the recursive circuit, privacy or a security level.
 
 ## Join cost through the second endpoint
 
+The table below is for the v2-p275 regression set. The
+[new package ID](certiakita-direct-qrom.md) adds one root compression
+block on C and none on A. Use 14,485 and 16,172 blocks respectively
+through Fold 2 on v3-p275-b2. The optional line adds a further 15 and
+16 blocks.
+
 The [Lean accounting](../Proofs/CryptixProofs/CertiAkita/DirectBudget.lean)
 counts one instance of each successful transcript draw. Context sizes
 are 641 bytes for A, 596 for C. These figures omit provisioning,

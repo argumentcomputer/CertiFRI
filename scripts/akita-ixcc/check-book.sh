@@ -6,7 +6,8 @@ flag=--export-book
 runtime=BookVerify
 checks=(CheckWideCertificate CheckBookCertificate CheckBookAudit)
 audits=(CryptixProofs.CertiAkita.Book{Draw,Frame,Matrix,Scan,Sum,Weights}Audit)
-if [[ ${1:-} == --linked ]]; then
+if [[ ${1:-} == --linked || ${1:-} == --quadratic ]]; then
+  route=$1
   shift
   mode=Linked
   flag=--export-linked
@@ -15,10 +16,18 @@ if [[ ${1:-} == --linked ]]; then
   audits+=(CryptixProofs.CertiAkita.Link{Frame,Kernel,Mix,Residue,Wire}Audit
     CryptixProofs.CertiAkita.Link{Cube,Domain,Game,Mask,Path}Audit
     CryptixProofs.CertiAkita.LinkCoin{Address,Calls,Column,Probe,Report,Security}Audit)
+  if [[ $route == --quadratic ]]; then
+    mode=Quadratic
+    flag=--export-quadratic
+    runtime=QuadCheck
+    checks=(CheckWideCertificate CheckQuadCertificate CheckQuadAudit)
+    audits+=(CryptixProofs.CertiAkita.Quad{Field,Product,Wire,Batch,Matrix,Column,Path,Security,Call}Audit)
+  fi
 fi
 if [[ $# != 1 && ! ( $# == 3 && $2 == "$flag" ) ]]; then
   echo 'usage: bash check-book.sh IX_ROOT [--export-book NEW_DIRECTORY]' >&2
   echo '       bash check-book.sh --linked IX_ROOT [--export-linked NEW_DIRECTORY]' >&2
+  echo '       bash check-book.sh --quadratic IX_ROOT [--export-quadratic NEW_DIRECTORY]' >&2
   exit 2
 fi
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -46,12 +55,20 @@ done
 for file in "$root"/Proofs/CryptixProofs/CertiAkita/Book*.lean; do
   mods+=("CryptixProofs.CertiAkita.$(basename "$file" .lean)")
 done
-if [[ $mode == Linked ]]; then
+if [[ $mode == Linked || $mode == Quadratic ]]; then
   for file in "$root"/Cryptix/CertiAkita/Link*.lean; do
     mods+=("Cryptix.CertiAkita.$(basename "$file" .lean)")
   done
   for file in "$root"/Proofs/CryptixProofs/CertiAkita/Link[A-Z]*.lean; do
     case ${file##*/} in LinkDatabase.lean|LinkProgress.lean) continue ;; esac
+    mods+=("CryptixProofs.CertiAkita.$(basename "$file" .lean)")
+  done
+fi
+if [[ $mode == Quadratic ]]; then
+  for file in "$root"/Cryptix/CertiAkita/Quad[A-Z]*.lean; do
+    mods+=("Cryptix.CertiAkita.$(basename "$file" .lean)")
+  done
+  for file in "$root"/Proofs/CryptixProofs/CertiAkita/Quad[A-Z]*.lean; do
     mods+=("CryptixProofs.CertiAkita.$(basename "$file" .lean)")
   done
 fi

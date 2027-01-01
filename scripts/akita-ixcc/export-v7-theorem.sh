@@ -12,6 +12,10 @@ objects=$(cd "$2" && pwd -P)
 out=$(cd "$3" && pwd -P)
 target=Ix.Cert.Akita.Binding.Admission.verify
 case $4 in
+  --export-quadratic)
+    module=CheckQuadCertificate
+    theorem=Ix.Cert.Akita.Wide.QuadCertificate.request_receipt
+    target=Ix.Cert.Akita.Wide.checkQuadRequest ;;
   --export-linked)
     module=CheckLinkedCertificate
     theorem=Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt

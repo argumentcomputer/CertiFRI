@@ -7,6 +7,11 @@ two events in the probability on the right. The new reduction charges
 the sampling event and leaves **one opening error**. It uses the
 existing 153,328-byte packet and the same verifier definition.
 
+The [quadratic opening request](certiakita-quadratic-link.md)
+uses the same public AIR fixture with a new field and work schedule.
+Its link error term meets the allocated budget. The opening error
+remains explicit and the candidate produces no PCS proof.
+
 ## What is proved
 
 Fix the machine, key and expected output before the experiment. Fix a

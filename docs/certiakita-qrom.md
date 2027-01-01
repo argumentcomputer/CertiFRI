@@ -9,6 +9,13 @@ rejection sampling. This single-field bound misses the 128-bit target.
 The [hash-width audit](certiakita-hash-widths.md) identifies the
 remaining 32-byte bindings in the Ix claim and Akita layer.
 
+The [p275 quadratic request](certiakita-quadratic-link.md) uses
+the real public AIR fixture and gives a smaller conditional
+contribution, `((Q+36)/2^128)^2/32` over the same query range.
+Lean connects all seven link domains to the Ix request checker.
+This candidate still needs a commitment and authenticated opening
+over the new field. The old opening does not transfer.
+
 See the [recorded-history theorem](certiakita-recorded.md) for the
 full physical challenge path, row residual and address cost, and
 the [five-draw comparison](certiakita-prefix.md) for its opening terms.

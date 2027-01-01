@@ -194,9 +194,22 @@ import CryptixProofs.CertiAkita.BookMatrixAudit
 import CryptixProofs.CertiAkita.BookScanAudit
 import CryptixProofs.CertiAkita.BookSumAudit
 import CryptixProofs.CertiAkita.BookWeightsAudit
+import CryptixProofs.CertiAkita.QuadFieldAudit
+import CryptixProofs.CertiAkita.QuadProductAudit
+import CryptixProofs.CertiAkita.QuadWireAudit
+import CryptixProofs.CertiAkita.QuadBatchAudit
+import CryptixProofs.CertiAkita.QuadMatrixAudit
+import CryptixProofs.CertiAkita.QuadColumnAudit
+import CryptixProofs.CertiAkita.QuadPathAudit
+import CryptixProofs.CertiAkita.QuadSecurityAudit
+import CryptixProofs.CertiAkita.QuadCallAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
+
+`QuadGame.explicit_reduction` bounds the p275 link contribution to
+incorrect columns for a fixed source per root. The opening term is
+explicit. See `QuadSecurityAudit` and the separate Ix request receipt.
 
 `Quantum.Transcript.wire_extraction` bounds success for a finite
 quantum strategy queried on the specified interactive tapes. Readout

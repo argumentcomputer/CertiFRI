@@ -36,6 +36,24 @@ seven hash families and the shorter field draws.
 | Akita duplex | The sponge uses 64-byte BLAKE2b states and blocks. The `v8/sha3` protocol tag identifies the separate digest suite. Its **32-byte SHA3-256** commitment digest is recomputed from the canonical commitment and absorbed before the point and value. | [Sponge](../Cryptix/CertiAkita/BookSpongeCore.lean#L22-L38), [commitment and transcript](../Cryptix/CertiAkita/BookStart.lean#L39-L54), Akita `crates/akita-transcript/src/lib.rs:48–49` and `src/proof_stream.rs:58–80,278–292` in that crate |
 | Terminal E and T | The verifier reads **two 32-byte digests**, one in the last nonterminal level and one in the terminal. It checks SHA3-256 of the reconstructed sixth E and T blocks under `akita-pcs/field-digest/v8`. | [Wire order](../Cryptix/CertiAkita/BookWireSchedule.lean#L70-L88), [digest width](../Cryptix/CertiAkita/BookLevel.lean#L50-L61), [recomputation](../Cryptix/CertiAkita/BookTerminal.lean#L42-L44), [comparison](../Cryptix/CertiAkita/BookTerminal.lean#L76-L83) |
 
+## Quadratic request candidate
+
+The [p275 request](certiakita-quadratic-link.md) keeps the same
+32-byte Ix claim prefixes. Its seven link domains return full
+64-byte BLAKE2b-512 digests. It encodes an extension element in
+32 bytes, with two canonical 16-byte coordinates. The new
+[Ix receipt](../scripts/akita-ixcc/CheckQuadCertificate.lean)
+proves the root and session are each 64 bytes and the supplied
+scalar is 32 bytes. A [draw](../Cryptix/CertiAkita/QuadDraw.lean)
+uses the first 32 bytes of a digest for the coordinates and checks
+bytes 45 through 47 for work at the selected indices. These are
+field samples and a separate work check.
+
+The candidate stops before PCS verification. The live v8 digest
+checks listed above still apply to the complete base-field verifier.
+A replacement PCS digest suite and a versioned full-width Ix claim
+remain separate decisions.
+
 ## Fixed identifiers and setup
 
 The PCS header contains the 32-byte schedule row digest at

@@ -57,6 +57,14 @@ authenticators as a pair. This leaves the direct verifier's budgets
 unchanged. Inner v7 lookups and the 4,096-row verifier XOR table count
 different things.
 
+The [pinned Init A CPU prover run](certiakita-wide-route.md) after
+Hop 2.5 now gives one measured point for the public route. On 12
+CPU threads, the outer prover and its checks took 1,257 s, including
+1,195 s for the AIR and 23 s for Akita. The AIR and PCS sections
+total 133,855 bytes. This excludes generating Hop 2.5 and still
+requires the v7 witness at full verification. The next comparison
+needs actual time for the retained stage and the same fixed-C claim.
+
 The [pure Lean probe](../scripts/akita-ixcc/CheckHop25.lean) additionally
 checked the full pinned A root key, the manifest endorsement and
 authenticator of its narrow key, the 160 → 176 byte derivation and

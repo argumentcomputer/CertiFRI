@@ -1,5 +1,11 @@
 # Public aggregation-v7 and APQ2 in one QROM experiment
 
+The [public Hop 2.5 CPU path](certiakita-wide-route.md) now runs
+the complete wide AIR and produces a separately checked Ix opening
+request. Its IxCK theorem and the APQ2 comparison below have
+different verifier premises. Neither closes the production Route D
+requirements.
+
 The [physical byte-oracle proof](certiakita-physical.md) derives
 the real execution and bounds sampler exhaustion. The subsequent
 [five-draw proof](certiakita-prefix.md) reduces the one-shard live

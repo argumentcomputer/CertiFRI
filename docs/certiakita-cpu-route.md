@@ -1,5 +1,10 @@
 # Route A CPU benchmark
 
+The [wide public benchmark](certiakita-wide-route.md) now runs GKR
+and Akita on a pinned Init A input after Hop 2.5. The two sections
+total 133,855 bytes. The measurements below also cover the direct
+fixed-C root, which has a different statement and much larger trace.
+
 This is a public replay benchmark for the [pinned Ix comparison](certiakita-recorded.md).
 It runs the real v7 verifier and produces independently replayable Akita
 commitments. There is **no standalone compressed Ix proof yet**. Both

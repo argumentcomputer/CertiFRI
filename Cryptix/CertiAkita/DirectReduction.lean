@@ -76,7 +76,7 @@ def replay? (x : Input) (cm : Image) (q : OpeningRequestV1) (proof : ByteArray) 
   let j := i+sumBytes x.profile
   let h ← header? x cm q (proof.extract 0 256) (proof.extract 256 i)
   let sc := proof.extract i j
-  let claims ← reduce? h sc
+  let claims ← reduce? h.rangeContext sc
   let setup ← QuadSetup.derive? x.profile.capacity
   let (xs,y) ← endpoint? setup h claims sc (proof.extract j proof.size)
   return ⟨h.next,xs,y,nextSession h proof xs y⟩

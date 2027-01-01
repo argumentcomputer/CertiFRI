@@ -144,18 +144,18 @@ def target (c : Public) : E :=
   c.l[608]! * c.h.q.value + publicRows - scalar 2184 * offset - pending
 
 /-- Both pairs of compression rows in the unchanged binary suffix. -/
-def suffix (c : Public) (chi : Nat → E) : E :=
+def suffix (l : Array E) (setup : Array F) (chi : Nat → E) : E :=
   let binary := powers (scalar 2) 128
   let level := fun (d n off : Nat) => sum n fun i =>
     let j := d*i
-    let a := rotate c.l d fun k => QuadField.embed c.setup[j+k]!
+    let a := rotate l d fun k => QuadField.embed setup[j+k]!
     sum d fun k =>
       let slot := j+k
       let raw := if d = 32 then
-          c.l[slot%256]! * binary[slot/256]! - c.l[256]! * a[k]!
+          l[slot%256]! * binary[slot/256]! - l[256]! * a[k]!
         else
-          c.l[256+slot%32]! * binary[slot/32]! + c.l[288]! * a[k]!
-      raw * (chi (off+slot) + c.l[304]! * chi (off+n*d+slot))
+          l[256+slot%32]! * binary[slot/32]! + l[288]! * a[k]!
+      raw * (chi (off+slot) + l[304]! * chi (off+n*d+slot))
   level 32 1024 0 + level 16 256 65536
 
 def evaluate (c : Public) (xs : List E) : E :=
@@ -169,7 +169,7 @@ def evaluate (c : Public) (xs : List E) : E :=
   let kernel := weight (rest.take 8) (c.claims.point.take 8)
   let agree := kernel * sum (n/256) fun i => g.hi[i]! * rho.hi[i]!
   let atBit := fun i => lo[i%4]! * g.get (n+i/4)
-  let bits := suffix c atBit
+  let bits := suffix c.l c.setup atBit
   let bitEval := sum 73728 fun i => atBit i * rho.get (n+i)
   rowWeight * main c g (eqTable (rest.take 10)) (eqTable (rest.drop 10)) - laneWeight * agree +
     bits - c.l[1889]! * bitEval

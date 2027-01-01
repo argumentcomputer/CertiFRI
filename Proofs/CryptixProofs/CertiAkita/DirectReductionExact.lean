@@ -62,7 +62,7 @@ def Record (x : Input) (cm : Image) (q : OpeningRequestV1) (proof : ByteArray) (
     h.x = x ∧ h.cm = cm ∧ h.q = q ∧ proof.extract 0 256 = encodeRow h.opening ∧
     h.bytes = proof.extract 256 i ∧ h.next = p.cm ∧
     QuadSetup.Receipt x.profile.capacity setup ∧
-    RangeEquations h sc claims ∧
+    RangeEquations h.rangeContext sc claims ∧
     ProductEquation setup h claims sc (proof.extract j proof.size) p.point p.value ∧
     p.session = nextSession h proof p.point p.value
 

@@ -116,8 +116,7 @@ The six backend test vectors deliberately use a sparse test polynomial
 with the same public statement, release key label and claim bytes.
 They exercise the real 28- and 30-axis layouts. They cannot establish
 that a witness satisfies CheckEnv. The separate `v2-p275`
-handoff now has native p275² arithmetic for base-a, arithmetic-a and
-leaf-a. Both backend readers checked the public inputs against the
+handoff now has native p275² arithmetic for all six cases. Both backend readers checked the public inputs against the
 earlier statement, context and expected key, canonical arithmetic
 encoding, F root, opening request and H-bound fold seed. Native
 arithmetic replay remains the front end's responsibility. Its public
@@ -147,7 +146,7 @@ inputs [request, F, complete reduction, next point followed by value].
 The diagnostic `pending.bin` stores the next commitment, next point,
 value and session. Receivers must derive it.
 
-Using the measured A26/A27 and projected C30 arithmetic lengths, the subtotal
+Using the measured A26/A27/C30 arithmetic lengths, the subtotal
 for heights, arithmetic, F and the reduction is 41,825 B at A26,
 41,889 B at A27 and 48,260 B at C30. The corresponding room under
 the strict cap is at most 58,174 B, 58,110 B and 51,739 B. This room
@@ -155,7 +154,7 @@ must also cover the envelope, any additional arithmetic messages and
 all remaining PCS work. There is no measured complete packet yet.
 
 The [Aiur verifier specification](p275-verifier-spec.md) fixes the
-public computation through the product endpoint. The [kernel-checked receipt](../Proofs/CryptixProofs/CertiAkita/DirectReductionExact.lean)
+public computation through both product endpoints. The [kernel-checked first receipt](../Proofs/CryptixProofs/CertiAkita/DirectReductionExact.lean)
 connects the caller's strict statement and the chosen arithmetic
 checker to the setup, range stages, batched product and pending
 evaluation. The [commitment proof](../Proofs/CryptixProofs/CertiAkita/DirectCommit.lean)
@@ -199,3 +198,35 @@ For base-c it took 58.84 s and peaked at 6,294,088 KiB. Compiled
 Lean independently replayed these two cases in 16.38 and 32.60 s
 at 327,004 and 637,916 KiB. These are single runs on sparse input,
 including checks. Neither is a native Aiur proving benchmark.
+
+## Second direct reduction
+
+The [second checker](../Cryptix/CertiAkita/DirectSecond.lean) takes its
+input from the first replay. It independently computes all 1,894 weights
+again for the new rectangular grid, now using a single input digit,
+five signed response digits, and 32 radix-16 image planes. The
+[second receipt](../Proofs/CryptixProofs/CertiAkita/DirectSecondExact.lean)
+links both records to the same arithmetic callback, proves the two grid
+sizes, and bounds each honest signed response by 64 × 8 × block count.
+Five nibbles suffice over that entire interval.
+
+| Observed arithmetic profile | Arithmetic bytes | F + heights | Two reductions | Subtotal | Room through byte 99,999 |
+|---|---:|---:|---:|---:|---:|
+| A26 | 28,672 | 533 | 23,848 | 53,053 | 46,946 |
+| A27 | 28,736 | 533 | 23,848 | 53,117 | 46,882 |
+| C30 | 34,688 | 488 | 24,776 | 59,952 | 40,047 |
+
+The arithmetic lengths come from the real Session A handoffs. The
+reduction lengths are fixed by the checked schedule. Both reductions
+have been generated on synthetic inputs and replayed from public bytes
+in Rust and compiled Lean. The second output still requires one opening
+in 24 variables for A or 25 for C. The envelope and that opening must
+fit into the remaining room. A complete standalone cap check and the
+joint QROM proof remain open.
+
+The independent Rust and Lean readers also replayed Session A's native
+first reductions for `base-a`, `arithmetic-a`, `leaf-a` and `leaf-c`,
+including the 922,058,240-cell live prefix of `leaf-c`. No private
+column stream was copied. The current verifier cost for Aiur is
+[tabulated in the join specification](p275-verifier-spec.md#join-cost-through-the-second-endpoint).
+These counts price transcript hashing only.

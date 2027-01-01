@@ -34,12 +34,12 @@ impl Pending {
     }
 }
 
-fn challenges(x: &Input, q: &OpeningRequestV1, op: &Image) -> Result<Vec<[i8; 256]>> {
+pub(crate) fn challenges(x: &Input, q: &OpeningRequestV1, op: &Image) -> Result<Vec<[i8; 256]>> {
     let seed = q.fold_seed(x, op)?;
     (0..x.profile.width()).map(|i| lane(&seed, i)).collect()
 }
 
-fn witness<I: ExactSizeIterator<Item = u128>>(
+pub(crate) fn witness<I: ExactSizeIterator<Item = u128>>(
     x: &Input,
     cm: &Image,
     q: &OpeningRequestV1,
@@ -108,6 +108,20 @@ pub fn prove<I: ExactSizeIterator<Item = u128>>(
     op: &Image,
     words: I,
 ) -> Result<Vec<u8>> {
+    Ok(prove_retained(x, cm, q, op, words)?.0)
+}
+
+pub(crate) fn prove_retained<I: ExactSizeIterator<Item = u128>>(
+    x: &Input,
+    cm: &Image,
+    q: &OpeningRequestV1,
+    op: &Image,
+    words: I,
+) -> Result<(Vec<u8>, Vec<i16>)> {
+    x.check(cm, q)?;
+    if x.arithmetic_size + x.profile.heights() + 256 + size(x.profile) >= 100000 {
+        return Err("first reduction exceeds cap".into());
+    }
     let nv = x.profile.nv();
     let bank = challenges(x, q, op)?;
     let (cm2, u) = witness(x, cm, q, op, &bank, words)?;
@@ -127,7 +141,7 @@ pub fn prove<I: ExactSizeIterator<Item = u128>>(
         pending: &pending,
     };
     let product = inputs.prove(&u)?;
-    Ok([op.as_slice(), &header, &sc, &product].concat())
+    Ok(([op.as_slice(), &header, &sc, &product].concat(), u))
 }
 
 /// Public replay of the reduction only. No FRI, WHIR, or caller-provided weights.

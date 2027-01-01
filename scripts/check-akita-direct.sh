@@ -25,13 +25,16 @@ lean=.lake/build/bin/akita-direct-check
 "$lean" "$source_dir" "$out"
 for name in base-a base-c; do
   if [[ ${3:-} = --regenerate ]]; then
-    "$rust" "$source_dir" "$out" --reduce "$name"
+    "$rust" "$source_dir" "$out" --both "$name"
   else
-    cp "$vectors/$name"/{pending,reduction}.bin "$out/$name/"
+    cp "$vectors/$name"/{pending,reduction,pending2,fold2}.bin "$out/$name/"
     "$rust" "$source_dir" "$out" --replay "$name"
+    "$rust" "$source_dir" "$out" --check-two "$name"
   fi
   cmp "$vectors/$name/reduction.bin" "$out/$name/reduction.bin"
   cmp "$vectors/$name/pending.bin" "$out/$name/pending.bin"
+  cmp "$vectors/$name/fold2.bin" "$out/$name/fold2.bin"
+  cmp "$vectors/$name/pending2.bin" "$out/$name/pending2.bin"
   "$lean" "$source_dir" "$out" --reduce "$name"
 done
 if [[ -f "$source_dir/v2-p275/SHA256SUMS" ]]; then

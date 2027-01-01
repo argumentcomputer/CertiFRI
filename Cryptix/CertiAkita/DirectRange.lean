@@ -51,11 +51,26 @@ def draw? (tag : String) (xs : List ByteArray) (nonce : ByteArray) : Option E :=
   guard (nonce.size = 4)
   QuadDraw.draw? (hashWithPersonal tag.toUTF8 (framed (xs ++ [nonce])))
 
-def rangePoint (h : Header) : Nat → List E → Option (List E)
+/-- Both folds have the same range argument. Its public hash context
+is assembled by the corresponding typed header. -/
+structure RangeContext where
+  nv : Nat
+  n : Nat
+  prior : List ByteArray
+  next : Image
+  nonces : ByteArray
+
+def RangeContext.bytes (h : RangeContext) :=
+  version ++ encodeRow h.next ++ h.nonces
+
+def Header.rangeContext (h : Header) : RangeContext :=
+  ⟨h.x.profile.nv,dimension h.x.profile,h.prior,h.next,h.nonces⟩
+
+def rangePoint (h : RangeContext) : Nat → List E → Option (List E)
   | 0, xs => some xs
   | n+1, xs => do
     let i := xs.length
-    let query := h.prior ++ [version,le 8 h.x.profile.nv,encodeRow h.next,points xs,le 8 i]
+    let query := h.prior ++ [version,le 8 h.nv,encodeRow h.next,points xs,le 8 i]
     let r ← draw? "IX.Akita.QRng016" query (h.nonces.extract (4*i) (4*i+4))
     rangePoint h n (xs ++ [r])
 
@@ -122,20 +137,21 @@ structure Cursor where
   point : List E
   claim : E
 
-def sumDraw (h : Header) (raw : ByteArray) (off : Nat) (s : Stage) (b : E)
+def sumDraw (h : RangeContext) (raw : ByteArray) (off : Nat) (s : Stage) (b : E)
     (c : Cursor) (terms : List E) :=
   let stop := off + 32*terms.length
   let query := h.prior ++ [h.bytes,raw.extract 0 off,encodeRow h.next,
     points s.target,points (asList s.initial),QuadField.encode b,
     QuadField.encode c.claim,points c.point,points terms,le 8 (s.phase.code (!terms.isEmpty)),
-    le 8 c.point.length,le 8 h.x.profile.nv]
+    le 8 c.point.length,le 8 h.nv]
   draw? "IX.Akita.QSum016" query (raw.extract stop (stop+4))
 
 def stride (p : Phase) := 32*p.degree + 4
 def span (p : Phase) (n : Nat) := 4 + n*stride p + 160
-def sumBytes (a : Profile) := span .range (dimension a) + span .square (dimension a)
+def sumSize (n : Nat) := span .range n + span .square n
+def sumBytes (a : Profile) := sumSize (dimension a)
 
-def sumRounds (h : Header) (raw : ByteArray) (s : Stage) (b : E) :
+def sumRounds (h : RangeContext) (raw : ByteArray) (s : Stage) (b : E) :
     Nat → Nat → Cursor → Option Cursor
   | 0, _, c => some c
   | n+1, off, c => do
@@ -149,19 +165,18 @@ structure Claims where
   point : List E
   values : Values
 
-def stage? (h : Header) (raw : ByteArray) (off : Nat) (s : Stage) : Option Claims := do
+def stage? (h : RangeContext) (raw : ByteArray) (off : Nat) (s : Stage) : Option Claims := do
   let b ← sumDraw h raw off s 0 ⟨[],0⟩ []
-  let n := dimension h.x.profile
+  let n := h.n
   let c ← sumRounds h raw s b n (off+4) ⟨[],mix b s.initial⟩
   let v ← values? raw (off+4+n*stride s.phase)
   guard (c.claim = weight s.target c.point * mix b (applyGate s.phase v))
   return ⟨c.point,v⟩
 
-def reduce? (h : Header) (raw : ByteArray) : Option Claims := do
-  let a := h.x.profile
-  guard (raw.size = sumBytes a)
-  let tau ← rangePoint h (dimension a) []
+def reduce? (h : RangeContext) (raw : ByteArray) : Option Claims := do
+  guard (raw.size = sumSize h.n)
+  let tau ← rangePoint h h.n []
   let first ← stage? h raw 0 ⟨.range,tau,fun _ => 0⟩
-  stage? h raw (span .range (dimension a)) ⟨.square,first.point,first.values⟩
+  stage? h raw (span .range h.n) ⟨.square,first.point,first.values⟩
 
 end Cryptix.CertiAkita.Direct.Reduction

@@ -80,6 +80,7 @@ mod range_sum;
 pub mod reduction;
 #[path = "../../p275/fold.rs"]
 mod response;
+pub mod second;
 #[path = "../../route/src/bin/akita-quadratic/successor.rs"]
 mod successor;
 #[path = "../../route/src/bin/akita-quadratic/weights.rs"]

@@ -109,6 +109,7 @@ pub(super) struct Weights {
     pub target: E,
     opening: [E; 5],
     rho: EqTable,
+    identity: bool,
 }
 
 impl Weights {
@@ -119,14 +120,20 @@ impl Weights {
         request: &[u8],
         challenges: &[[i8; 256]],
         pending: &[u8],
+        layout: &super::range::Geometry,
     ) -> Result<Self> {
         let width = challenges.len();
-        if !matches!(width, 512 | 1024 | 2048) {
-            return Err("unexpected fusion width".into());
+        if width != layout.blocks {
+            return Err("wrong projection height".into());
         }
-        let log = width.ilog2() as usize;
-        let nv = 10 + 2 * log;
-        let n = log + 16;
+        let (m, planes, limbs, base_planes) = if layout.identity {
+            (1024, 32, 5, 1)
+        } else {
+            (width, 8, 3, 8)
+        };
+        let log = m.ilog2() as usize;
+        let nv = 10 + log + width.ilog2() as usize;
+        let n = layout.n;
         if request.len() != nv * 32 + 96
             || pending.len() != (n + 5) * 32
             || cm.len() != 256
@@ -144,17 +151,19 @@ impl Weights {
             .map(pair)
             .collect::<Result<Vec<_>>>()?;
         let lambda = powers::<N>(alpha, one());
-        let radix = powers::<8>(lift(65536), one());
-        let setup = derive_public_matrix_prefix::<F>(width * 8192, &sample_akita_setup_seed());
+        let radix = powers::<32>(lift(if layout.identity { 16 } else { 65536 }), one());
+        let cap = width * D * planes;
+        let setup = derive_public_matrix_prefix::<F>(cap, &sample_akita_setup_seed());
         let s = setup.as_field_slice();
-        if s.len() != width * 8192 {
+        if s.len() != cap {
             return Err("incomplete fusion setup".into());
         }
-        let main = 36864 * width;
-        let mut compact = vec![zero(); main + TAIL];
-        let (digits, suffix) = compact.split_at_mut(main);
-        let (z, rest) = digits.split_at_mut(3 * 8 * width * D);
-        let (e, t) = rest.split_at_mut(2 * width * 8 * B);
+        let main = layout.main;
+        let count = if layout.identity { 4 * main } else { main };
+        let mut compact = vec![zero(); count + TAIL];
+        let (digits, suffix) = compact.split_at_mut(count);
+        let (z, rest) = digits.split_at_mut(limbs * base_planes * m * D);
+        let (e, t) = rest.split_at_mut(2 * width * planes * B);
         let (f1, rest) = suffix.split_at_mut(BITS);
         let (h1, rest) = rest.split_at_mut(BITS);
         let (f2, h2) = rest.split_at_mut(4096);
@@ -176,8 +185,8 @@ impl Weights {
         let imaginary = E::new(base(0), base(1));
         let image = &lambda[IMAGE..CARRIER];
         let carrier = &lambda[CARRIER..OPEN];
-        t.par_chunks_exact_mut(4 * 8 * B)
-            .zip(e.par_chunks_exact_mut(2 * 8 * B))
+        t.par_chunks_exact_mut(4 * planes * B)
+            .zip(e.par_chunks_exact_mut(2 * planes * B))
             .enumerate()
             .for_each(|(block, (td, ed))| {
                 let mut shell = [base(0); B];
@@ -189,36 +198,38 @@ impl Weights {
                 let mut values = [zero(); D];
                 transpose(&mut values, &lifted, alpha, image);
                 for slice in 0..4 {
-                    for d in 0..8 {
+                    for d in 0..planes {
                         for j in 0..B {
-                            td[(slice * 8 + d) * B + j] -= radix[d] * values[slice * B + j];
+                            td[(slice * planes + d) * B + j] -= radix[d] * values[slice * B + j];
                         }
                     }
                 }
                 transpose(&mut values[..B], &shell, alpha, carrier);
                 for j in 0..B {
                     let weight = lambda[DIRECT] * blocks[block] * direct[j] - values[j];
-                    for d in 0..8 {
+                    for d in 0..planes {
                         ed[d * B + j] += radix[d] * weight;
-                        ed[(8 + d) * B + j] += radix[d] * weight * imaginary;
+                        ed[(planes + d) * B + j] += radix[d] * weight * imaginary;
                     }
                 }
             });
-        z.par_chunks_exact_mut(3 * D)
+        z.par_chunks_exact_mut(limbs * D)
             .enumerate()
             .for_each(|(column, dst)| {
                 let mut col = [zero(); D];
                 transpose(&mut col, &s[column * D..column * D + D], alpha, image);
-                let factor = pos[column / 8] * radix[column % 8];
+                let factor = pos[column / base_planes] * radix[column % base_planes];
                 for k in 0..D {
                     let weight = col[k] + factor * low[k % 4] * carrier[k / 4];
-                    for d in 0..3 {
+                    for d in 0..limbs {
                         dst[d * D + k] = weight * radix[d];
                     }
                 }
             });
-        let offset = digits.par_iter().copied().reduce(zero, |a, b| a + b);
-        target -= scale(offset, 2184);
+        if !layout.identity {
+            let offset = digits.par_iter().copied().reduce(zero, |a, b| a + b);
+            target -= scale(offset, 2184);
+        }
         let opening = std::array::from_fn(|j| lambda[OPEN + j]);
         for (word, &w) in pending[n * 32..].chunks_exact(32).zip(&opening) {
             target -= w * pair(word)?;
@@ -229,18 +240,22 @@ impl Weights {
             target,
             opening,
             rho: EqTable::new(&rho),
+            identity: layout.identity,
         })
     }
 
     #[inline]
     pub(super) fn group(&self, i: usize) -> [E; 4] {
-        let w = self.compact[i];
         let eq = self.rho.at(i);
+        if self.identity {
+            return std::array::from_fn(|j| self.compact[4 * i + j] - eq * self.opening[1 + j]);
+        }
+        let w = self.compact[i];
         std::array::from_fn(|j| scale(w, 1 << (4 * j)) - eq * self.opening[1 + j])
     }
 
     pub(super) fn suffix(&self, i: usize) -> E {
-        self.compact[self.main + i] - self.rho.at(self.main + i) * self.opening[0]
+        self.compact[self.compact.len() - TAIL + i] - self.rho.at(self.main + i) * self.opening[0]
     }
 
     // Evaluate analytically over the two low digit bits. This reader
@@ -259,7 +274,14 @@ impl Weights {
         let main = (0..self.main)
             .into_par_iter()
             .map(|i| {
-                weights.at(i) * (main_weight * self.compact[i] - claim_weight * self.rho.at(i))
+                let projection = if self.identity {
+                    low.iter()
+                        .enumerate()
+                        .fold(zero(), |acc, (j, &q)| acc + q * self.compact[4 * i + j])
+                } else {
+                    main_weight * self.compact[i]
+                };
+                weights.at(i) * (projection - claim_weight * self.rho.at(i))
             })
             .reduce(zero, |x, y| x + y);
         let suffix = (0..TAIL)

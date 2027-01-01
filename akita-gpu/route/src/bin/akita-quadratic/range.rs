@@ -8,13 +8,48 @@ pub(super) const FILE: &str = "range16.bin";
 const TAG: &[u8; 16] = b"IX.Akita.QRng016";
 const VERSION: &[u8; 8] = b"IxQR1601";
 
-fn size(nv: usize, packet: [&[u8]; 4]) -> Result<(usize, usize)> {
-    let n = match nv {
-        28 => 25,
-        30 => 26,
-        32 => 27,
+// The direct second fold has a rectangular source and an identity gadget.
+// Its domain is disjoint even when nv equals the first A layout's nv.
+pub(super) const SECOND: &[u8; 16] = b"IX.Akita.Dir1602";
+
+pub(super) struct Geometry {
+    pub n: usize,
+    pub main: usize,
+    pub blocks: usize,
+    pub identity: bool,
+}
+
+pub(super) fn geometry(nv: usize, domain: &[u8]) -> Result<Geometry> {
+    if domain == SECOND {
+        let (blocks, n) = match nv {
+            27 => (128, 22),
+            28 => (256, 23),
+            _ => return Err("unsupported second fold".into()),
+        };
+        let main = (5 * 1024 * 1024 + 32 * 1536 * blocks) / 4;
+        return Ok(Geometry {
+            n,
+            main,
+            blocks,
+            identity: true,
+        });
+    }
+    let (blocks, n) = match nv {
+        28 => (512, 25),
+        30 => (1024, 26),
+        32 => (2048, 27),
         _ => return Err("unsupported range profile".into()),
     };
+    Ok(Geometry {
+        n,
+        main: 36864 * blocks,
+        blocks,
+        identity: false,
+    })
+}
+
+fn size(nv: usize, packet: [&[u8]; 4]) -> Result<(usize, usize)> {
+    let n = geometry(nv, packet[0])?.n;
     let bytes = packet
         .iter()
         .try_fold(264 + 4 * n, |total: usize, section| {

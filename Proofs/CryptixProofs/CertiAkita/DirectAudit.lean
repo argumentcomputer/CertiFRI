@@ -1,8 +1,8 @@
 import CryptixProofs.CertiAkita.DirectCommit
 import CryptixProofs.CertiAkita.DirectMLE
-import CryptixProofs.CertiAkita.DirectReductionExact
+import CryptixProofs.CertiAkita.DirectBudget
 
-/-! Public direct Aiur proof dependencies, through the pending successor only. -/
+/-! Public direct Aiur proof dependencies, through the second pending evaluation. -/
 
 open Cryptix.CertiAkita.Direct
 
@@ -57,3 +57,51 @@ open Cryptix.CertiAkita.Direct
 /-- info: 'Cryptix.CertiAkita.Direct.Reduction.checkEnv_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Reduction.checkEnv_exact
+
+/-- info: 'Cryptix.CertiAkita.Direct.Second.geometry' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Second.geometry
+
+/-- info: 'Cryptix.CertiAkita.Direct.Second.schedule' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Second.schedule
+
+/-- info: 'Cryptix.CertiAkita.Direct.Second.signed_lane' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Second.signed_lane
+
+/-- info: 'Cryptix.CertiAkita.Direct.Second.honest_height' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Second.honest_height
+
+/-- info: 'Cryptix.CertiAkita.Direct.Second.five_limbs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Second.five_limbs
+
+/-- info: 'Cryptix.CertiAkita.Direct.Second.replay_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Second.replay_exact
+
+/-- info: 'Cryptix.CertiAkita.Direct.Second.checkEnv_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Second.checkEnv_exact
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.measured' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.measured
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.allowance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.allowance
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.a_blocks' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.a_blocks
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.a27_same' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.a27_same
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.c_blocks' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.c_blocks

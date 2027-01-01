@@ -1,6 +1,6 @@
 # Direct p275² verifier for the Aiur join
 
-**Frozen boundary v1 through the first product endpoint.** Compile the
+**Frozen boundary v2 through the second product endpoint.** Compile the
 statement and field primitives against this boundary. Leave final child
 acceptance disconnected. The next opening, terminal schedule and parameter
 approval are pending. A parent cannot treat any intermediate output below
@@ -24,8 +24,13 @@ first seed. Call `reduction::prove(x,F,q,H,columns)` on the producer
 and `reduction::derive_and_replay` on the verifier. Pass arguments by
 reference where specified in Rust. The latter returns a **Pending**
 value, never authorization. No witness goes to the receiver. Please
-stage public `reduction.bin` and `pending.bin` next to the real
-`leaf-a` and `leaf-c` packets when available. Keep columns private.
+stage public `reduction.bin`, `pending.bin`, `fold2.bin` and
+`pending2.bin` next to each real fixture. Keep columns private.
+The two-fold producer can instead call `second::prove_both` once with
+the same arguments as `reduction::prove`. To extend an existing reduction,
+use `second::prove(x,F,q,first,columns)` and check the resulting pair
+with `second::derive_and_replay(x,F,arithmetic,first,second,front)`.
+The first and second openings still require a terminal proof.
 
 Integers are little endian. E is p275² with u²=2. Each E is two canonical
 LE16 base scalars, real first. Reject either limb ≥ p = 2¹²⁸−275. Use
@@ -55,7 +60,7 @@ F precedes the reduction and is counted separately. Read no suffix in the
 reduction. Q is derived, never carried. Account for the complete envelope,
 heights, arithmetic, F, all reductions and terminal in the 99,999 B cap.
 
-## Physical hashes
+## First reduction and physical hashes
 
 Let `B(tag,parts)` be BLAKE2b-512 with the exact 16 ASCII bytes of tag
 as personalization, no salt, input `concat(LE8(len(v)) || v for v in parts)`.
@@ -136,3 +141,76 @@ P has n+2 messages (c₀,c₂,nonce), then one E value z′. Start with t
 and use the same omitted-linear rule. Check final claim = W(r) z′.
 The outstanding obligation is the opening of C at r to z′. No release
 route is enabled by this check.
+
+## Second reduction
+
+The first output, including C, point, value and session, is the byte
+string J. Always derive J. The next input vector has 1,024 positions
+per block, ring degree 1,024, and one signed digit per coefficient.
+The old F becomes C. The two low coordinates and the ten position
+coordinates contract the MLE into two degree-256 coordinate polynomials
+per block. The high axes select the block. The B and D matrices each
+use 32 balanced radix-16 planes per degree-256 slice. Both retain the
+two negative-binary compression paths and identical fixed setup prefix.
+
+| Quantity | A | C |
+|---|---:|---:|
+| Incoming point length, blocks | 27, 128 | 28, 256 |
+| Second n, new point length | 22, 24 | 23, 25 |
+| Second H bytes from offset 0 | 256 | 256 |
+| Second R bytes from offset 256 | 352 | 356 |
+| Second S offset, bytes | 608, 8,952 | 612, 9,344 |
+| Second P offset, bytes | 9,560, 1,668 | 9,956, 1,736 |
+| Exact second reduction bytes | 11,228 | 11,692 |
+| First and second reduction bytes | 23,848 | 24,776 |
+| Additional BLAKE2b-512 calls | 223 | 355 |
+
+Use `IX.Akita.PFold02` on [J, second H, LE4(1)] and
+`IX.Akita.PLane02` on [second seed, LE8(block)]. The same colex
+rule applies. Use L = [ASCII `IX.Akita.Dir1602`, C, J, second H].
+Repeat steps 3–5 with this L, the incoming point length as nv,
+the new n and only the second R, S, P messages. The same range and
+product domains apply. The next session uses `IX.Akita.PNext02` on
+[J, C, second reduction, new point || new value]. The second
+diagnostic output has the same field order as J.
+
+The second product uses the same residual ordering. Replace the
+three radix-65536 response limbs by five signed base-16 digits per
+position and coefficient, position first, then limb, then coefficient.
+The next main vector is already in the signed alphabet. Do not add
+2184 or expand by four again. Its length is
+5 × 1,024² + 32 × 1,536 × blocks. Group adjacent quadruples for
+range lanes 1..4. Lane zero starts at main length / 4. Append the
+same 73,728 binary digits. The new commitment has one digit per
+coefficient, 256 positions, 64 or 128 blocks and 32 radix-16 planes
+in B. The final evaluation under this commitment is **pending**.
+
+The compact registration set should include the digest of the fixed
+setup, the selected field, both dimensions and the complete role. The
+circuit must not take a claimed public projection as independent
+advice. The two Lean reference implementations compute projections in
+`DirectWeights.lean` and `DirectSecond.lean`. The measured CPU results
+do not certify the recursive circuit, privacy or a security level.
+
+## Join cost through the second endpoint
+
+The [Lean accounting](../Proofs/CryptixProofs/CertiAkita/DirectBudget.lean)
+counts one instance of each successful transcript draw. Context sizes
+are 641 bytes for A, 596 for C. These figures omit provisioning,
+statement hashing, native arithmetic and the terminal opening.
+
+| BLAKE2b-512 input blocks | A fold 1 | A fold 2 | C fold 1 | C fold 2 |
+|---|---:|---:|---:|---:|
+| Root, fold seed and lanes | 536 | 140 | 1,047 | 268 |
+| Range point | 516 | 429 | 552 | 457 |
+| Both range sum-checks | 4,158 | 3,335 | 4,470 | 3,605 |
+| Product | 2,856 | 2,291 | 3,063 | 2,476 |
+| Next session | 118 | 106 | 123 | 110 |
+| **Total** | **8,184** | **6,301** | **9,255** | **6,916** |
+
+An A child requires 843 digests over 14,485 input blocks and a C child
+1,491 digests over 16,171 blocks through this point. These are padded
+input blocks before any exact common-state sharing. Account for the
+BLAKE2b parameter block, total input length, counter and last-block flag
+when sharing circuit operations. Zero Merkle paths still leaves substantial
+hashing in the sum-check transcript.

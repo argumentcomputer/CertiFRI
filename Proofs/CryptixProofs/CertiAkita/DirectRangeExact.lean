@@ -61,7 +61,7 @@ theorem header_exact {x : Input} {cm : Image} {q : OpeningRequestV1} {op raw : B
     · cases matchOk
   · cases shapeOk
 
-theorem point_length {h : Header} {n : Nat} {xs ys : List E}
+theorem point_length {h : RangeContext} {n : Nat} {xs ys : List E}
     (ok : rangePoint h n xs = some ys) : ys.length = xs.length+n := by
   induction n generalizing xs with
   | zero =>
@@ -74,7 +74,7 @@ theorem point_length {h : Header} {n : Nat} {xs ys : List E}
     rw [ih rest,List.length_append,List.length_cons,List.length_nil]
     omega
 
-theorem rounds_length {h : Header} {raw : ByteArray} {s : Stage} {b : E}
+theorem rounds_length {h : RangeContext} {raw : ByteArray} {s : Stage} {b : E}
     {n off : Nat} {start stop : Cursor} (ok : sumRounds h raw s b n off start = some stop) :
     stop.point.length = start.point.length+n := by
   induction n generalizing start off with
@@ -91,14 +91,14 @@ theorem rounds_length {h : Header} {raw : ByteArray} {s : Stage} {b : E}
     simp only [List.length_append,List.length_cons,List.length_nil] at result
     omega
 
-def StageEquation (h : Header) (raw : ByteArray) (off : Nat) (s : Stage) (out : Claims) :=
-  out.point.length = dimension h.x.profile ∧
+def StageEquation (h : RangeContext) (raw : ByteArray) (off : Nat) (s : Stage) (out : Claims) :=
+  out.point.length = h.n ∧
   ∃ b c, sumDraw h raw off s 0 ⟨[],0⟩ [] = some b ∧
-    sumRounds h raw s b (dimension h.x.profile) (off+4) ⟨[],mix b s.initial⟩ = some c ∧
-    values? raw (off+4+dimension h.x.profile*stride s.phase) = some out.values ∧
+    sumRounds h raw s b (h.n) (off+4) ⟨[],mix b s.initial⟩ = some c ∧
+    values? raw (off+4+h.n*stride s.phase) = some out.values ∧
     c.point = out.point ∧ c.claim = weight s.target out.point * mix b (applyGate s.phase out.values)
 
-theorem stage_exact {h : Header} {raw : ByteArray} {off : Nat} {s : Stage} {out : Claims}
+theorem stage_exact {h : RangeContext} {raw : ByteArray} {off : Nat} {s : Stage} {out : Claims}
     (ok : stage? h raw off s = some out) : StageEquation h raw off s out := by
   obtain ⟨b,draw,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨c,rounds,ok⟩ := Option.bind_eq_some_iff.mp ok
@@ -112,14 +112,14 @@ theorem stage_exact {h : Header} {raw : ByteArray} {off : Nat} {s : Stage} {out 
     exact ⟨len.trans (Nat.zero_add _),b,c,draw,rounds,values,rfl,eq⟩
   · cases check
 
-def RangeEquations (h : Header) (raw : ByteArray) (out : Claims) :=
-  let n := dimension h.x.profile
-  raw.size = sumBytes h.x.profile ∧
+def RangeEquations (h : RangeContext) (raw : ByteArray) (out : Claims) :=
+  let n := h.n
+  raw.size = sumSize h.n ∧
   ∃ tau first, rangePoint h n [] = some tau ∧ tau.length = n ∧
     StageEquation h raw 0 ⟨.range,tau,fun _ => 0⟩ first ∧
     StageEquation h raw (span .range n) ⟨.square,first.point,first.values⟩ out
 
-theorem range_exact {h : Header} {raw : ByteArray} {out : Claims}
+theorem range_exact {h : RangeContext} {raw : ByteArray} {out : Claims}
     (ok : reduce? h raw = some out) : RangeEquations h raw out := by
   obtain ⟨_,fit,ok⟩ := Option.bind_eq_some_iff.mp ok
   obtain ⟨tau,draw,ok⟩ := Option.bind_eq_some_iff.mp ok

@@ -44,7 +44,7 @@ fn shifted(x: F) -> Result<u128> {
     Ok(if v <= MAX { v + SHIFT } else { v - (Q - SHIFT) })
 }
 
-fn planes(images: &[F]) -> Result<Vec<i16>> {
+pub(super) fn planes(images: &[F]) -> Result<Vec<i16>> {
     if !images.len().is_multiple_of(B) {
         return Err("incomplete image slice".into());
     }

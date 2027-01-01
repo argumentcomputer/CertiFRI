@@ -1,4 +1,4 @@
-import Cryptix.CertiAkita.DirectReduction
+import Cryptix.CertiAkita.DirectSecond
 
 /-!
 # Full-width direct PCS fixture replay
@@ -76,6 +76,11 @@ private def checkHandoff (source dir : System.FilePath) (profile : Profile) (liv
     unless proof.extract 0 256 == QuadProduct.encodeRow h && p.bytes == (← actual "pending.bin") do
       throw (IO.userError "pending opening differs")
     IO.println s!"reduction={proof.size} pending={p.point.length} variables"
+    if ← (dir / "fold2.bin").pathExists then
+      let proof2 ← actual "fold2.bin"
+      let some r := Second.replay? profile p proof2 | throw (IO.userError "second handoff")
+      unless r.bytes == (← actual "pending2.bin") do throw (IO.userError "second opening differs")
+      IO.println s!"second={proof2.size} pending={r.point.length} variables"
 
 private def flipAt (b : ByteArray) (i : Nat) := b.set! i (b[i]! ^^^ 1)
 
@@ -139,6 +144,18 @@ private def testCase (source dir : System.FilePath) (a : Profile) (arith : Nat) 
         bad (flipAt proof (256+Reduction.headerBytes a)) do
       throw (IO.userError "invalid proof prefix accepted")
     IO.println s!"reduction={proof.size} pending={pending.point.length} coordinates"
+    if ← (dir / "fold2.bin").pathExists then
+      let proof2 ← kat "fold2.bin"
+      let some p := Second.replay? a pending proof2 | throw (IO.userError "second reduction failed")
+      unless p.bytes == (← kat "pending2.bin") do throw (IO.userError "second pending evaluation")
+      let rejects2 := fun prev bytes => (Second.replay? a prev bytes).isNone
+      let some d := Digest64.ofBytes? (flipAt pending.session.toBytes 63) | throw (IO.userError "session")
+      unless rejects2 pending (proof2.push 0) && rejects2 pending (proof2.extract 0 (proof2.size-1)) &&
+          rejects2 pending (flipAt proof2 0) && rejects2 pending (flipAt proof2 256) &&
+          rejects2 pending (flipAt proof2 520) && rejects2 {pending with session := d} proof2 &&
+          rejects2 pending (flipAt proof2 (256+Second.headerBytes a)) do
+        throw (IO.userError "second reduction mutation")
+      IO.println s!"second={proof2.size} pending={p.point.length} coordinates"
   IO.println s!"nv={a.nv} bytes={raw.size} lanes={a.width} OK"
   (← IO.getStdout).flush
 

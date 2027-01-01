@@ -336,13 +336,9 @@ fn run(
     input: Option<&[u8]>,
     src: Option<&[i16]>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    let (width, n) = match nv {
-        28 => (512, 25),
-        30 => (1024, 26),
-        32 => (2048, 27),
-        _ => return Err("unsupported sum-check profile".into()),
-    };
-    let main = 36864 * width;
+    let layout = super::range::geometry(nv, packet[0])?;
+    let main = layout.main;
+    let n = layout.n;
     let len = 328 + 392 * n;
     if input.is_some() == src.is_some()
         || point.len() != 32 * n

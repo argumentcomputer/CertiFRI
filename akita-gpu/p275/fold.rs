@@ -38,7 +38,7 @@ pub(super) fn shell(row: &[i8; CARRIER]) -> Result<Shell> {
 /// Add or subtract X^(4*i) times one signed digit polynomial. The
 /// wrapped coefficients have the opposite sign since X^1024 = -1.
 #[inline]
-fn accumulate(dst: &mut [i32; D], src: &[i16; D], c: &Shell) {
+pub(super) fn accumulate(dst: &mut [i32; D], src: &[i16; D], c: &Shell) {
     for &(i, positive) in c {
         let shift = STRIDE * i;
         let (wrap, low) = dst.split_at_mut(shift);
@@ -196,7 +196,7 @@ fn contract(point: &[E], width: usize, z: &[[i64; D]]) -> Vec<E> {
 /// Compute the right hand sides by output index. T uses one degree-1024
 /// polynomial per block. The two coordinates of e use separate degree-256
 /// polynomials and the unexpanded challenge.
-fn folded<const N: usize>(rows: &[F], lanes: usize, shells: &[Shell]) -> Vec<F> {
+pub(super) fn folded<const N: usize>(rows: &[F], lanes: usize, shells: &[Shell]) -> Vec<F> {
     let block = N * lanes;
     let empty = || vec![F::from_u64(0); block];
     rows.par_chunks_exact(block)

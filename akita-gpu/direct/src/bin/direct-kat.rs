@@ -110,6 +110,12 @@ fn check(
             assert_eq!(proof[..256], op);
             let p = reduction::replay(&x, &cm, &q, &proof)?;
             assert_eq!(p.bytes()?, get("pending.bin")?);
+            if dir.join("fold2.bin").exists() {
+                let second = get("fold2.bin")?;
+                let next = certi_akita_direct::second::replay(&x, &cm, &q, &proof, &second)?;
+                assert_eq!(next.bytes()?, get("pending2.bin")?);
+                println!("matched second reduction, pending nv={}", next.point.len());
+            }
             println!(
                 "matched handoff reduction with {} pending variables",
                 p.point.len()
@@ -230,6 +236,46 @@ fn check(
         raw.len(),
         a.width()
     );
+    if matches!(mode, "--fold-two" | "--check-two" | "--both") {
+        use certi_akita_direct::second;
+        if mode == "--both" {
+            let (first, next) = second::prove_both(&x, &cm, &q, &op, words.iter().copied())?;
+            let prev = reduction::replay(&x, &cm, &q, &first)?;
+            fs::write(dir.join("reduction.bin"), first)?;
+            fs::write(dir.join("pending.bin"), prev.bytes()?)?;
+            fs::write(dir.join("fold2.bin"), next)?;
+        }
+        let first = fs::read(dir.join("reduction.bin"))?;
+        let file = dir.join("fold2.bin");
+        if mode == "--fold-two" {
+            fs::write(
+                &file,
+                second::prove(&x, &cm, &q, &first, words.iter().copied())?,
+            )?;
+        }
+        let proof = fs::read(file)?;
+        let p = second::replay(&x, &cm, &q, &first, &proof)?;
+        let output = dir.join("pending2.bin");
+        if mode != "--check-two" {
+            fs::write(&output, p.bytes()?)?;
+        }
+        assert_eq!(fs::read(output)?, p.bytes()?);
+        let mut bad = proof.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        assert!(second::replay(&x, &cm, &q, &first, &bad).is_err());
+        assert!(second::replay(&x, &cm, &q, &first, &proof[..last]).is_err());
+        let mut changed = first.clone();
+        changed[520] ^= 1;
+        assert!(second::replay(&x, &cm, &q, &changed, &proof).is_err());
+        println!(
+            "fold2={} total_reduction={} pending_nv={} full proof pending",
+            proof.len(),
+            proof.len() + first.len(),
+            p.point.len()
+        );
+        return Ok(());
+    }
     if !mode.is_empty() {
         let file = dir.join("reduction.bin");
         let reduction = match mode {
@@ -278,7 +324,7 @@ fn check(
 fn main() -> Result<()> {
     let argv: Vec<_> = std::env::args_os().collect();
     if !matches!(argv.len(), 3 | 5) {
-        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff CASE]".into());
+        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff|--both|--fold-two|--check-two CASE]".into());
     }
     let mode = if argv.len() == 5 {
         argv[3].to_str().ok_or("invalid operation")?

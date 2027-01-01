@@ -171,12 +171,11 @@ fn fold(values: &[Term], r: E) -> Vec<Term> {
 impl Inputs<'_> {
     fn run(&self, u: Option<&[i16]>, provided: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>)> {
         let started = Instant::now();
-        let n = match self.nv {
-            28 => 27,
-            30 => 28,
-            32 => 29,
-            _ => return Err("invalid product dimension".into()),
-        };
+        let layout = super::range::geometry(self.nv, self.packet[0])?;
+        if self.challenges.len() != layout.blocks {
+            return Err("wrong fold challenge count".into());
+        }
+        let n = layout.n + 2;
         let len = 36 + 68 * n;
         let total = self
             .packet
@@ -188,7 +187,7 @@ impl Inputs<'_> {
         if total >= 100000
             || u.is_some() == provided.is_some()
             || provided.is_some_and(|b| b.len() != len)
-            || u.is_some_and(|v| v.len() != 4 * 36864 * self.challenges.len() + TAIL)
+            || u.is_some_and(|v| v.len() != 4 * layout.main + TAIL)
         {
             return Err("invalid product proof length or total".into());
         }
@@ -215,6 +214,7 @@ impl Inputs<'_> {
             self.prior_request,
             self.challenges,
             self.pending,
+            &layout,
         )?;
         transcript.claim = weights.target;
         let mut values = if let Some(digits) = u {

@@ -3,14 +3,14 @@
 set -euo pipefail
 
 usage() {
-  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--export-successor|--compile|--measure|--nodes|--source-checks' >&2
+  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--export-successor|--export-range|--compile|--compile-range|--measure|--nodes|--source-checks' >&2
   echo '       bash matrix-ixcc.sh IX_ROOT DIRECTORY --closures-only|--route-d CHECKERS TARGET ENV THM_B2M16 THEOREM' >&2
   exit 2
 }
 [[ $# -ge 3 ]] || usage
 ix=$(cd "$1" && pwd -P)
 action=$3
-if [[ $action == --export || $action == --export-successor ]]; then
+if [[ $action == --export || $action == --export-successor || $action == --export-range ]]; then
   [[ $# == 3 ]] || usage
   mkdir -- "$2"
 fi
@@ -21,7 +21,12 @@ root=$(cd "$src/../.." && pwd -P)
 ulimit -s 262144
 cmp "$ix/lean-toolchain" "$root/lean-toolchain"
 cmp "$ix/lean-toolchain" "$root/Proofs/lean-toolchain"
+targetModule=Ix.Cert.Akita.MatrixStdin
 verifier=Ix.Cert.Akita.Wide.MatrixStdin.verify
+if [[ $action == --export-range || $action == --compile-range ]]; then
+  targetModule=Ix.Cert.Akita.MatrixRange
+  verifier=Ix.Cert.Akita.Wide.MatrixRange.checkRangeRequest
+fi
 theorem=Ix.Cert.Akita.Wide.MatrixStdin.receipt
 proof=QuadFoldHonest
 checks=(MatrixPrimitives MatrixDecEq CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin)
@@ -61,7 +66,7 @@ PY
     ".lake/build/bin/$diagnostic" "$out/bin.ixe"
     exit 0
     ;;
-  --compile)
+  --compile|--compile-range)
     [[ $# == 0 ]] || usage
     cd "$ix/IxCC"
     lake build ixcc
@@ -78,6 +83,12 @@ PY
     exit 5
     ;;
   --export) ;;
+  --export-range)
+    proof=QuadSuccessorSumSecurity
+    receipt=CheckMatrixRange
+    checks=(MatrixPrimitives MatrixDecEq CheckWideCertificate "$receipt")
+    theorem=Ix.Cert.Akita.Wide.MatrixRange.receipt
+    ;;
   --export-successor)
     proof=QuadSuccessorSecurity
     receipt=CheckMatrixSuccessor
@@ -88,7 +99,7 @@ PY
 esac
 
 cd "$ix"
-lake build +Ix.Cert.Akita.MatrixStdin
+lake build "+$targetModule"
 if [[ -z ${AKITA_IX_COMPILE:-} ]]; then lake build ix-compile; fi
 compiler=${AKITA_IX_COMPILE:-$ix/.lake/build/bin/ix-compile}
 (cd IxCC && lake build IxCC.Nat.Proof.LibEqns)
@@ -102,11 +113,11 @@ export LEAN_PATH="$out:$proof:$extra:$base"
 for mod in "${checks[@]}"; do
   lean -DautoImplicit=false -DwarningAsError=true -R "$src" -o "$out/$mod.olean" "$src/$mod.lean"
 done
-lean --run Scripts/KernelReplay.lean --worker-strict Ix.Cert.Akita.MatrixStdin MatrixPrimitives MatrixDecEq "$receipt"
+lean --run Scripts/KernelReplay.lean --worker-strict "$targetModule" MatrixPrimitives MatrixDecEq "$receipt"
 {
   echo 'import MatrixPrimitives'
   echo 'import MatrixDecEq'
-  sed 's/^import Cryptix\.CertiAkita\.OuterPinned$/import Ix.Cert.Akita.MatrixStdin/' "$src/Export.lean"
+  sed "s/^import Cryptix[.]CertiAkita[.]OuterPinned\$/import $targetModule/" "$src/Export.lean"
 } > "$out/Export.lean"
 printf '\ndef airBase : Cryptix.CertiAkita.Fp128.F := 0\ndef quadBase : Cryptix.CertiAkita.QuadField.F := 0\n' >> "$out/Export.lean"
 # Closed witness for the two higher-order quadratic-field computations.

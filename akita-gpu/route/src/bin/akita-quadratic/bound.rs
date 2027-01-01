@@ -111,7 +111,44 @@ pub(super) fn fixture(m: &OsString, n: &OsString, src: &OsString, dst: &OsString
 pub(super) fn run(op: &str, dir: &Path, args: &[OsString]) -> Result<()> {
     candidate_only()?;
     match op {
-        "public" => return link::public(dir, args),
+        "public" => return link::public(dir, args, link::Stage::Matrix),
+        "range-public" => return link::public(dir, args, link::Stage::Range),
+        "range-proof-public" => return link::public(dir, args, link::Stage::RangeProof),
+        "pack" if args.is_empty() => {
+            let raw = source::read(&dir.join("tail.bin"), 20376)?;
+            let bytes = super::transport::pack(&raw)?;
+            if super::transport::unpack(&bytes)? != raw {
+                return Err("link transport mismatch".into());
+            }
+            source::save(dir, super::transport::FILE, &bytes)?;
+            println!(
+                "original_tail={} packed_tail={} saved={}",
+                raw.len(),
+                bytes.len(),
+                raw.len() - bytes.len()
+            );
+            return Ok(());
+        }
+        "packed-public" => return link::public(dir, args, link::Stage::Packed),
+        "fusion-public" => return link::public(dir, args, link::Stage::Fusion),
+        "fusion" => {
+            if dir.join(super::fusion::FILE).try_exists()? {
+                return Err("product proof already exists".into());
+            }
+            return link::run_source(true, dir, args, link::Stage::Fusion);
+        }
+        "range-proof" => {
+            if dir.join(super::range_sum::FILE).try_exists()? {
+                return Err("range sum-check already exists".into());
+            }
+            return link::run_source(true, dir, args, link::Stage::RangeProof);
+        }
+        "range" => {
+            if dir.join(super::range::FILE).try_exists()? {
+                return Err("range extension already exists".into());
+            }
+            return link::run_source(true, dir, args, link::Stage::Range);
+        }
         "successor" => return link::run_source(true, dir, args, link::Stage::Successor),
         "response" => return link::run_source(true, dir, args, link::Stage::Response),
         "check" => return link::run_source(true, dir, args, link::Stage::Matrix),

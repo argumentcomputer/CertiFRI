@@ -1,12 +1,13 @@
-import Cryptix.CertiAkita.QuadFold
+import Cryptix.CertiAkita.QuadSuccessorProduct
+import Cryptix.CertiAkita.QuadSuccessorTransport
 import Lean
 
 /-!
 # CPU known answer for the two-stage p275 commitment
 
-The four sections use a synthetic public statement. The Rust
-full-source diagnostic checked both first-fold equations. The
-public reducer tested here stops after issuing the challenges.
+The six sections use a synthetic public statement. The Rust prover
+checked the original source and generated the range sum-checks.
+The public reducer leaves five open evaluations.
 -/
 
 set_option autoImplicit false
@@ -17,12 +18,39 @@ open Cryptix.CertiFRI.P3 (Digest64)
 open Cryptix.CertiWHIR (blake2bWhirOracle)
 open Cryptix.CertiBlake2b.P3Bridge (ofP3Digest)
 
+-- Public target and weight from the synthetic CPU run. This checks
+-- the product replay given these inputs, independently of the
+-- outstanding proof that the fast Rust weight agrees with Lean.
+private def checkProduct (b : QuadRoot.Packet) (header sc proof : ByteArray) : IO Unit := do
+  let some inputs := Cryptix.CertiBlake2b.Digest64.ofHex?
+      ("4485a84f7c50bc91a3d87824497df442a994b36d09b421237b949f353c399fd8" ++
+       "0838acb6c6cb62839b8c2c67d7b5d22e8d68755cd21a0883a784014f10b5ead6") |
+    throw (IO.userError "missing public product inputs")
+  let some initial := QuadField.read? inputs.toBytes 0 | throw (IO.userError "bad target")
+  let some weight := QuadField.read? inputs.toBytes 32 | throw (IO.userError "bad weight")
+  let ctx := QuadSuccessor.Radix16.ProductWire.context b header sc .nv30
+  let run := fun data => do
+    let s ← QuadSuccessor.Radix16.ProductWire.parse? .nv30 data
+    QuadSuccessor.Radix16.ProductWire.endpoint? ctx (fun _ => initial) (fun _ _ => weight) s
+  let some (point,y) := run proof | throw (IO.userError "product reduction rejected")
+  let result := QuadSuccessor.Radix16.coordinates point ++ QuadField.encode y
+  unless point.length == 28 && (Cryptix.CertiBlake2b.hash result).toHex ==
+      ("79cc2ebc52061a5d7c6a2ed9449b45a7f411d6e91d2cbe451b20cd4ceb646fc1" ++
+       "6b78392139879b0fae665eab5979b4df22c392c5392a3d2090a319c5b813cb8d") &&
+      (run (proof.push 0)).isNone && (run (proof.set! 0 (proof[0]! ^^^ 1))).isNone do
+    throw (IO.userError "unexpected product endpoint or invalid proof accepted")
+
 private def check (dir : System.FilePath) : IO Unit := do
   let read := fun name => IO.FS.readBinFile (dir / name)
   let ctx ← read "context.bin"
   let cm ← read "commitment.bin"
   let air ← read "air.bin"
   let tail ← read "tail.bin"
+  let some short := QuadSuccessor.Transport.pack? tail |
+    throw (IO.userError "signed prefix overflow")
+  unless short.size == 16511 && QuadSuccessor.Transport.unpack? short == some tail &&
+      (QuadSuccessor.Transport.unpack? (short.set! 14178 (short[14178]! ||| 128))).isNone do
+    throw (IO.userError "noncanonical signed prefix transport")
   let b : QuadRoot.Packet := ⟨ctx,cm,air,tail⟩
   unless b.size == 68164 do throw (IO.userError "invalid fixture size")
   let some key := Digest64.ofBytes? (ctx.extract 32 96) | throw (IO.userError "key")
@@ -30,6 +58,21 @@ private def check (dir : System.FilePath) : IO Unit := do
   let run := QuadFold.issueWith blake2bWhirOracle QuadRoot.hash QuadWire.concrete QuadFold.seed
     ⟨key,claim⟩
   let some out := run b | throw (IO.userError "request rejected")
+  let extension ← read "range16.bin"
+  let sc ← read "range16-sc.bin"
+  checkProduct b extension sc (← read "fusion16.bin")
+  let some r := QuadSuccessor.Radix16.request? ⟨key,claim⟩ b extension |
+    throw (IO.userError "radix-16 challenge failed")
+  let reduce := QuadSuccessor.Radix16.RangeSum.reduce QuadSuccessor.Radix16.RangeSum.concrete r
+  let some pending := reduce sc | throw (IO.userError "range sum-check rejected")
+  unless b.size + extension.size + sc.size == 79052 && pending.point.length == 26 &&
+      (Cryptix.CertiBlake2b.hash pending.bytes).toHex ==
+      ("26bbfc91cfe427d904a5688e279b1ae8524b373e05e0a6fe810d218d716a1425" ++
+       "16b4c3bcee61a1dc7479616d042854556a3f6d176eb7c6b3f6edd68f3598a185") do
+    throw (IO.userError "wrong terminal range claims")
+  unless (reduce (sc.push 0)).isNone && (reduce (sc.set! 4 (sc[4]! ^^^ 1))).isNone &&
+      (reduce (sc.set! (sc.size-1) (sc[sc.size-1]! ^^^ 1))).isNone do
+    throw (IO.userError "accepted modified range proof")
   unless out.checked.header.nv == 30 && out.checked.request.bytes.size == 1056 &&
       (ofP3Digest out.challenge).toHex ==
         "2b0938da1833bd7d3ca24f68569e5bf98a79f416152a625a5e8109f59e53002c5e0f735451a79fe78469ef9ea1324b300b8c9fe612c4682a2a27d6829a0747b5" do

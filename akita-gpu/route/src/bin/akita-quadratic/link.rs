@@ -43,7 +43,7 @@ pub(super) fn zero() -> E {
     E::new(F::from_u64(0), F::from_u64(0))
 }
 
-fn one() -> E {
+pub(super) fn one() -> E {
     E::new(F::from_u64(1), F::from_u64(0))
 }
 
@@ -54,7 +54,7 @@ pub(super) fn base(n: i128) -> F {
 }
 
 #[inline]
-fn lift(n: i128) -> E {
+pub(super) fn lift(n: i128) -> E {
     E::new(base(n), F::from_u64(0))
 }
 
@@ -64,7 +64,7 @@ pub(super) fn scale(x: E, n: i128) -> E {
     E::new(a * x.coeffs[0], a * x.coeffs[1])
 }
 
-fn pair(bytes: &[u8]) -> Result<E> {
+pub(super) fn pair(bytes: &[u8]) -> Result<E> {
     if bytes.len() != 32 {
         return Err("expected a canonical quadratic element".into());
     }
@@ -104,7 +104,7 @@ fn prefix(tag: &[u8; 16], parts: &[&[u8]], partial: &[u8]) -> blake2b_simd::Stat
     state
 }
 
-fn challenge(bytes: &Hash, work: bool) -> Option<E> {
+pub(super) fn challenge(bytes: &Hash, work: bool) -> Option<E> {
     if work && (bytes[45] | bytes[46] | bytes[47]) != 0 {
         return None;
     }
@@ -139,6 +139,28 @@ impl Drop for Trials<'_> {
 }
 
 fn grind(stem: &blake2b_simd::State, body: bool, work: &mut Work) -> Result<u32> {
+    grind_with(stem, work, |state| {
+        if body {
+            draw(state, 0).is_some() && draw(state, 1).is_some() && draw(state, 2).is_some()
+        } else {
+            draw(state, 3).is_some()
+        }
+    })
+}
+
+pub(super) fn range_nonce(tag: &[u8; 16], parts: &[&[u8]]) -> Result<(u32, u64)> {
+    let mut work = Work::default();
+    let nonce = grind_with(&prefix(tag, parts, &[]), &mut work, |d| {
+        challenge(d, true).is_some()
+    })?;
+    Ok((nonce, work.attempts))
+}
+
+fn grind_with(
+    stem: &blake2b_simd::State,
+    work: &mut Work,
+    accept: impl Fn(&Hash) -> bool + Sync,
+) -> Result<u32> {
     let start = Instant::now();
     let count = AtomicU64::new(0);
     let limit = usize::try_from(u64::from(u32::MAX) + 1)?;
@@ -160,14 +182,7 @@ fn grind(stem: &blake2b_simd::State, body: bool, work: &mut Work) -> Result<u32>
                     stats.local += 1;
                     let nonce = n as u32;
                     let state = digest(stem.clone().update(&nonce.to_le_bytes()));
-                    let good = if body {
-                        draw(&state, 0).is_some()
-                            && draw(&state, 1).is_some()
-                            && draw(&state, 2).is_some()
-                    } else {
-                        draw(&state, 3).is_some()
-                    };
-                    good.then_some(nonce)
+                    accept(&state).then_some(nonce)
                 },
             )
             .find_first(Option::is_some)
@@ -263,7 +278,7 @@ fn sign(bits: &Signs, k: usize, v: E) -> E {
     }
 }
 
-fn powers<const N: usize>(x: E, mut p: E) -> [E; N] {
+pub(super) fn powers<const N: usize>(x: E, mut p: E) -> [E; N] {
     std::array::from_fn(|_| {
         let v = p;
         p = p * x;
@@ -681,6 +696,10 @@ pub(super) enum Stage {
     Matrix,
     Response,
     Successor,
+    Range,
+    RangeProof,
+    Fusion,
+    Packed,
 }
 
 pub(super) fn run_source(
@@ -787,12 +806,28 @@ pub(super) fn run_source(
         } else {
             source::save(directory, "tail.bin", &tail)?;
         }
-        if matches!(stage, Stage::Response | Stage::Successor) {
+        if matches!(
+            stage,
+            Stage::Response | Stage::Successor | Stage::Range | Stage::RangeProof | Stage::Fusion
+        ) {
             let issue = super::shell::Issued::new(&root, &req, &payload)?;
             let before = Instant::now();
-            let (images, next) = if stage == Stage::Successor {
+            let (images, next) = if matches!(
+                stage,
+                Stage::Successor | Stage::Range | Stage::RangeProof | Stage::Fusion
+            ) {
                 let cm = commitment.as_deref().ok_or("missing matrix commitment")?;
-                super::response::check_with(&x, &point, &issue.challenges, Some((cm, &payload)))?
+                super::response::check_with(
+                    &x,
+                    &point,
+                    &issue.challenges,
+                    Some(super::successor::Paths {
+                        cm,
+                        opening: &payload,
+                        radix: matches!(stage, Stage::Range | Stage::RangeProof | Stage::Fusion),
+                        retain: matches!(stage, Stage::RangeProof | Stage::Fusion),
+                    }),
+                )?
             } else {
                 (super::response::check(&x, &point, &issue.challenges)?, None)
             };
@@ -809,6 +844,39 @@ pub(super) fn run_source(
                 println!("successor_active={} padded={} packing_and_paths_ms={:.2} commitment_ms={:.2} candidate_commitment_bytes={} successor_payload={}",
                     trial.active, trial.padded, trial.packing.as_secs_f64() * 1000.0,
                     trial.commitment.as_secs_f64() * 1000.0, trial.payload.len(), hex_bytes(&trial.payload));
+                if stage == Stage::Range {
+                    let cm = commitment.as_deref().ok_or("missing matrix commitment")?;
+                    let extra =
+                        super::range::generate(nv, [&ctx, cm, &air, &tail], &trial.payload)?;
+                    source::save(directory, super::range::FILE, &extra)?;
+                } else if let Some(u) = trial.private {
+                    let cm = commitment.as_deref().ok_or("missing matrix commitment")?;
+                    let parts = [ctx.as_slice(), cm, &air, &tail];
+                    let header = source::read(&directory.join(super::range::FILE), 372)?;
+                    if header.get(8..264) != Some(trial.payload.as_slice()) {
+                        return Err("range extension is for another successor".into());
+                    }
+                    let point = super::range::replay(nv, parts, &header)?;
+                    drop(x);
+                    if stage == Stage::Fusion {
+                        let sc = source::read(&directory.join(super::range_sum::FILE), 10912)?;
+                        let pending = super::range_sum::replay(nv, parts, &header, &point, &sc)?;
+                        let inputs = super::fusion::Inputs {
+                            nv,
+                            packet: parts,
+                            header: &header,
+                            sc: &sc,
+                            prior_request: &req,
+                            challenges: &issue.challenges,
+                            pending: &pending,
+                        };
+                        let proof = inputs.prove(&u)?;
+                        source::save(directory, super::fusion::FILE, &proof)?;
+                    } else {
+                        let proof = super::range_sum::prove(nv, parts, &header, &point, &u)?;
+                        source::save(directory, super::range_sum::FILE, &proof)?;
+                    }
+                }
             }
         }
         println!(
@@ -823,7 +891,7 @@ pub(super) fn run_source(
     Ok(())
 }
 
-fn hex_bytes(v: &[u8]) -> String {
+pub(super) fn hex_bytes(v: &[u8]) -> String {
     use std::fmt::Write;
     v.iter().fold(String::new(), |mut s, b| {
         write!(&mut s, "{b:02x}").expect("string write");
@@ -833,7 +901,7 @@ fn hex_bytes(v: &[u8]) -> String {
 
 // Reads exactly the four public sections. No original trace, stored
 // root, saved point or expected opening is available to this reducer.
-pub(super) fn public(dir: &Path, args: &[OsString]) -> Result<()> {
+pub(super) fn public(dir: &Path, args: &[OsString], stage: Stage) -> Result<()> {
     use whir_prover::akita_trace::wide::{verify_wide_public, WideMachine};
     let [kind, key, claims] = args else {
         return Err("matrix-public DIRECTORY a|c ROOT_KEY ROOT_CLAIMS".into());
@@ -849,7 +917,13 @@ pub(super) fn public(dir: &Path, args: &[OsString]) -> Result<()> {
     let ctx = source::read(&dir.join("context.bin"), 280)?;
     let cm = source::read(&dir.join(super::bound::COMMITMENT), 256)?;
     let air = source::read(&dir.join("air.bin"), 99999)?;
-    let tail = source::read(&dir.join("tail.bin"), 20376)?;
+    let packed = stage == Stage::Packed;
+    let stage = if packed { Stage::Fusion } else { stage };
+    let tail = if packed {
+        super::transport::unpack(&source::read(&dir.join(super::transport::FILE), 16647)?)?
+    } else {
+        source::read(&dir.join("tail.bin"), 20376)?
+    };
     let total = ctx.len() + cm.len() + air.len() + tail.len();
     if total >= 100000 {
         return Err("public request exceeds cap".into());
@@ -887,6 +961,40 @@ pub(super) fn public(dir: &Path, args: &[OsString]) -> Result<()> {
         issue.challenges.len()
     );
     println!("challenge_trace={}", hex_bytes(&issue.trace()));
+    if matches!(stage, Stage::Range | Stage::RangeProof | Stage::Fusion) {
+        let extra = source::read(&dir.join(super::range::FILE), 372)?;
+        let parts = [
+            ctx.as_slice(),
+            cm.as_slice(),
+            air.as_slice(),
+            tail.as_slice(),
+        ];
+        let point = super::range::replay(nv, parts, &extra)?;
+        if matches!(stage, Stage::RangeProof | Stage::Fusion) {
+            let sc = source::read(&dir.join(super::range_sum::FILE), 10912)?;
+            let pending = super::range_sum::replay(nv, parts, &extra, &point, &sc)?;
+            if stage == Stage::Fusion {
+                let inputs = super::fusion::Inputs {
+                    nv,
+                    packet: parts,
+                    header: &extra,
+                    sc: &sc,
+                    prior_request: &request,
+                    challenges: &issue.challenges,
+                    pending: &pending,
+                };
+                let proof = source::read(&dir.join(super::fusion::FILE), 2008)?;
+                inputs.replay(&proof)?;
+                if packed {
+                    println!(
+                        "transport_bytes={} restored_bytes={}",
+                        total + extra.len() + sc.len() + proof.len() - super::transport::SAVED,
+                        total + extra.len() + sc.len() + proof.len()
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
 

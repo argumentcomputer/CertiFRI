@@ -31,6 +31,19 @@ def frame(mode: str, key: bytes, claim: bytes, directory: Path) -> bytes:
             len(key).to_bytes(4, "little") + len(air).to_bytes(4, "little") + key + sections)
 
 
+def with_range(prior: bytes, directory: Path) -> bytes:
+    extension = read(directory / "range16.bin", 372)
+    proof = read(directory / "range16-sc.bin", 10912)
+    start = 49 + int.from_bytes(prior[41:45], "little")
+    tail = len(prior) - start - 536 - int.from_bytes(prior[45:49], "little")
+    if (tail, len(extension), len(proof)) not in ((20240, 368, 10520), (20376, 372, 10912)):
+        raise ValueError("inconsistent range section lengths")
+    if len(prior) - start + len(extension) + len(proof) >= 100000:
+        raise ValueError("range request exceeds cap")
+    return (b"IxQSum01" + len(prior).to_bytes(4, "little") +
+            len(extension).to_bytes(4, "little") + prior + extension + proof)
+
+
 if __name__ == "__main__":
     cli = ArgumentParser(description=__doc__)
     cli.add_argument("machine", choices=("a", "c"))
@@ -38,8 +51,11 @@ if __name__ == "__main__":
     cli.add_argument("claims", type=Path)
     cli.add_argument("directory", type=Path)
     cli.add_argument("stdin", type=Path)
+    cli.add_argument("--range", action="store_true", help="include both range sum-checks")
     args = cli.parse_args()
     payload = frame(args.machine, read(args.key, 2**24), read(args.claims, 160), args.directory)
+    if args.range:
+        payload = with_range(payload, args.directory)
     with args.stdin.open("xb") as dst:
         dst.write(payload)
     print(f"Request-only stdin is {len(payload):,} bytes including key, digest and frame.")

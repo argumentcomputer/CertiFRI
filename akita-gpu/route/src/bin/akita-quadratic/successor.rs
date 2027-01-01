@@ -2,7 +2,7 @@
 //!
 //! All addresses follow QuadSuccessor.pack. The candidate commitment
 //! consumes one digit per input position, then uses eight planes on
-//! its inner images. Only the compressed public row leaves this module.
+//! its inner images. The optional sum-check consumes the private vector in memory.
 
 use super::{append, compress, matrix, response::signed_limbs, Result, F};
 use rayon::prelude::*;
@@ -18,6 +18,7 @@ const SUFFIX: usize = 2 * (FIRST + SECOND);
 
 pub(super) struct Trial {
     pub payload: Vec<u8>,
+    pub private: Option<Vec<i16>>,
     pub active: usize,
     pub padded: usize,
     pub packing: Duration,
@@ -122,26 +123,46 @@ fn commit(setup: &[F], width: usize, digits: &[i16]) -> Result<Vec<u8>> {
     compress::compress(&raw)
 }
 
+pub(super) struct Paths<'a> {
+    pub cm: &'a [u8],
+    pub opening: &'a [u8],
+    pub radix: bool,
+    pub retain: bool,
+}
+
 pub(super) fn build(
     setup: &[F],
     z: &[[i64; D]],
     partials: &[F],
     inner: &[F],
-    cm: &[u8],
-    opening: &[u8],
+    paths: Paths<'_>,
 ) -> Result<Trial> {
     let start = Instant::now();
-    let digits = pack(setup, z, partials, inner, cm, opening)?;
+    let width = z.len() / PLANES;
+    let raw = pack(setup, z, partials, inner, paths.cm, paths.opening)?;
+    let digits = if paths.radix {
+        super::radix::expand(width, &raw)?
+    } else {
+        raw
+    };
     let packing = start.elapsed();
     let start = Instant::now();
-    let width = z.len() / PLANES;
-    let payload = commit(setup, width, &digits)?;
+    let payload = if paths.radix {
+        super::radix::commit(setup, width, &digits)?
+    } else {
+        commit(setup, width, &digits)?
+    };
     Ok(Trial {
         payload,
         active: digits.len(),
-        padded: positions(width)? * 256 * D,
+        padded: if paths.radix {
+            (width / 4) * 1024 * D
+        } else {
+            positions(width)? * 256 * D
+        },
         packing,
         commitment: start.elapsed(),
+        private: paths.retain.then_some(digits),
     })
 }
 

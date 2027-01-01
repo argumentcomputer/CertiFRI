@@ -269,7 +269,7 @@ pub(super) fn check_with(
     cells: &[i64],
     point: &[E],
     challenges: &[[i8; CARRIER]],
-    paths: Option<(&[u8], &[u8])>,
+    paths: Option<super::successor::Paths<'_>>,
 ) -> Result<(Vec<u8>, Option<super::successor::Trial>)> {
     let width = challenges.len();
     if !matches!(width, 1 | 2 | 1024 | 2048)
@@ -290,7 +290,7 @@ pub(super) fn check_with(
     let z = response(cells, &shells)?;
     let checked = verify(setup, point, &shells, &z, &inner, &partials)?;
     let next = paths
-        .map(|(cm, opening)| super::successor::build(setup, &z, &partials, &inner, cm, opening))
+        .map(|paths| super::successor::build(setup, &z, &partials, &inner, paths))
         .transpose()?;
     Ok((checked, next))
 }

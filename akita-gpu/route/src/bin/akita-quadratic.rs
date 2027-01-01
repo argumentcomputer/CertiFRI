@@ -7,18 +7,30 @@
 mod bound;
 #[path = "akita-quadratic/compress.rs"]
 mod compress;
+#[path = "akita-quadratic/fusion.rs"]
+mod fusion;
 #[path = "akita-quadratic/link.rs"]
 mod link;
 #[path = "akita-quadratic/matrix.rs"]
 mod matrix;
 #[path = "akita-quadratic/partial.rs"]
 mod partial;
+#[path = "akita-quadratic/radix.rs"]
+mod radix;
+#[path = "akita-quadratic/range.rs"]
+mod range;
+#[path = "akita-quadratic/range_sum.rs"]
+mod range_sum;
 #[path = "akita-quadratic/response.rs"]
 mod response;
 #[path = "akita-quadratic/shell.rs"]
 mod shell;
 #[path = "akita-quadratic/successor.rs"]
 mod successor;
+#[path = "akita-quadratic/transport.rs"]
+mod transport;
+#[path = "akita-quadratic/weights.rs"]
+mod weights;
 
 use akita_config::{proof_optimized::fp128, CommitmentConfig};
 use akita_params::{detect_field_modulus, SisModulusProfileId};
@@ -39,9 +51,10 @@ type E = Ext2<F>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const Q: u128 = u128::MAX - 274;
 const USAGE: &str = concat!(
-    "akita-quadratic matrix-{begin,air,finish,check,response,successor} DIR --hop25 KEY CLAIMS HOP25_KEY PROOF NARROW_CLAIMS\n",
-    "akita-quadratic matrix-{begin,air,finish,check,response,successor} DIR --direct VK PROOF CLAIMS PIN_FILE\n",
-    "akita-quadratic matrix-public DIR a|c KEY CLAIMS\n",
+    "akita-quadratic matrix-{begin,air,finish,check,response,successor,range,range-proof,fusion} DIR --hop25 KEY CLAIMS HOP25_KEY PROOF NARROW_CLAIMS\n",
+    "akita-quadratic matrix-{begin,air,finish,check,response,successor,range,range-proof,fusion} DIR --direct VK PROOF CLAIMS PIN_FILE\n",
+    "akita-quadratic matrix-{public,range-public,range-proof-public,fusion-public,packed-public} DIR a|c KEY CLAIMS\n",
+    "akita-quadratic matrix-pack DIR\n",
     "akita-quadratic matrix-fixture M N INPUT OUTPUT\n",
     "akita-quadratic partial-fixture WIDTH INPUT OUTPUT\n",
     "akita-quadratic ring D INPUT OUTPUT (D = 256, 512, 1024 or 2048)\n",

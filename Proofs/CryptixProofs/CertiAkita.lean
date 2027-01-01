@@ -215,6 +215,17 @@ import CryptixProofs.CertiAkita.QuadSuccessorAudit
 /-!
 # CertiAkita extraction and quantum oracle bounds
 
+`QuadSuccessor.Radix16.Fusion.Game.reduction` reduces the remaining
+linear equations and terminal claims to one product argument and
+one pending opening on typed tickets. This step uses mathematical
+public weights and is outside the range ELF.
+
+`QuadSuccessor.Radix16.RangeSum.Game.explicit_reduction` additionally
+checks a single base-16 commitment header, its range draws and two
+sum-checks. The outgoing five evaluation claims still require an
+opening. The ledger, earlier anchors, fold equations and computational
+terms remain explicit.
+
 `QuadSuccessor.Game.explicit_reduction` uses the private successor
 reader on the p275 request. It separates missing pre-lane references,
 missing adaptive reads and bounded row disagreements. Their probabilities

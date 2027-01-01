@@ -26,8 +26,8 @@ if [[ ${1:-} == --linked || ${1:-} == --quadratic || ${1:-} == --matrix ]]; then
   if [[ $route == --matrix ]]; then
     mode=MatrixRequest
     flag=--export-matrix
-    runtime=QuadSuccessorPlan
-    checks=(CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin CheckMatrixSuccessor)
+    runtime=QuadSuccessorProduct
+    checks=(CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin CheckMatrixSuccessor CheckMatrixRange)
     audits+=(CryptixProofs.CertiAkita.Quad{MatrixCommit,Setup,Shell,Root,Partial,Lane,Fold,Successor}Audit)
   fi
 fi
@@ -49,7 +49,7 @@ if [[ $# == 3 ]]; then
   out=$(cd "$3" && pwd -P)
 fi
 targets=("Ix.Cert.Akita.$mode")
-if [[ $mode == MatrixRequest ]]; then targets+=(Ix.Cert.Akita.MatrixStdin); fi
+if [[ $mode == MatrixRequest ]]; then targets+=(Ix.Cert.Akita.MatrixStdin Ix.Cert.Akita.MatrixRange); fi
 (cd "$ix" && lake build "${targets[@]/#/+}")
 (cd "$root" && lake build --wfail "Cryptix.CertiAkita.$runtime")
 (cd "$root/Proofs" && lake build "${audits[@]}" CryptixProofs.CertiAkita.WideResult)

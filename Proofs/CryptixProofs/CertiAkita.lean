@@ -203,9 +203,20 @@ import CryptixProofs.CertiAkita.QuadColumnAudit
 import CryptixProofs.CertiAkita.QuadPathAudit
 import CryptixProofs.CertiAkita.QuadSecurityAudit
 import CryptixProofs.CertiAkita.QuadCallAudit
+import CryptixProofs.CertiAkita.QuadMatrixCommitAudit
+import CryptixProofs.CertiAkita.QuadSetupAudit
+import CryptixProofs.CertiAkita.QuadShellAudit
+import CryptixProofs.CertiAkita.QuadRootAudit
+import CryptixProofs.CertiAkita.QuadPartialAudit
+import CryptixProofs.CertiAkita.QuadLaneAudit
+import CryptixProofs.CertiAkita.QuadFoldAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
+
+`QuadFold.explicit_reduction` covers the p275 matrix request through
+one conditional fold. The hidden reader, prior interpretations and
+matrix disagreements remain explicit. See `QuadFoldAudit`.
 
 `QuadGame.explicit_reduction` bounds the p275 link contribution to
 incorrect columns for a fixed source per root. The opening term is

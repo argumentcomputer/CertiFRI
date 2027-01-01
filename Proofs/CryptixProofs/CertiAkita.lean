@@ -212,6 +212,7 @@ import CryptixProofs.CertiAkita.QuadLaneAudit
 import CryptixProofs.CertiAkita.QuadFoldAudit
 import CryptixProofs.CertiAkita.QuadSuccessorAudit
 import CryptixProofs.CertiAkita.DirectAudit
+import CryptixProofs.CertiAkita.DirectExtractAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

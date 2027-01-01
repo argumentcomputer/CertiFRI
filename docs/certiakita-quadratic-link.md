@@ -8,6 +8,11 @@ The result is a **pending PCS opening**. The existing AIR root is a
 fixture from the [base-field run](certiakita-linked-opening.md).
 It cannot authenticate the new polynomial or its evaluation.
 
+The [first-fold experiment](certiakita-matrix-fold.md) replaces this
+fixture root with a two-stage p275 commitment, regenerates the AIR,
+binds the partial evaluations and checks the honest first response
+on the CPU. It keeps authentication of hidden responses explicit.
+
 ## What the theorem covers
 
 Let X assign a matrix of base-field cells to each possible 64-byte

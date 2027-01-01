@@ -16,6 +16,13 @@ Lean connects all seven link domains to the Ix request checker.
 This candidate still needs a commitment and authenticated opening
 over the new field. The old opening does not transfer.
 
+The [first-fold matrix theorem](certiakita-matrix-fold.md) now
+covers the linked request under a fresh p275 commitment. It adds
+one adaptive signed-fold challenge test and bounds the two information
+terms together by `(5/128) × ((Q+36)/2^128)^2`. Its unresolved event
+includes missing authentication and concrete matrix disagreements.
+The witness reader and computational costs still need justification.
+
 See the [recorded-history theorem](certiakita-recorded.md) for the
 full physical challenge path, row residual and address cost, and
 the [five-draw comparison](certiakita-prefix.md) for its opening terms.

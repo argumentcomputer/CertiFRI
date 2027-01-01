@@ -54,6 +54,15 @@ checks listed above still apply to the complete base-field verifier.
 A replacement PCS digest suite and a versioned full-width Ix claim
 remain separate decisions.
 
+The [matrix request](certiakita-matrix-fold.md) also uses 64-byte
+BLAKE2b digests for `IX.Akita.QRoot01`, `IX.Akita.QFold01` and
+`IX.Akita.QLane01`. Each lane consumes 267 bits of its answer for
+the signed-unit challenge. The 256-byte public source and opening
+images each encode sixteen base-field elements. The setup uses the
+upstream 32-byte public sample seed and SHAKE256. This experiment
+retains the original Ix claim widths and stops before the v8 terminal
+checks. It establishes no migration of the earlier SHA3-256 bindings.
+
 ## Fixed identifiers and setup
 
 The PCS header contains the 32-byte schedule row digest at

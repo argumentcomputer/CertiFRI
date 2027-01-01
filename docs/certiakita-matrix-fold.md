@@ -1,0 +1,273 @@
+# First Akita fold on the public Ix CPU path
+
+The [pinned matrix request](../scripts/akita-ixcc/CheckMatrixCertificate.lean)
+now starts at the expected Ix output digest and aggregation key, checks
+the wide AIR against a fresh p275 commitment, and issues the first
+Akita challenge. On Init A it consumes **77,620 public section bytes**
+after Hop 2.5, with no WHIR proof hops. The full-source CPU diagnostic
+recomputed the commitment, opening and first response. The public
+checker still needs the recursive proof that authenticates this response.
+
+**There is no production PCS opening or end-to-end security claim here.**
+The request leaves 22,379 bytes under a strict 100,000-byte cap. It
+does not establish that the remaining messages fit. No release tag or
+dispatcher accepts this packet. The previous [quadratic request](certiakita-quadratic-link.md)
+used the existing fp128 AIR root as a fixture. This run regenerates the
+AIR from a new matrix commitment before sampling any AIR challenges.
+
+## What is certified
+
+For Q quantum queries put N = Q + 36. Fix the Ix public statement and
+the AIR verifier. For N ≤ 2⁶⁴ the [Lean theorem](../Proofs/CryptixProofs/CertiAkita/QuadFoldSecurity.lean)
+gives the following inequality in a single oracle experiment.
+
+```text
+Pr[accepted request and incorrect columns or scaled-cell range]
+  ≤ Pr[accepted request with unresolved authentication or matrix conflict]
+    + (5/128) × (N / 2^128)²
+```
+
+The added term is at most 5 × 2⁻¹³⁵. The [column condition](../Proofs/CryptixProofs/CertiAkita/QuadRunCases.lean)
+checks all twenty Goldilocks extension targets and bounds the centered
+residue of four times every cell by 2⁸⁵. The prover chooses all four
+sections by measurement. A probability bound for the remaining event
+requires an actual extractor, its resource costs and computational
+assumptions. It can be one for an unauthenticated request.
+
+The [interpretations and response reader](../Proofs/CryptixProofs/CertiAkita/QuadFoldEvidence.lean)
+are explicit parameters. Their allowed dependencies matter.
+
+* One table per root may depend on the root class of oracle addresses.
+  The [first conditioning argument](../Proofs/CryptixProofs/CertiAkita/QuadRootSplit.lean)
+  keeps the link challenges fresh for this table.
+* For each fold seed the source, opening point and proposed partial
+  array may depend on the oracle outside the challenge lanes. An
+  interpretation has to agree with the actual packet and point.
+* The response reader may depend on the entire oracle and measured
+  output. Its result must satisfy the two folded equations and the
+  signed height check. Ready also checks deterministic setup, both
+  source commitments, the D/H path and the scalar equation. These
+  obligations appear on the right side of the inequality.
+* If the two padded grids differ under the same source commitment,
+  the [binding reduction](../Proofs/CryptixProofs/CertiAkita/QuadCompress.lean)
+  identifies different inputs with equal images in A, B or one of
+  the F rows. If a bounded response differs from the recomputed
+  response, the A equation gives an explicit pair of bounded inputs
+  with the same image. The [case split](../Proofs/CryptixProofs/CertiAkita/QuadFoldCases.lean)
+  charges these conflicts to the unresolved event.
+
+The proof therefore does not assume that the claimed scalar equals
+the opening. When authentication holds and the matrix inputs agree,
+an incorrect partial array selects a block with a nonzero discrepancy.
+The [carrier cancellation proof](../Proofs/CryptixProofs/CertiAkita/QuadShellCancel.lean)
+permits at most one signed vector there for fixed other lanes. The
+[masked query proof](../Proofs/CryptixProofs/CertiAkita/QuadLaneMask.lean)
+conditions first on the non-lane oracle and then on all other lanes.
+It allows the selecting packet and its computed seed to be adaptive.
+The resulting [lane term](../Proofs/CryptixProofs/CertiAkita/QuadFoldPrice.lean)
+is 8(Q+2)²/2²⁶⁷ + 2/2⁵¹². The previous link term is at most
+(N / 2¹²⁸)² / 32. Both are charged to the same prover. This argument
+covers the first fold at the specified oracle dependencies. It does
+not resolve how to extract that interpretation from later folds.
+
+## Profile and message order
+
+The arithmetic follows the direct coefficient layout of Akita,
+ePrint 2026/1983, sections 4.5 and 5.3–5.5. The experimental
+descriptor is `IX.Akita.QMat002`. The base is p = 2¹²⁸ − 275 and
+the extension uses u² = 2. The upstream `3bb2915` catalog contains
+no approved SIS profile for this modulus. The tool uses the upstream
+field and exact public-matrix operations, with its own experimental
+profile. There is no claim of compatibility with `fp128_dense.aks`.
+
+1. [Setup](../Proofs/CryptixProofs/CertiAkita/QuadSetup.lean) uses the
+   upstream public sample seed and the SHAKE256 paged stream over p.
+   Each 4,096-element page allows 64 extra candidates. Successful
+   derivation fixes every shorter prefix, including partial pages.
+   Each row below starts at the beginning of that same stream.
+2. [Commit](../Cryptix/CertiAkita/QuadMatrixCommit.lean) reads centered
+   cells in column-major order and pads the final grid with zeros.
+   The 30- and 32-variable profiles have 1,024 and 2,048 positions
+   per block respectively, and the same number of blocks as positions.
+   Input and opening digits use eight balanced radix-65,536 planes.
+   A has one row in dimension 1,024. B reinterprets each inner image as
+   four consecutive 256-coefficient polynomials with one outer row.
+3. Akita requires two compression levels at the root. The two F maps
+   use 128 negative-binary planes with bit index outermost, reducing
+   256 coefficients to 32 and then 16. The D image uses corresponding
+   H maps. Both public images have 256 bytes. The [root](../Cryptix/CertiAkita/QuadRoot.lean)
+   binds the context, 288-byte descriptor and F payload under
+   `IX.Akita.QRoot01`. Only canonical field encodings are admitted.
+4. The transparent AIR contains this exact root. Its twenty targets
+   feed the [quadratic link](certiakita-quadratic-link.md), which
+   determines the extension point, session and scalar obligation.
+5. [Partial openings](../Proofs/CryptixProofs/CertiAkita/QuadPartialDirect.lean)
+   contract the lowest two coefficient bits and the position axis.
+   The remaining eight coefficient bits index 256 carrier slots.
+   D binds the ordered real and imaginary rows of each block, in
+   that order, with one unsliced 256-coefficient row.
+6. The [first-fold seed](../Cryptix/CertiAkita/QuadFold.lean) hashes
+   the root, complete derived request, H payload and fixed LE32 nonce
+   zero under `IX.Akita.QFold01`. This experiment allows one nonce.
+   Each `IX.Akita.QLane01` input frames this seed and the LE64 block
+   number. The low 267 bits select the 64 signed units in 256 positions.
+7. The [full-source diagnostic](../akita-gpu/route/src/bin/akita-quadratic/response.rs)
+   computes z by folding the digit blocks with stride four. It checks
+   A z against folded inner images and the contraction of G z against
+   folded partial evaluations. Lean proves [both equations](../Proofs/CryptixProofs/CertiAkita/QuadPartialResponse.lean)
+   for honest z and an absolute coefficient bound of 2³², with
+   [three signed planes](../Proofs/CryptixProofs/CertiAkita/QuadPartialBoundDigits.lean)
+   sufficient to recompose every coefficient.
+
+The [hash-width audit](certiakita-hash-widths.md) still applies to
+the two 32-byte Ix claim prefixes. The ten link, root and fold domain
+outputs are BLAKE2b-512. The [support theorem](../Proofs/CryptixProofs/CertiAkita/QuadFoldSupport.lean)
+bounds the inputs controlling the accepted packet and every active
+challenge by 264,344 distinct addresses and 272,728 compression blocks.
+The corresponding 30-variable bounds are 132,244 and 140,626. The
+selected-path count N excludes the full classical replay and the
+extractor's runtime. Neither the AIR nor the underlying v7 transcript
+is randomized in this experiment.
+
+## Measurements
+
+Single CPU runs on a shared server. The 32-variable AIR used 17
+Rayon threads. The other 32-variable stages used 12. The synthetic
+run used nine for generation and twelve for the response check.
+
+| Component | Synthetic | Pinned Init A |
+|---|---:|---:|
+| Live cells | 335,544,320 | 2,684,354,560 |
+| Public context | 280 B | 280 B |
+| F payload | 256 B | 256 B |
+| AIR | 47,388 B | 56,708 B |
+| Link | 19,952 B | 20,088 B |
+| Value and H payload | 288 B | 288 B |
+| Total request | 68,164 B | 77,620 B |
+| Commitment computation after loading | 1.31 s | 6.80 s |
+| AIR proving and replay after loading | 249.14 s | 945.22 s |
+| Link generation, including source and commitment replay | 34.16 s | 68.86 s |
+| First response equations within a separate source run | 2.11 s | 11.75 s |
+| Full separate source and response run | 7.45 s | 53.54 s |
+| Measured digest calls over ten domains | 132,169 | 264,269 |
+| Measured compression blocks | 132,730 | 264,904 |
+
+The external transparent CPU prover regenerates the GKR leaf columns
+after releasing parent tables and delays bank materialization through
+two folds on large inputs. The 32-variable AIR peaked at 70,842,156
+KiB (67.6 GiB). The public Rust request checker took 0.12 seconds
+including key validation and the challenge comparison. The interpreted
+Lean request took 49.68 seconds before expanding the lane bank. The
+[Python reference](../scripts/akita-ixcc/quad-call-trace.py), the
+full-source Rust run, the public Rust checker and Lean matched on the
+64-byte seed and a checksum of all 524,288 signed coefficient bytes.
+A different canonical H image changes the seed. This is expected
+before checking the remaining response proof.
+
+## Reproduction
+
+Use Lean 4.37.1, Rust 1.99.1, sibling Akita `3bb2915` and
+Ix `982eb170dd1babd1791e8fe89fa38f5873925be6` on the local
+`jcb/ix-0.7-certiakita` branch. From the paired Cryptix root on a
+CPU host, use absolute paths for the inputs.
+
+```bash
+export RUSTUP_TOOLCHAIN=1.99.1 RAYON_NUM_THREADS=12
+ulimit -s 262144
+manifest=akita-gpu/route/Cargo.toml
+cargo test --release --locked --manifest-path "$manifest" --features trace-pcs --lib --bin akita-quadratic
+cargo build --release --locked --manifest-path "$manifest" --bin akita-quadratic
+tool="${CARGO_TARGET_DIR:-$PWD/akita-gpu/route/target}/release/akita-quadratic"
+lake build --wfail Cryptix.CertiAkita CryptixTest.CertiAkita
+scratch=$(mktemp -d)
+python3 -B scripts/akita-ixcc/quad-matrix-fixtures.py "$tool" "$scratch/fixtures"
+lake env lean --run scripts/akita-ixcc/CheckQuadMatrix.lean "$scratch/fixtures"
+```
+
+For generation, `RESULT` must be a new directory. The prover and
+source check require the external Hop 2.5 envelope.
+
+```bash
+args=(--hop25 "$ROOT_VK" "$CLAIMS" "$NARROW_VK" "$NARROW_PROOF" "$NARROW_CLAIMS")
+"$tool" matrix-begin "$RESULT" "${args[@]}"
+"$tool" matrix-air "$RESULT" "${args[@]}"
+"$tool" matrix-finish "$RESULT" "${args[@]}"
+"$tool" matrix-response "$RESULT" "${args[@]}"
+```
+
+For public replay, `CASE` contains only `context.bin`, `commitment.bin`,
+`air.bin` and `tail.bin`. Supply the original key and claim independently.
+
+```bash
+"$tool" matrix-public "$CASE" a "$ROOT_VK" "$CLAIMS"
+trace=$(python3 -B scripts/akita-ixcc/quad-call-trace.py --matrix "$CASE" | od -An -tx1 -v | tr -d ' \n')
+runner="$PWD/scripts/akita-ixcc/CheckMatrixRoute.lean"
+(cd "$IX_ROOT" && lake env lean --run "$runner" A "$ROOT_VK" "$CLAIMS" "$CASE" "$trace")
+bash scripts/akita-ixcc/check-book.sh --matrix "$IX_ROOT"
+```
+
+To export the seven-argument request receipt, use the same command
+with `--export-matrix NEW_DIRECTORY`. Exit 5 indicates candidate
+addresses awaiting independent review. Check the anonymous environment
+with `CheckAdmission --linked` as in the [quadratic review instructions](certiakita-quadratic-link.md).
+The theorem environment alone gives no executable or ABI guarantee.
+
+## Single-input build
+
+The [single-input theorem](../scripts/akita-ixcc/CheckMatrixStdin.lean)
+applies to `Ix.Cert.Akita.Wide.MatrixStdin.verify`. Its first premise
+is the actual Boolean result on stdin. The frame contains the eight
+bytes `IxQMat02`, a one-byte machine selector (0 for A, 1 for C), the
+32-byte expected output digest, two four-byte little-endian lengths
+for the key and AIR, the full key, then the four sections. For Init A
+the key is 963,682 bytes and the frame is 1,041,351 bytes. The cap
+covers the four sections. The expected output and key are external
+public inputs. The caller must compare the expected digest to the
+application's intended claim.
+
+The separate IxCC build uses local Ix commit
+`b0a8e7e2f34aaae2bceed082948a23575407c5f5`. It keeps the same manifest
+bytes. The entry-index parser has a proof of equality to
+`String.toNat?`. Splitting the long literal across constants and
+moving two fixed lists out of the parser reduces the largest
+first-pass ANF definition from 16,882 nodes to 13,522, below the
+16,384-node limit. These changes affect content addresses. Never mix
+the single-input pins with the seven-argument receipt's addresses.
+
+The export script elaborates Ix's `String.length` equation in the
+same environment for both closures. The independent Route D reader
+offers an opt-in `--large-theorem` mode with a 256 MiB theorem file
+limit and 131,072 records and blobs. The default remains 128 MiB and
+65,536 records and blobs. The binary cap is separately set to 160 MiB.
+Use an absolute path for the new output directory.
+
+```bash
+python3 -B scripts/akita-ixcc/matrix-stdin.py a "$ROOT_VK" "$CLAIMS" "$CASE" "$scratch/positive.bin"
+testfile="$PWD/scripts/akita-ixcc/CheckMatrixStdinTest.lean"
+(cd "$IX_ROOT" && lake env lean --run "$testfile" "$scratch/positive.bin")
+rc=0
+bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --export || rc=$?
+test "$rc" = 5 || exit 1
+python3 -B scripts/akita-ixcc/build-native-checkers.py "$IX_ROOT" "$CHECKERS"
+mapfile -t pins < "$INDEPENDENTLY_REVIEWED_PINS"
+rc=0
+bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --closures-only "$CHECKERS" "${pins[@]}" || rc=$?
+test "$rc" = 5 || exit 1
+```
+
+`--compile` attempts the counted-cells build and returns 5 on a
+successful local build. Only `--route-d` with four reviewed pins
+can certify the shipped executable. The candidate addresses
+generated by the producer are useful for self-consistency checks.
+
+## Remaining work
+
+The public checker must still verify a recursive argument for the
+relations currently recomputed with the full source. The proof needs
+to construct the policies and reader for adversarial transcripts,
+price their failures and matrix conflicts with explicit computational
+budgets under a reviewed setup, and compose the AIR and v7 arguments
+through the claimed Ix execution. The production Route D target needs
+four independently reviewed addresses. Route B additionally needs
+its own joint-view QROM privacy theorem. None of these checks is
+implied by the public Init A run.

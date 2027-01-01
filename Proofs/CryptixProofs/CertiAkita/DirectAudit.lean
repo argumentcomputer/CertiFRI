@@ -1,6 +1,6 @@
 import CryptixProofs.CertiAkita.DirectCommit
 import CryptixProofs.CertiAkita.DirectMLE
-import CryptixProofs.CertiAkita.DirectBudget
+import CryptixProofs.CertiAkita.DirectTerminalBudget
 
 /-! Public direct Aiur proof dependencies, through the second pending evaluation. -/
 
@@ -105,3 +105,23 @@ open Cryptix.CertiAkita.Direct
 /-- info: 'Cryptix.CertiAkita.Direct.Budget.c_blocks' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Budget.c_blocks
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.immediate' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.immediate
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.one_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.one_step
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.terminal_bits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.terminal_bits
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.dense_over_cap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.dense_over_cap
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.terminal_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.terminal_limit

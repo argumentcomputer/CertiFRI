@@ -214,3 +214,30 @@ input blocks before any exact common-state sharing. Account for the
 BLAKE2b parameter block, total input length, counter and last-block flag
 when sharing circuit operations. Zero Merkle paths still leaves substantial
 hashing in the sum-check transcript.
+
+## Hold the final recursion gate
+
+The current successor C is an outer image. The terminal described in
+Akita §8.2 requires the predecessor to bind the terminal inner images
+and to finish any pending setup claim. A verifier cannot drop the
+outer equation and switch that input type implicitly. Even if the last
+block were reconstructed, the present 64 or 128 degree-1,024 inner
+images alone would cost 1,032,192 B or 2,080,768 B respectively.
+
+[DirectTerminalBudget](../Proofs/CryptixProofs/CertiAkita/DirectTerminalBudget.lean)
+also rules out blindly repeating the second layout. With m positions
+and b blocks it holds at most 1024mb input digits and emits
+5120m + 49152b + 73728 digits. An input of at least one million
+digits therefore gives at least one million output digits for every
+aspect ratio. Both actual second outputs exceed this threshold.
+
+For a clear terminal of degree at least 256, count just two ring
+polynomials per transmitted block at 16 bytes per coefficient.
+Omit one block and allow
+one bit per response coefficient. If each input slot holds
+one digit, the cap permits at most 733,488 A26, 731,952 A27 or
+567,912 C30 input digits even with every remaining byte available.
+A different encoding, smaller-state reduction or externally reviewed
+schedule is needed. This lower bound concerns exactly those premises.
+It is not a lower bound on all Akita protocols. Keep the recursive
+child acceptance gate closed while the terminal edge is redesigned.

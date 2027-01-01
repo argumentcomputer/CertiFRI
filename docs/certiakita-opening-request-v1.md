@@ -230,3 +230,14 @@ including the 922,058,240-cell live prefix of `leaf-c`. No private
 column stream was copied. The current verifier cost for Aiur is
 [tabulated in the join specification](p275-verifier-spec.md#join-cost-through-the-second-endpoint).
 These counts price transcript hashing only.
+
+The [terminal size proof](../Proofs/CryptixProofs/CertiAkita/DirectTerminalBudget.lean)
+shows why a third identical fold cannot close this schedule. A
+degree-1,024 continuation with the present five-digit response and
+both 32-plane paths preserves a one-million-digit lower bound.
+The clear terminal with two full rings per transmitted block, one
+omitted block, degree at least 256 and at least one response bit per
+input slot in a block cannot fit at that size. The
+[terminal handoff notes](p275-verifier-spec.md#hold-the-final-recursion-gate)
+give the precise assumptions and cutoffs. No change to the cap is
+assumed.

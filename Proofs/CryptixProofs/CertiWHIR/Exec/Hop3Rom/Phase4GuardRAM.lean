@@ -30,10 +30,10 @@ variable {prog : Array VmInstr} {pubIo : PubIoMap} {tape : VmTape}
 
 namespace PointCheck
 
-/-- The addresses that carry the constant one, inverse shift, blowup and
-active log degrees are untouched from PC 7263 through PC 8089. -/
+/-- The addresses that carry the constant one, inverse shift, blowup,
+stage-one commitments and log degrees are untouched from PC 7263 through PC 8089. -/
 def needed (addr : Nat) :=
-  addr = 42 ∨ (490 ≤ addr ∧ addr ≤ 2672) ∨ (12120 ≤ addr ∧ addr < 12376)
+  addr = 42 ∨ (490 ≤ addr ∧ addr ≤ 2672) ∨ (11984 ≤ addr ∧ addr < 12376)
 
 theorem through_stage (hi : sp+1 < 42)
     (draw : LookupCalls.Drawn tape m v u sys pre b g z0 x y sp pins)

@@ -119,7 +119,7 @@ pub fn transcript_profile(nv: usize) -> Result<(Vec<u8>, String)> {
 /// the wide benchmark. Resolve the input-independent part from the catalog
 /// alone so a proof cannot select a new commitment profile in Lean.
 pub fn wide_profile(nv: usize) -> Result<Vec<u8>> {
-    if !matches!(nv, 24 | 26 | 28 | 30) {
+    if !matches!(nv, 24 | 26 | 28 | 30 | 32) {
         return Err("unsupported wide schedule".into());
     }
     let scheme = scheme()?;
@@ -139,7 +139,7 @@ pub fn wide_profile(nv: usize) -> Result<Vec<u8>> {
     Ok(prefix[17..300].to_vec())
 }
 
-fn digest(domain: &[u8; 16], parts: &[&[u8]]) -> [u8; 64] {
+pub(crate) fn digest(domain: &[u8; 16], parts: &[&[u8]]) -> [u8; 64] {
     let mut h = blake2b_simd::Params::new()
         .hash_length(64)
         .personal(domain)
@@ -262,7 +262,16 @@ struct Prepared {
 }
 
 fn prepare(nv: usize, words: &[u128], context: &[u8]) -> Result<Prepared> {
-    validate(nv, words.len(), context)?;
+    prepare_iter(nv, words.iter().copied(), context)
+}
+
+fn prepare_iter(
+    nv: usize,
+    words: impl ExactSizeIterator<Item = u128>,
+    context: &[u8],
+) -> Result<Prepared> {
+    let count = words.len();
+    validate(nv, count, context)?;
     let start = Instant::now();
     let scheme = scheme()?;
     let selected = scheme.schedules().resolve_key(&key(nv))?;
@@ -275,9 +284,12 @@ fn prepare(nv: usize, words: &[u128], context: &[u8]) -> Result<Prepared> {
 
     let start = Instant::now();
     let mut evals = Vec::new();
-    evals.try_reserve_exact(words.len())?;
-    for &word in words {
+    evals.try_reserve_exact(count)?;
+    for word in words {
         evals.push(F::from_u128_checked(word).ok_or("noncanonical Fp128 source word")?);
+    }
+    if evals.len() != count {
+        return Err("source iterator length changed".into());
     }
     // Give Akita ownership. The logical table is padded to 2^nv without
     // allocating a full second vector just to hold its zero suffix.
@@ -297,7 +309,7 @@ fn prepare(nv: usize, words: &[u128], context: &[u8]) -> Result<Prepared> {
     }
     let (pins, prefix) = bind(
         nv,
-        words.len(),
+        count,
         context,
         selected.selection(),
         &committed.committed_group,
@@ -320,8 +332,49 @@ pub fn recommit(nv: usize, words: &[u128], context: &[u8]) -> Result<Pins> {
     Ok(prepare(nv, words, context)?.pins)
 }
 
+/// The linked route scans a column-major table without materializing
+/// a redundant second 128-bit copy at the boundary.
+pub fn commit_columns(
+    nv: usize,
+    words: impl ExactSizeIterator<Item = u128>,
+    context: &[u8],
+) -> Result<Pins> {
+    Ok(prepare_iter(nv, words, context)?.pins)
+}
+
 /// Commit to one canonical prefix and prove one opening at a post-commitment point.
 pub fn prove(nv: usize, words: &[u128], context: &[u8]) -> Result<Proof> {
+    let p = prepare(nv, words, context)?;
+    let start = Instant::now();
+    let (point, session) = challenges(nv, &p.pins)?;
+    let value = evaluate(words, &point);
+    open_prepared(p, point, session, value, elapsed(start))
+}
+
+/// Open at the point derived by the cross-field sumcheck. The prover
+/// reconstructs the original commitment first, including schedule and live length.
+pub fn open_columns(
+    words: impl ExactSizeIterator<Item = u128>,
+    context: &[u8],
+    root: &[u8; 64],
+    point: Vec<F>,
+    session: [u8; 64],
+    value: F,
+) -> Result<Proof> {
+    let p = prepare_iter(point.len(), words, context)?;
+    if p.pins.commitment != *root {
+        return Err("stale AIR commitment or changed source columns".into());
+    }
+    open_prepared(p, point, session, value, 0.0)
+}
+
+fn open_prepared(
+    p: Prepared,
+    point: Vec<F>,
+    session: [u8; 64],
+    value: F,
+    evaluate_ms: f64,
+) -> Result<Proof> {
     let Prepared {
         scheme,
         setup,
@@ -332,11 +385,7 @@ pub fn prove(nv: usize, words: &[u128], context: &[u8]) -> Result<Proof> {
         setup_ms,
         import_ms,
         commit_ms,
-    } = prepare(nv, words, context)?;
-    let start = Instant::now();
-    let (point, session) = challenges(nv, &pins)?;
-    let value = evaluate(words, &point);
-    let evaluate_ms = elapsed(start);
+    } = p;
     let group_bytes = committed.committed_group.uncompressed_size();
     let start = Instant::now();
     let claims = OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
@@ -473,6 +522,35 @@ fn check(verifier: &Verifier, nv: usize, pins: &Pins, public: Public<'_>) -> Res
         return Err("Akita public pins mismatch".into());
     }
     let (point, session) = challenges(nv, pins)?;
+    check_point(verifier, public, point, session)
+}
+
+/// Verify an opening at the caller's reconstructed point and transcript.
+/// Its value is returned only if this exact statement verifies.
+pub fn verify_columns(
+    context: &[u8],
+    pins: &Pins,
+    wire: &[u8],
+    point: Vec<F>,
+    session: [u8; 64],
+) -> Result<F> {
+    let nv = point.len();
+    let scheme = scheme()?;
+    let public = decode(&scheme, nv, context, wire)?;
+    if &public.pins != pins {
+        return Err("Akita public pins mismatch".into());
+    }
+    let value = public.value;
+    check_point(&verifier(&scheme, nv)?, public, point, session)?;
+    Ok(value)
+}
+
+fn check_point(
+    verifier: &Verifier,
+    public: Public<'_>,
+    point: Vec<F>,
+    session: [u8; 64],
+) -> Result<()> {
     let claims = OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
         point,
         vec![public.value],

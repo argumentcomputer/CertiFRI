@@ -406,7 +406,7 @@ fn main() -> Result<()> {
         }
     }
     if args == [OsString::from("profiles")] {
-        for nv in [24, 26, 28, 30] {
+        for nv in [24, 26, 28, 30, 32] {
             let profile = pcs::wide_profile(nv)?;
             let hex: String = profile.iter().map(|b| format!("{b:02x}")).collect();
             println!("{nv} {hex}");

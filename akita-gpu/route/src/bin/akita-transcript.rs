@@ -19,7 +19,7 @@ fn main() -> Result<()> {
     if let [subcommand, n] = args.as_slice() {
         if subcommand == "profile" {
             let nv = n.to_str().ok_or("expected nv")?.parse::<usize>()?;
-            if !matches!(nv, 28 | 30) {
+            if !matches!(nv, 28 | 30 | 32) {
                 return Err("unsupported profile".into());
             }
             let (bytes, schedule) = pcs::transcript_profile(nv)?;

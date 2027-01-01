@@ -18,7 +18,7 @@ fn encode(x: i16) -> [i16; 4] {
 }
 
 pub(super) fn expand(width: usize, digits: &[i16]) -> Result<Vec<i16>> {
-    if !matches!(width, 1024 | 2048) || digits.len() != 36864 * width + SUFFIX {
+    if !matches!(width, 512 | 1024 | 2048) || digits.len() != 36864 * width + SUFFIX {
         return Err("unexpected radix-16 input length".into());
     }
     let (main, tail) = digits.split_at(digits.len() - SUFFIX);
@@ -62,7 +62,7 @@ fn planes(images: &[F]) -> Result<Vec<i16>> {
 }
 
 pub(super) fn commit(setup: &[F], width: usize, u: &[i16]) -> Result<Vec<u8>> {
-    if !matches!(width, 1024 | 2048)
+    if !matches!(width, 512 | 1024 | 2048)
         || setup.len() != width * 8192
         || u.len() != 4 * 36864 * width + SUFFIX
     {

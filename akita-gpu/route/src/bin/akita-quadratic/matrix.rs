@@ -5,9 +5,9 @@
 //! the logical digit and coefficient addresses unchanged. This module
 //! makes no setup, binding, or opening claim.
 
+use super::AkitaError;
 use super::{append, candidate_only, Result, F, Q};
 use akita_params::FlatMatrix;
-use akita_pcs::AkitaError;
 use akita_types::{
     derive_public_matrix_prefix, prepare_ntt_cache, sample_akita_setup_seed, NttCacheMode,
 };
@@ -260,7 +260,7 @@ fn evaluate(m: usize, n: usize, src: &[impl Cell], dump: bool) -> Result<Vec<u8>
 
 /// The live prefix may stop partway through a ring. All remaining cells
 /// are zero, including any omitted suffix of complete blocks.
-pub(super) fn commit(cells: &[i64], m: usize, n: usize) -> Result<Vec<u8>> {
+pub fn commit(cells: &[i64], m: usize, n: usize) -> Result<Vec<u8>> {
     if cells.len() > size(m, n)? {
         return Err("too many cells for the p275 matrix".into());
     }
@@ -270,7 +270,7 @@ pub(super) fn commit(cells: &[i64], m: usize, n: usize) -> Result<Vec<u8>> {
 
 /// Full canonical input and output for cross-language arithmetic tests.
 /// Layout is prefix, all inner images, outer image, each word LE16.
-pub(super) fn fixture(m: usize, n: usize, src: &[u8]) -> Result<Vec<u8>> {
+pub fn fixture(m: usize, n: usize, src: &[u8]) -> Result<Vec<u8>> {
     let (words, tail) = src.as_chunks::<16>();
     if words.len() != size(m, n)? || !tail.is_empty() {
         return Err("expected every p275 matrix cell as a 16-byte word".into());
@@ -280,7 +280,7 @@ pub(super) fn fixture(m: usize, n: usize, src: &[u8]) -> Result<Vec<u8>> {
 
 /// D consumes two degree-256 coordinate rows per block. Its one row
 /// starts at the same public coefficient as A and B.
-pub(super) fn carrier(width: usize, coordinates: &[F]) -> Result<Vec<F>> {
+pub fn carrier(width: usize, coordinates: &[F]) -> Result<Vec<F>> {
     candidate_only()?;
     if !(1..=LIMIT).contains(&width) || coordinates.len() != 2 * width * DB {
         return Err("invalid p275 partial coordinate shape".into());

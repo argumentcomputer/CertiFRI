@@ -92,20 +92,51 @@ impl State<'_> {
     }
 }
 
-fn terms(w: &Weights, u: &[i16]) -> Vec<Term> {
-    let mut out = vec![(zero(), zero()); u.len()];
-    let (main, suffix) = out.split_at_mut(4 * w.main);
-    main.par_chunks_exact_mut(4)
-        .enumerate()
-        .for_each(|(i, dst)| {
-            for (j, x) in w.group(i).into_iter().enumerate() {
-                dst[j] = (x, lift(u[4 * i + j] as i128));
-            }
-        });
-    for i in 0..TAIL {
-        suffix[i] = (w.suffix(i), lift(u[4 * w.main + i] as i128));
+// Compute the first two messages in four-slot groups. Materializing
+// every pair before the two low bits are fixed would use over 9 GiB
+// for the C layout. The suffix follows the same contiguous bit order.
+fn groups<'a>(w: &'a Weights, u: &'a [i16]) -> impl IndexedParallelIterator<Item = [Term; 4]> + 'a {
+    u.par_chunks_exact(4).enumerate().map(move |(i, quad)| {
+        let ws = if i < w.main {
+            w.group(i)
+        } else {
+            std::array::from_fn(|j| w.suffix(4 * (i - w.main) + j))
+        };
+        std::array::from_fn(|j| (ws[j], lift(quad[j] as i128)))
+    })
+}
+
+fn line((a, b): Term, (c, d): Term) -> (E, E, E) {
+    (a * b, (c - a) * (d - b), a * b + c * d)
+}
+
+fn interpolate((a, b): Term, (c, d): Term, r: E) -> Term {
+    (a + r * (c - a), b + r * (d - b))
+}
+
+fn add((a, b, c): (E, E, E), (x, y, z): (E, E, E)) -> (E, E, E) {
+    (a + x, b + y, c + z)
+}
+
+fn low_message(
+    rows: impl ParallelIterator<Item = [Term; 4]>,
+    first: Option<E>,
+    claim: E,
+) -> Result<Term> {
+    let (lo, hi, total) = rows
+        .map(|[a, b, c, d]| match first {
+            None => add(line(a, b), line(c, d)),
+            Some(r) => line(interpolate(a, b, r), interpolate(c, d, r)),
+        })
+        .reduce(|| (zero(), zero(), zero()), add);
+    if total != claim {
+        return Err("low-bit product message disagrees with target".into());
     }
-    out
+    Ok((lo, hi))
+}
+
+fn low_fold([a, b, c, d]: [Term; 4], r: E, s: E) -> Term {
+    interpolate(interpolate(a, b, r), interpolate(c, d, r), s)
 }
 
 fn message(values: &[Term], claim: E) -> Result<Term> {
@@ -141,6 +172,7 @@ impl Inputs<'_> {
     fn run(&self, u: Option<&[i16]>, provided: Option<&[u8]>) -> Result<(Vec<u8>, Vec<u8>)> {
         let started = Instant::now();
         let n = match self.nv {
+            28 => 27,
             30 => 28,
             32 => 29,
             _ => return Err("invalid product dimension".into()),
@@ -185,8 +217,20 @@ impl Inputs<'_> {
             self.pending,
         )?;
         transcript.claim = weights.target;
-        let mut values = u.map(|digits| terms(&weights, digits));
-        for _ in 0..n {
+        let mut values = if let Some(digits) = u {
+            let coeffs = low_message(groups(&weights, digits), None, transcript.claim)?;
+            let r = transcript.draw(Some(coeffs))?;
+            let coeffs = low_message(groups(&weights, digits), Some(r), transcript.claim)?;
+            let s = transcript.draw(Some(coeffs))?;
+            Some(
+                groups(&weights, digits)
+                    .map(|g| low_fold(g, r, s))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        for _ in transcript.point.len()..n {
             let coeffs = if let Some(table) = &values {
                 message(table, transcript.claim)?
             } else {
@@ -242,6 +286,32 @@ impl Inputs<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn low_rounds_match_full_table() {
+        let rows: [[Term; 4]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                (
+                    lift((4 * i + j) as i128 - 7),
+                    lift((5 * i + 2 * j) as i128 - 2),
+                )
+            })
+        });
+        let v = rows.as_flattened();
+        let dot = |xs: &[Term]| xs.iter().fold(zero(), |c, &(a, b)| c + a * b);
+        assert_eq!(
+            message(v, dot(v)).unwrap(),
+            low_message(rows.into_par_iter(), None, dot(v)).unwrap()
+        );
+        let r = E::new(link::base(14), link::base(3));
+        let s = E::new(link::base(-17), link::base(8));
+        let t = fold(v, r);
+        assert_eq!(
+            message(&t, dot(&t)).unwrap(),
+            low_message(rows.into_par_iter(), Some(r), dot(&t)).unwrap()
+        );
+        assert_eq!(fold(&t, s), rows.map(|g| low_fold(g, r, s)));
+    }
+
     #[test]
     fn partial_product_uses_zero_suffix() {
         let a = E::new(link::base(8), link::base(-4));

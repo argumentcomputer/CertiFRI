@@ -211,9 +211,15 @@ import CryptixProofs.CertiAkita.QuadPartialAudit
 import CryptixProofs.CertiAkita.QuadLaneAudit
 import CryptixProofs.CertiAkita.QuadFoldAudit
 import CryptixProofs.CertiAkita.QuadSuccessorAudit
+import CryptixProofs.CertiAkita.DirectAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
+
+`Direct.Reduction.checkEnv_exact` connects the full-width native statement
+and selected front end to two range stages, public product weights
+and a pending p275² opening. The older bounds below apply to their
+respective profiles. Transferring them to the direct verifier is open.
 
 `QuadSuccessor.Radix16.Fusion.Game.reduction` reduces the remaining
 linear equations and terminal claims to one product argument and

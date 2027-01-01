@@ -1,0 +1,17 @@
+[package]
+name = "certi-akita-direct"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.1"
+publish = false
+
+[workspace]
+
+[dependencies]
+akita-params = { path = "../../../akita/crates/akita-params", default-features = false, features = ["transcript-blake2b"] }
+akita-types = { path = "../../../akita/crates/akita-types", default-features = false, features = ["transcript-blake2b"] }
+akita-error = { path = "../../../akita/crates/akita-error" }
+jolt-field = { git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = ["asm", "solinas"] }
+blake2b_simd = "1"
+rayon = "1"
+num-bigint = { version = "0.5", default-features = false }

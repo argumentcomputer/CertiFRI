@@ -186,6 +186,26 @@ fn update(claim: E, coeffs: &[E], x: E) -> E {
     coeffs[0] + x * (c1 + x * coeffs[1..].iter().rev().fold(zero(), |acc, &c| c + x * acc))
 }
 
+// Halve each stripe in place before sliding the surviving prefixes
+// together. This keeps the original table as the only large allocation.
+fn fold_in_place(rows: &mut Vec<Row>, x: E) {
+    const STRIPE: usize = 32768;
+    let n = rows.len();
+    rows.par_chunks_mut(STRIPE).for_each(|stripe| {
+        for i in 0..stripe.len().div_ceil(2) {
+            let a = stripe[2 * i];
+            let b = stripe.get(2 * i + 1).copied().unwrap_or([zero(); WIDTH]);
+            stripe[i] = std::array::from_fn(|j| a[j] + x * (b[j] - a[j]));
+        }
+    });
+    for start in (STRIPE..n).step_by(STRIPE) {
+        let count = (n - start).min(STRIPE).div_ceil(2);
+        rows.copy_within(start..start + count, start / 2);
+    }
+    rows.truncate(n.div_ceil(2));
+}
+
+#[cfg(test)]
 fn fold(rows: &[Row], x: E) -> Vec<Row> {
     rows.par_chunks(2)
         .map(|pair| {
@@ -285,8 +305,8 @@ impl Transcript<'_> {
             let x = self.draw(phase, tau, &initial, beta, claim, &point, &encode(&coeff)?)?;
             claim = update(claim, &coeff, x);
             eq *= t * x + (one() - t) * (one() - x);
-            if let Some(table) = rows {
-                rows = Some(fold(&table, x));
+            if let Some(table) = &mut rows {
+                fold_in_place(table, x);
             }
             point.push(x);
         }
@@ -317,6 +337,7 @@ fn run(
     src: Option<&[i16]>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let (width, n) = match nv {
+        28 => (512, 25),
         30 => (1024, 26),
         32 => (2048, 27),
         _ => return Err("unsupported sum-check profile".into()),
@@ -405,6 +426,18 @@ mod tests {
             F::from_u64((11 * i + 7) as u64),
             F::from_u64((23 * i + 5) as u64),
         )
+    }
+
+    #[test]
+    fn compaction_is_exact_over_stripe_boundaries() {
+        let mut v: Vec<_> = (0..65539).map(|i| [val(i); WIDTH]).collect();
+        let mut t = v.clone();
+        while t.len() > 1 {
+            let x = val(t.len());
+            t = fold(&t, x);
+            fold_in_place(&mut v, x);
+            assert_eq!(t, v);
+        }
     }
 
     #[test]

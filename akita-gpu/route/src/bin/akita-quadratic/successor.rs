@@ -27,6 +27,7 @@ pub(super) struct Trial {
 
 fn positions(width: usize) -> Result<usize> {
     match width {
+        512 => Ok(128),
         1024 => Ok(256),
         2048 => Ok(512),
         _ => Err("unsupported p275 successor profile".into()),

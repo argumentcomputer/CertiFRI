@@ -1,0 +1,306 @@
+//! Interoperability vectors. No authorization or arithmetic proof is produced.
+//! Statement and VK labels are from the public release fixture set.
+//! The column stream, arithmetic length and transcript below are synthetic.
+use certi_akita_direct::reduction;
+use certi_akita_direct::{
+    commit, evaluate, lane, prepare_opening, wire::leaf, Digest, Input, OpeningRequestV1, Profile,
+    Result, E, F, Q,
+};
+use jolt_field::Ring;
+use std::{fs, path::Path, time::Instant};
+
+const CASES: [(&str, Profile, usize, usize); 6] = [
+    ("base-a", Profile::A26, 14336, 122803712),
+    ("arithmetic-a", Profile::A27, 14368, 133250048),
+    ("containers-a", Profile::A27, 14368, 185680384),
+    ("base-c", Profile::C30, 17344, 950237184),
+    ("leaf-a", Profile::A26, 14336, 120556032),
+    ("leaf-c", Profile::C30, 17344, 922058240),
+];
+
+fn fixture_key(a: Profile) -> Digest {
+    // These pins select a fixture role only. Production selects its own trusted key.
+    let raw=match a{
+        Profile::C30=>"25061fbadd208cde64a0ed9ee81698f2a80986672179f8800134775e144c7a753d56290697b4a8c0be231de05c7c43bab675e589fc1f5af81b2ecdf015503bb1",
+        _=>"e209df0207e6dae90404d94889a26f2e2ce937fd8f5b515f45214614d760b085d6b753b9b619e85b139d9ca5c0001dd27b1dea24b2a835a4391868164eeffe2d",
+    };
+    std::array::from_fn(|i| u8::from_str_radix(&raw[2 * i..2 * i + 2], 16).unwrap())
+}
+
+fn check(
+    a: Profile,
+    source: &Path,
+    dir: &Path,
+    arith: usize,
+    old_live: usize,
+    mode: &str,
+) -> Result<()> {
+    let read = |name: &str| fs::read(source.join(name));
+    let statement = read("statement")?;
+    let expected: Digest = read("statement.digest64")?.as_slice().try_into()?;
+    let claims = read("claims")?;
+    let claim = leaf(&statement, &expected, &claims)?;
+    let vk_auth = fixture_key(a);
+    assert_eq!(claim.as_slice(), read("claim.digest64")?);
+    assert_eq!(vk_auth.as_slice(), read("vk_auth.digest64")?);
+    let heights = read("heights")?;
+    assert_eq!(heights.len(), a.heights());
+    assert_eq!(read("arithmetic")?.len(), arith);
+    let stock = read("request")?;
+    let tag = match a {
+        Profile::A26 => b"IXALFA01",
+        Profile::A27 => b"IXALFA02",
+        Profile::C30 => b"IXALFC01",
+    };
+    assert_eq!(stock.len(), 360 + 16 * (a.nv() + 1));
+    assert_eq!(&stock[..8], b"IXOPREQ1");
+    assert_eq!(&stock[8..16], tag);
+    assert_eq!(stock[16..20], [1, a.nv() as u8, a.rank(), a.lookup()]);
+    assert_eq!(stock[20..24], (a.heights() as u32).to_le_bytes());
+    assert_eq!(stock[24..28], (arith as u32).to_le_bytes());
+    assert_eq!(stock[28..36], (old_live as u64).to_le_bytes());
+    assert_eq!(stock[36..40], [0; 4]);
+    assert_eq!(stock[40..104], expected);
+    assert_eq!(stock[104..168], vk_auth);
+    assert_eq!(stock[168..232], claim);
+    assert_eq!(
+        stock[232..],
+        [
+            read("root")?,
+            read("point")?,
+            read("session")?,
+            read("value")?
+        ]
+        .concat()
+    );
+    if mode == "--handoff" {
+        // Public arithmetic output shared by the native team. The independent
+        // expected bindings and shape come from the separate v1 set.
+        let get = |name: &str| fs::read(dir.join(name));
+        assert_eq!(statement, get("statement")?);
+        assert_eq!(heights, get("heights")?);
+        let context = read("context")?;
+        assert_eq!(context, get("context")?);
+        let arithmetic = get("arithmetic")?;
+        assert_eq!(arithmetic.len(), arith * 2);
+        for limb in arithmetic.chunks_exact(16) {
+            assert!(u128::from_le_bytes(limb.try_into()?) < Q);
+        }
+        let x = Input {
+            profile: a,
+            live: old_live,
+            arithmetic_size: arithmetic.len(),
+            statement: expected,
+            vk_auth,
+            claim,
+            context,
+        };
+        assert_eq!(x.prefix()?.as_slice(), get("prefix")?);
+        let cm = get("cm")?.as_slice().try_into()?;
+        let op = get("opening")?.as_slice().try_into()?;
+        assert_eq!(x.root(&cm)?.as_slice(), get("root")?);
+        let q = x.parse_fixture(&cm, &get("request")?)?;
+        assert!(x.parse_fixture(&cm, &stock).is_err());
+        let seed = q.fold_seed(&x, &op)?;
+        assert_eq!(seed.as_slice(), get("fold-seed")?);
+        let subtotal = a.heights() + arithmetic.len() + 256 + reduction::size(a);
+        println!("{a:?} real handoff nv={} live={old_live} arithmetic={} subtotal={subtotal} full proof pending",a.nv(),arithmetic.len());
+        if dir.join("reduction.bin").exists() {
+            let proof = get("reduction.bin")?;
+            assert_eq!(proof[..256], op);
+            let p = reduction::replay(&x, &cm, &q, &proof)?;
+            assert_eq!(p.bytes()?, get("pending.bin")?);
+            println!(
+                "matched handoff reduction with {} pending variables",
+                p.point.len()
+            );
+        }
+        return Ok(());
+    }
+    let n = a.width() * 1024 + 3;
+    let mut words = vec![0u128; n];
+    for (i, z) in [
+        (0, 1),
+        (3, Q - 1),
+        (1023, 1 << 123),
+        (1024, Q / 2),
+        (n - 1, Q - 2),
+    ] {
+        words[i] = z;
+    }
+    let x = Input {
+        profile: a,
+        live: n,
+        arithmetic_size: 2 * arith,
+        statement: expected,
+        vk_auth,
+        claim,
+        context: [b"Ix.Akita.Direct.TestV1".as_slice(), &heights].concat(),
+    };
+    let start = Instant::now();
+    let (cm, root) = commit(&x, words.iter().copied())?;
+    let elapsed = start.elapsed();
+    let point: Vec<E> = (0..a.nv())
+        .map(|i| E::new(F::from_u64(i as u64 + 3), F::from_u64(7)))
+        .collect();
+    let value = evaluate(&x, &point, words.iter().copied())?;
+    let session = *blake2b_simd::Params::new()
+        .hash_length(64)
+        .personal(b"IX.Akita.KAT0001")
+        .hash(&root)
+        .as_array();
+    let q = OpeningRequestV1 {
+        root,
+        point,
+        session,
+        value,
+    };
+    let raw = q.encode(&x)?;
+    assert_eq!(x.parse_fixture(&cm, &raw)?, q);
+    let time = Instant::now();
+    let (op, seed) = prepare_opening(&x, &cm, &q, words.iter().copied())?;
+    let opening_time = time.elapsed();
+    let mut lanes = Vec::with_capacity(256 * a.width());
+    for i in 0..a.width() {
+        let v = lane(&seed, i)?;
+        assert_eq!(v.iter().filter(|&&x| x != 0).count(), 64);
+        lanes.extend(v.map(|s| s as u8));
+    }
+    // Independent negative controls for the wire reader and for transcript binding.
+    let rejects = |b: &[u8]| x.parse_fixture(&cm, b).is_err();
+    assert!(rejects(&stock) && rejects(&raw[1..]) && rejects(&[&raw[..], &[0]].concat()));
+    let mut widened = stock.clone();
+    widened.resize(raw.len(), 0);
+    assert!(rejects(&widened));
+    for i in 0..296 {
+        let mut bad = raw.clone();
+        bad[i] ^= 1;
+        assert!(rejects(&bad));
+    }
+    for at in (296..296 + 32 * a.nv())
+        .step_by(16)
+        .chain([raw.len() - 32, raw.len() - 16])
+    {
+        let mut bad = raw.clone();
+        bad[at..at + 16].copy_from_slice(&Q.to_le_bytes());
+        assert!(rejects(&bad));
+    }
+    for i in [
+        296,
+        296 + 16,
+        raw.len() - 96,
+        raw.len() - 33,
+        raw.len() - 32,
+        raw.len() - 16,
+    ] {
+        let mut alt = raw.clone();
+        alt[i] ^= 1;
+        let other = x.parse_fixture(&cm, &alt)?;
+        assert_ne!(other, q);
+        assert_ne!(other.fold_seed(&x, &op)?, seed);
+    }
+    let mut wrong = x.clone();
+    wrong.context[0] ^= 1;
+    assert!(wrong.parse_fixture(&cm, &raw).is_err());
+    let mut bad = cm;
+    bad[..16].copy_from_slice(&Q.to_le_bytes());
+    assert!(x.parse_fixture(&bad, &raw).is_err());
+    for i in 0..16 {
+        for j in [0, 4] {
+            let mut b = claims.clone();
+            b[32 + i * 8 + j] ^= 1;
+            assert!(leaf(&statement, &expected, &b).is_err());
+        }
+    }
+    fs::create_dir_all(dir)?;
+    for (file, bytes) in [
+        ("cm.bin", &cm[..]),
+        ("root.bin", &root),
+        ("v1.bin", &raw),
+        ("opening.bin", &op),
+        ("fold-seed.bin", &seed),
+        ("lanes.bin", &lanes),
+        ("context.bin", &x.context),
+    ] {
+        fs::write(dir.join(file), bytes)?;
+    }
+    println!(
+        "{a:?} nv={} bytes={} live={n} commit={elapsed:.3?} prepare={opening_time:.3?} lanes={} OK",
+        a.nv(),
+        raw.len(),
+        a.width()
+    );
+    if !mode.is_empty() {
+        let file = dir.join("reduction.bin");
+        let reduction = match mode {
+            "--reduce" => {
+                let out = reduction::prove(&x, &cm, &q, &op, words.iter().copied())?;
+                fs::write(&file, &out)?;
+                out
+            }
+            "--replay" => fs::read(&file)?,
+            _ => return Err("expected --reduce or --replay".into()),
+        };
+        let pending = reduction::replay(&x, &cm, &q, &reduction)?;
+        let wire = pending.bytes()?;
+        let next = dir.join("pending.bin");
+        if mode == "--reduce" {
+            fs::write(&next, &wire)?;
+        }
+        assert_eq!(wire, fs::read(&next)?);
+        let r = reduction.len();
+        assert!(reduction::replay(&x, &cm, &q, &reduction[..r - 1]).is_err());
+        assert!(reduction::replay(&x, &cm, &q, &[&reduction[..], &[0]].concat()).is_err());
+        for i in [
+            0,
+            256,
+            264,
+            520,
+            520 + 4 * (a.width().ilog2() as usize + 16),
+            r - 33,
+            r - 1,
+        ] {
+            let mut bad = reduction.clone();
+            bad[i] ^= 1;
+            assert!(reduction::replay(&x, &cm, &q, &bad).is_err());
+        }
+        let mut bad = q.clone();
+        bad.session[63] ^= 1;
+        assert!(reduction::replay(&x, &cm, &bad, &reduction).is_err());
+        println!(
+            "direct prefix bytes={r} pending nv={} opening still required",
+            pending.point.len()
+        );
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let argv: Vec<_> = std::env::args_os().collect();
+    if !matches!(argv.len(), 3 | 5) {
+        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff CASE]".into());
+    }
+    let mode = if argv.len() == 5 {
+        argv[3].to_str().ok_or("invalid operation")?
+    } else {
+        ""
+    };
+    if argv.len() == 5 && !CASES.iter().any(|c| argv[4] == c.0) {
+        return Err("unknown case".into());
+    }
+    for (name, profile, arith, old_live) in CASES {
+        if argv.len() == 5 && argv[4] != name {
+            continue;
+        }
+        println!("fixture {name}");
+        check(
+            profile,
+            &Path::new(&argv[1]).join("v1").join(name),
+            &Path::new(&argv[2]).join(name),
+            arith,
+            old_live,
+            mode,
+        )?;
+    }
+    Ok(())
+}

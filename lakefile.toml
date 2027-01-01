@@ -58,3 +58,9 @@ root = "CheckAkitaAirWork"
 name = "akita-first-fold"
 srcDir = "scripts"
 root = "CheckAkitaFirstFold"
+
+# Public direct Aiur interchange and pending p275 reduction fixture replay.
+[[lean_exe]]
+name = "akita-direct-check"
+srcDir = "scripts"
+root = "CheckDirectOpening"

@@ -121,7 +121,7 @@ impl Weights {
         pending: &[u8],
     ) -> Result<Self> {
         let width = challenges.len();
-        if !matches!(width, 1024 | 2048) {
+        if !matches!(width, 512 | 1024 | 2048) {
             return Err("unexpected fusion width".into());
         }
         let log = width.ilog2() as usize;

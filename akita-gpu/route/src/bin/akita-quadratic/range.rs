@@ -10,6 +10,7 @@ const VERSION: &[u8; 8] = b"IxQR1601";
 
 fn size(nv: usize, packet: [&[u8]; 4]) -> Result<(usize, usize)> {
     let n = match nv {
+        28 => 25,
         30 => 26,
         32 => 27,
         _ => return Err("unsupported range profile".into()),

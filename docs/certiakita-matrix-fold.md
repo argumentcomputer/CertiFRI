@@ -242,10 +242,12 @@ covers the four sections. The expected output and key are external
 public inputs. The caller must compare the expected digest to the
 application's intended claim.
 
-The single-input build uses local Ix commit
-`bcf114b77bf3cf18b485f586d1774302f7b691fb`. The initial closure
-comparison used `b0a8e7e2f34aaae2bceed082948a23575407c5f5`. It keeps the same manifest
-bytes. The entry-index parser has a proof of equality to
+The single-input export uses local Ix commit
+`bcf114b77bf3cf18b485f586d1774302f7b691fb`. For the compiler replay
+use `06c28ed7b4e919d43d3f103eb842fd96d70a2a55` on the same isolated
+branch with the original binary input. The initial closure comparison
+used `b0a8e7e2f34aaae2bceed082948a23575407c5f5`. All three keep the
+same manifest bytes. The entry-index parser has a proof of equality to
 `String.toNat?`. Splitting the long literal across constants and
 moving two fixed lists out of the parser reduces the largest
 first-pass ANF definition from 16,882 nodes to 13,522, below the
@@ -326,9 +328,29 @@ stopped at the verified array layout check in
 rt: rc.lower: verified array layout check declined: the natRep binding x2 := natToLimbs of f8 is not a packed 64-bit limb array
 ```
 
-The run produced neither `request.elf` nor `proof.cert`. Trace where
-the compiler loses the packed limb layout before retrying `--compile`.
-Keep the layout check enabled.
+That build ended before producing an ELF or a certificate.
+
+### Replaying the array layout check
+
+The diagnostic names `IxCC.NatEntry.add` because the fallback layout
+boxes its limb array. The preceding shape inference had **14** failing
+arithmetic functions. Traversing the call graph from the verifier and
+from the 14 Nat library roots found one shared recursive worker,
+`Array.appendCore.loop`. It copied array slices in both paths. Their
+element layouts differ after type erasure.
+
+Ix `06c28ed7b4` lets the existing P4 specialization step preserve
+every parameter when copying a worker. The producer tries this when
+ordinary specialization fails to separate the two groups. An
+all-false mask now explicitly asks for a copy. Rechecking a certificate
+that uses this operation requires the updated compiler. The standard
+arity, work, shape and array layout checks remain enabled.
+
+On the same `bin.ixe`, the first-order program grew from 1,109 to
+1,110 globals. Work after closure conversion was 1,956,328,497 units,
+followed by 1,717,514,927 after optimization. The lowered program
+contained 1,226 functions. The two groups shared zero functions,
+and **all array layouts passed**.
 
 To measure a binary export, run
 
@@ -336,8 +358,28 @@ To measure a binary export, run
 bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --measure
 ```
 
-Exit zero from the diagnostic indicates that the survey ran.
+Exit zero from the diagnostic indicates that the survey ran. Check
+the reported shared function count, shape and layout results.
 Only the independent Route D consumer checks a shipped executable.
+
+The isolated Ix checks covered full-arity and fixed-but-dynamic
+arguments, certificate encoding and replay, call graph separation,
+and malformed masks. The closure optimization suite passed 116
+assertions. Separate runs of 1,000 generated programs and 300
+closure-conversion cases passed. Strict kernel replay checked the
+specialization proof modules and `IxCCCorrect.Ep1Bridge.CellsShipped`.
+The rebuilt Route D consumer returned 5 on the original closure pair
+and 3 on each of the four individual pin changes. The four original
+addresses came from the producer and still require independent review.
+
+The wider Ix checks still have separate failures on this branch.
+The unchanged IxON reader rejects all ten K1 fixtures before the
+ANF tests can use them. The trust ledger disagrees with 73 tracked
+files both before and after the change. Only the three files edited
+for specialization received new pins. The proof bridge builds with
+eight deprecation warnings across `WordTernary` and `RootCheckExt`,
+so the full warnings-as-errors build fails. The changed Lean files
+passed their individual warnings-as-errors checks.
 
 ## Remaining work
 

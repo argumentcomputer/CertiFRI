@@ -5,13 +5,40 @@ import IxCC.Recheck.NatCells
 
 This CPU diagnostic uses the real IxCC front end and measures the
 programs before and after converting residual closures to first-order
-functions. It only reports sizes. An exit code of zero means the
-survey ran and makes no claim about admission or code generation.
+functions. It reports the call graph shared with the Nat library
+and checks the inferred array layout of the dictionary candidate.
+An exit code of zero means the survey ran and makes no claim about
+admission or code generation.
 -/
 
 open IxCC IxCC.Recheck
 open IxCC.Anf
 set_option autoImplicit false
+
+private def origin : Key.GKey → Option Nat
+  | .spec k _ | .worker k _ | .entry k _ | .lam k _ => origin k
+  | .const c _ | .byName c _ | .recStar c _ => some c
+  | _ => none
+
+private def reportLayout (F : Fir.Program) (nUser : Nat) (name : Key.GKey → String) :
+    IO Unit := do
+  let lib := F.exports.drop nUser
+  let userReach := Cfg.Rc.NatCells.reachFrom F (F.exports.take nUser)
+  let libReach := Cfg.Rc.NatCells.reachFrom F lib
+  let shared := F.funs.toList.filter fun (f, _) => userReach.contains f && libReach.contains f
+  IO.println s!"fir functions={F.size} userRoots={nUser} libraryRoots={lib.length} shared={shared.length}"
+  for (f, fd) in shared.take 12 do
+    IO.println s!"  shared f{f} {name fd.key}"
+  let (sc, ok) := Fir.ShapeInfer.runCells F
+  let candidate := Cfg.Rc.Raw.demote F (Cfg.Rc.Raw.layoutOfCert F sc)
+  let tbl := Fir.ShapeInfer.allBoxedTable sc
+  let bad := F.funs.toList.countP fun (f, fd) => !Cfg.Rc.Raw.funCertOk F sc tbl f fd
+  let layout := Cfg.Rc.Raw.arrLayoutOk F candidate
+  IO.println s!"cells shapes={ok} layout={layout} rejectedFunctions={bad}"
+  unless ok && layout do
+    let chosen := Cfg.Rc.ArrayNative.verifiedArrLayoutCells F
+    if Cfg.Rc.Raw.arrLayoutOk F chosen then IO.println "checked fallback layout"
+    else IO.println (Cfg.Rc.Raw.arrLayoutRefusal F chosen)
 
 private def summarize (label : String) (prog : Anf.Program) : IO Unit := do
   let mut tasks := #[]
@@ -51,6 +78,12 @@ def main (args : List String) : IO UInt32 := do
   let (lam,_) ← IO.ofExcept ((Lam.erase ps.src ps.checked).mapError (Err.ofErase · |>.message))
   let p ← IO.ofExcept (Anf.Pipeline.checkLamNodes lam >>= Anf.convert)
   let names ← IO.ofExcept (Src.AutoHints.extractNamedMap input.env)
+  let name := fun key =>
+    match origin key with
+    | some c =>
+      let addr := ps.src.addr c
+      ((names.toList.find? fun (x : String × IxCC.Ixon.Address) => x.2 == addr).map Prod.fst).getD (toString addr)
+    | none => "<other>"
   let mut total := 0
   let mut largest := 0
   IO.println "global name nodes depth (large functions)"
@@ -58,12 +91,7 @@ def main (args : List String) : IO UInt32 := do
     let n := gd.body.nodesUpTo 2097152
     let d := gd.body.depthUpTo 1048576 2097152
     if n > 6000 || d > 2000 then
-      let sym := match gd.key with
-        | .const c _ | .byName c _ | .recStar c _ =>
-          let addr := ps.src.addr c
-          ((names.toList.find? fun (x : String × IxCC.Ixon.Address) => x.2 == addr).map Prod.fst).getD (toString addr)
-        | _ => "<other>"
-      IO.println s!"{i} {sym} {n} {d}"
+      IO.println s!"{i} {name gd.key} {n} {d}"
     total := total + n
     largest := max largest n
   IO.println s!"globals={p.size} total={total} max={largest} maxGlobalNodes={Anf.maxGlobalNodes} maxProgramNodes={Anf.maxProgramNodes}"
@@ -95,6 +123,11 @@ def main (args : List String) : IO UInt32 := do
         | .ok q => summarize "closures" q
     if let some post := trace.postOut then summarize "post" post
     match Recheck.produceClosures ps.src trace cap with
-    | .ok _ => IO.println "dict/closure ok"
+    | .ok (anf, _) =>
+      IO.println "dict/closure ok"
+      let raw ← IO.ofExcept ((Fir.lowerArr anf).mapError (·.render))
+      let optimized := Own.Plain.FirOpt.runRaw cfg.copyGate raw
+      let boxed := Cfg.Rc.NatCells.Box.run optimized
+      reportLayout (Own.Plain.plainLowerFir boxed) lib.nUser name
     | .error e => IO.println s!"dict/closure {e.code} {e.message}"
   return 0

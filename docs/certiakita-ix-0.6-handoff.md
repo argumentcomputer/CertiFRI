@@ -167,7 +167,17 @@ exact ELF can certify an executable.
 On `bcf114b77b` all four changed pins were rejected. The native build
 stopped at the [verified array layout check](certiakita-matrix-fold.md#verification-results)
 for the `natToLimbs` binding `f8.x2`. The function and variable numbers
-are specific to the matrix export. No executable was produced.
+are specific to the matrix export.
+
+The [compiler replay](certiakita-matrix-fold.md#replaying-the-array-layout-check)
+found one recursive worker shared between the verifier and the Nat
+library after type erasure. Ix `06c28ed7b4` separates the two uses of
+`Array.appendCore.loop` with a full-arity P4 specialization. On the
+same binary input the shared count fell to zero and all 14 failing
+arithmetic layouts passed. If a 0.6 target reports a similar error,
+inspect the call graph from the program roots and the Nat roots
+before changing the array checker. The compiler change affects
+specialization replay and lives on the isolated 0.7 branch.
 
 ## What the 0.6 session can return now
 

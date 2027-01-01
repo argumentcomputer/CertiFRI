@@ -498,43 +498,48 @@ info: @Cryptix.CertiAkita.LinkShapeCheck.replay_outcome : ∀ {H : Cryptix.Certi
 #check @Cryptix.CertiAkita.LinkShapeCheck.replay_outcome
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.selected : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t → t.nv = 30 ∨ t.nv = 32
+info: @Cryptix.CertiAkita.LinkShapeCheck.selected : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins → t.nv = 30 ∨ t.nv = 32
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkShapeCheck.selected
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.point_size : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t → t.point.size = t.nv
+info: @Cryptix.CertiAkita.LinkShapeCheck.point_size : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins → t.point.size = t.nv
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkShapeCheck.point_size
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.moments_bounded : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkShapeCheck.moments_bounded : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     Cryptix.CertiAkita.LinkLift.Bounded (Cryptix.CertiAkita.LinkLift.unflatten t.moments)
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkShapeCheck.moments_bounded
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.report_bound : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkShapeCheck.report_bound : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     ∀ (i : Fin 704), (Cryptix.CertiAkita.LinkKernel.reports t i).natAbs ≤ 2 ^ 83
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkShapeCheck.report_bound
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.initial_receipt : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkShapeCheck.initial_receipt : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     Cryptix.CertiAkita.Fp128.Ext.scalar (Cryptix.CertiAkita.LinkKernel.initial t) =
       Cryptix.CertiAkita.LinkKernel.claim t
 -/
@@ -542,19 +547,20 @@ info: @Cryptix.CertiAkita.LinkShapeCheck.initial_receipt : ∀ {H : Cryptix.Cert
 #check @Cryptix.CertiAkita.LinkShapeCheck.initial_receipt
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.final_iff : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  {last : Cryptix.CertiAkita.Fp128.F},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkShapeCheck.final_iff : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} {last : Cryptix.CertiAkita.Fp128.F},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     (Cryptix.CertiAkita.LinkKernel.final? t = some last ↔ Cryptix.CertiAkita.LinkKernel.Replay nv t last)
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkShapeCheck.final_iff
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.check_model : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkShapeCheck.check_model : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     ∀ (a : Cryptix.CertiAkita.LinkAxis.Axes) (v : Cryptix.CertiAkita.Fp128.F),
       Cryptix.CertiAkita.LinkKernel.check t a v = true ↔
         ∃ y weight,
@@ -567,11 +573,11 @@ info: @Cryptix.CertiAkita.LinkShapeCheck.check_model : ∀ {H : Cryptix.CertiAki
 #check @Cryptix.CertiAkita.LinkShapeCheck.check_model
 
 /--
-info: @Cryptix.CertiAkita.LinkShapeCheck.endpoint : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  {value : Cryptix.CertiAkita.Fp128.F} {o : Cryptix.CertiWHIR.Hop4Air.OuterAirTransparentResult}
-  {a : Cryptix.CertiAkita.LinkAxis.Axes},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkShapeCheck.endpoint : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} {value : Cryptix.CertiAkita.Fp128.F}
+  {o : Cryptix.CertiWHIR.Hop4Air.OuterAirTransparentResult} {a : Cryptix.CertiAkita.LinkAxis.Axes},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     Cryptix.CertiAkita.LinkAxis.Receipt t o a →
       Cryptix.CertiAkita.LinkKernel.check t a value = true →
         ∀ (X : Cryptix.CertiAkita.LinkCombined.Matrix t),

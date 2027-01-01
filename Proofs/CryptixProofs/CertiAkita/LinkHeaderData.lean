@@ -30,16 +30,17 @@ theorem header_size (s : Seed) (b : Bind) : (header s b).size = LinkWire.roundsS
 
 /-- Reconstruct the public prefix without inspecting any round body or
 calling the oracle again. The caller selects the profile dimension. -/
-def parse? (nv : ℕ) (s : Seed) (b : Bind) (d : Digest64) : Option Transcript := do
+def parse? (nv : ℕ) (s : Seed) (b : Bind) (d : Digest64)
+    (coins : LinkGame.Fields := LinkGame.nativeFields) : Option Transcript := do
   let wire := header s b
   let seed := toP3Digest b.seed
   let state0 := toP3Digest d
-  let gold ← (List.range componentCount).mapM (LinkWire.gold? seed)
+  let gold ← (List.range componentCount).mapM (coins.gold seed)
   let reports ← (List.range reportCount).mapM (LinkWire.report? wire)
   let moments ← (List.range (componentCount*momentCount)).mapM (LinkWire.moment? wire)
-  let r ← LinkWire.draw? state0 0
-  let t ← LinkWire.draw? state0 1
-  let w ← LinkWire.draw? state0 2
+  let r ← coins.draw state0 0
+  let t ← coins.draw state0 1
+  let w ← coins.draw state0 2
   return ⟨nv,s.nonce.val,reports.toArray,moments.toArray,seed,gold.toArray,state0,r,t,w,
     #[],#[],state0,state0⟩
 

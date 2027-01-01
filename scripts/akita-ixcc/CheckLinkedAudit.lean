@@ -159,6 +159,69 @@ fun m key d =>
 #print Ix.Cert.Akita.Wide.LinkedCertificate.SumcheckBound
 
 /--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.channel : Cryptix.CertiAkita.LinkPath.Hash →
+  Ix.Cert.Akita.Wide.Machine →
+    ByteArray →
+      ByteArray →
+        Cryptix.CertiAkita.LinkCheck.Packet →
+          Cryptix.CertiAkita.WideAir.Obligations →
+            Cryptix.CertiAkita.LinkWire.Transcript → Cryptix.CertiAkita.Book.Checked → Prop :=
+fun H m key d b o t c =>
+  ∃ x,
+    Ix.Cert.Akita.Wide.statement? m key d = some x ∧
+      Cryptix.CertiAkita.LinkCoin.Accept H Cryptix.CertiWHIR.blake2bWhirOracle x b o t c
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.channel
+
+/--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.channel_failure : Ix.Cert.Akita.Wide.Machine →
+  ByteArray →
+    ByteArray →
+      Cryptix.CertiAkita.LinkPath.Source →
+        Cryptix.CertiAkita.LinkCheck.Packet → Cryptix.CertiAkita.LinkPath.Hash → Prop :=
+fun m key d X b H =>
+  ∃ o t c, Ix.Cert.Akita.Wide.LinkedCertificate.channel H m key d b o t c ∧ ¬Cryptix.CertiAkita.LinkPath.Correct X o t
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.channel_failure
+
+/--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.channel_opening : Ix.Cert.Akita.Wide.Machine →
+  ByteArray →
+    ByteArray →
+      Cryptix.CertiAkita.LinkPath.Source →
+        Cryptix.CertiAkita.LinkCheck.Packet → Cryptix.CertiAkita.LinkPath.Hash → Prop :=
+fun m key d X b H =>
+  ∃ o t c,
+    Ix.Cert.Akita.Wide.LinkedCertificate.channel H m key d b o t c ∧ Cryptix.CertiAkita.LinkPath.OpeningError X o t
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.channel_opening
+
+/--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.ChannelBound : Ix.Cert.Akita.Wide.Machine → ByteArray → ByteArray → Prop :=
+fun m key d =>
+  (∀ (b : Cryptix.CertiAkita.LinkCheck.Packet) (o : Cryptix.CertiAkita.WideAir.Obligations)
+      (t : Cryptix.CertiAkita.LinkWire.Transcript) (c : Cryptix.CertiAkita.Book.Checked),
+      Ix.Cert.Akita.Wide.LinkedCertificate.channel Cryptix.CertiAkita.LinkDigest.blake m key d b o t c ↔
+        Ix.Cert.Akita.Wide.linkedWith Cryptix.CertiWHIR.blake2bWhirOracle m key d b.ctx b.pcs b.air b.link =
+          some (o, t, c)) ∧
+    ∀ {W : Type} [inst : Fintype W] (X : Cryptix.CertiAkita.LinkPath.Source)
+      (pick : W → Cryptix.CertiAkita.LinkCheck.Packet)
+      (C : Cryptix.CertiAkita.Qrom.Prover Cryptix.CertiAkita.LinkDigest.Space Cryptix.CertiBlake2b.Digest64 W) (Q : ℕ),
+      (Cryptix.CertiAkita.Qrom.probability C Cryptix.CertiAkita.Qrom.xor Q fun w =>
+            Ix.Cert.Akita.Wide.LinkedCertificate.channel_failure m key d X (pick w)) ≤
+          (Cryptix.CertiAkita.Qrom.probability C Cryptix.CertiAkita.Qrom.xor Q fun w =>
+              Ix.Cert.Akita.Wide.LinkedCertificate.channel_opening m key d X (pick w)) +
+            Cryptix.CertiAkita.LinkCoin.cost Q ∧
+        (Q + 36 ≤ 2 ^ 64 → Cryptix.CertiAkita.LinkCoin.cost Q ≤ ↑(Q + 36) ^ 2 / 2 ^ 107) ∧
+          (Q + 36 = 2 ^ 64 → 1 < Cryptix.CertiAkita.LinkCoin.cost Q)
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.ChannelBound
+
+/--
 info: Ix.Cert.Akita.Wide.linked_iff : ∀ (H : Cryptix.CertiWHIR.WhirHashOracle) (m : Ix.Cert.Akita.Wide.Machine)
   (key d ctx pcs air link : ByteArray) (o : Cryptix.CertiAkita.WideAir.Obligations)
   (t : Cryptix.CertiAkita.LinkWire.Transcript) (c : Cryptix.CertiAkita.Book.Checked),
@@ -210,6 +273,24 @@ info: @Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound : ∀ {m : Ix.Cert.Ak
 #check @Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound
 
 /--
+info: Ix.Cert.Akita.Wide.LinkedCertificate.specialize_channel : ∀ (m : Ix.Cert.Akita.Wide.Machine) (key d : ByteArray)
+  (b : Cryptix.CertiAkita.LinkCheck.Packet) (o : Cryptix.CertiAkita.WideAir.Obligations)
+  (t : Cryptix.CertiAkita.LinkWire.Transcript) (c : Cryptix.CertiAkita.Book.Checked),
+  Ix.Cert.Akita.Wide.LinkedCertificate.channel Cryptix.CertiAkita.LinkDigest.blake m key d b o t c ↔
+    Ix.Cert.Akita.Wide.linkedWith Cryptix.CertiWHIR.blake2bWhirOracle m key d b.ctx b.pcs b.air b.link = some (o, t, c)
+-/
+#guard_msgs (whitespace := lax) in
+#check @Ix.Cert.Akita.Wide.LinkedCertificate.specialize_channel
+
+/--
+info: @Ix.Cert.Akita.Wide.LinkedCertificate.channel_bound : ∀ {m : Ix.Cert.Akita.Wide.Machine} {key d : ByteArray}
+  {x : Cryptix.CertiAkita.WideAir.Public},
+  Ix.Cert.Akita.Wide.statement? m key d = some x → Ix.Cert.Akita.Wide.LinkedCertificate.ChannelBound m key d
+-/
+#guard_msgs (whitespace := lax) in
+#check @Ix.Cert.Akita.Wide.LinkedCertificate.channel_bound
+
+/--
 info: Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt : ∀ (m : Ix.Cert.Akita.Wide.Machine) (key : ByteArray)
   (i : Ix.Cert.Akita.Wide.LinkedCertificate.Input),
   Ix.Cert.Akita.Wide.checkLinked m key i.outputDigest i.bytes.ctx i.bytes.pcs i.bytes.air i.bytes.link = true →
@@ -220,8 +301,11 @@ info: Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt : ∀ (m : Ix.Cert.Aki
                 i.bytes.air i.bytes.link =
               some (o, t, c) ∧
             Cryptix.CertiAkita.LinkCheck.Receipt Cryptix.CertiWHIR.blake2bWhirOracle x i.bytes o t c ∧
-              Ix.Cert.Akita.Wide.LinkedCertificate.PrefixBound m key i.outputDigest x ∧
-                Ix.Cert.Akita.Wide.LinkedCertificate.SumcheckBound m key i.outputDigest
+              Cryptix.CertiAkita.LinkCoin.Supported Cryptix.CertiAkita.LinkDigest.blake
+                  Cryptix.CertiWHIR.blake2bWhirOracle x i.bytes o t c ∧
+                Ix.Cert.Akita.Wide.LinkedCertificate.PrefixBound m key i.outputDigest x ∧
+                  Ix.Cert.Akita.Wide.LinkedCertificate.SumcheckBound m key i.outputDigest ∧
+                    Ix.Cert.Akita.Wide.LinkedCertificate.ChannelBound m key i.outputDigest
 -/
 #guard_msgs (whitespace := lax) in
 #check @Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt
@@ -255,6 +339,18 @@ info: 'Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound' depends on axioms: [
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound
+
+/--
+info: 'Ix.Cert.Akita.Wide.LinkedCertificate.specialize_channel' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Ix.Cert.Akita.Wide.LinkedCertificate.specialize_channel
+
+/--
+info: 'Ix.Cert.Akita.Wide.LinkedCertificate.channel_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Ix.Cert.Akita.Wide.LinkedCertificate.channel_bound
 
 /--
 info: 'Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt' depends on axioms: [propext, Classical.choice, Quot.sound]

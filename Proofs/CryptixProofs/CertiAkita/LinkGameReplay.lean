@@ -3,10 +3,9 @@ import CryptixProofs.CertiAkita.LinkDigestHead
 /-!
 # Oracle experiment for the packet parser
 
-Only the seed, report-binding and round hashes, and the index-three
-field-draw stream are routed to the supplied full oracle. The public
-Goldilocks challenges, the three index-zero-through-two challenges
-and the session digest retain the verifier's hash functions.
+The four digest families controlling the round path use the supplied
+oracle. The remaining field and session draws can use either the
+concrete functions or a projection of the same ambient oracle.
 -/
 
 noncomputable section
@@ -46,23 +45,30 @@ def round? (H : Full) (wire : ByteArray) (t : Rounds) (i : ℕ) : Option Rounds 
     return ⟨toP3Digest d,t.bodies.push #[c0,c2],t.point.push x⟩
   else none
 
+structure Fields where
+  gold : P3.Digest64 → ℕ → Option P3.Goldilocks
+  draw : P3.Digest64 → ℕ → Option F
+  session : P3.Digest64 → P3.Digest64 → P3.Digest64
+
+def nativeFields : Fields := ⟨LinkWire.gold?,LinkWire.draw?,LinkWire.sessionHash⟩
+
 def replay? (H : Full) (nv : ℕ) (ctx : ByteArray) (root : P3.Digest64)
-    (air wire : ByteArray) : Option Transcript := do
+    (air wire : ByteArray) (coins : Fields := nativeFields) : Option Transcript := do
   guard (nv = 30 ∨ nv = 32)
   guard (LinkWire.validContext ctx && air.size != 0 && wire.size == wireSize nv)
   let nonce ← LinkWire.unsigned? wire 0 4
   guard (nonce < 16)
   let seed ← seed? H ctx root air nonce
-  let gold ← (List.range componentCount).mapM (LinkWire.gold? seed)
+  let gold ← (List.range componentCount).mapM (coins.gold seed)
   let reports ← (List.range reportCount).mapM (LinkWire.report? wire)
   let moments ← (List.range (componentCount*momentCount)).mapM (LinkWire.moment? wire)
   let state0 ← bind? H seed wire
-  let r ← LinkWire.draw? state0 0
-  let s ← LinkWire.draw? state0 1
-  let w ← LinkWire.draw? state0 2
+  let r ← coins.draw state0 0
+  let s ← coins.draw state0 1
+  let w ← coins.draw state0 2
   let rounds ← (List.range nv).foldlM (round? H wire) (Rounds.mk state0 #[] #[])
   return ⟨nv,nonce,reports.toArray,moments.toArray,seed,gold.toArray,state0,r,s,w,
-    rounds.bodies,rounds.point,rounds.state,LinkWire.sessionHash root rounds.state⟩
+    rounds.bodies,rounds.point,rounds.state,coins.session root rounds.state⟩
 
 theorem bind_size {nv : ℕ} {wire : ByteArray} (len : wire.size = wireSize nv) :
     (wire.extract 4 roundsStart).size = 17904 := by

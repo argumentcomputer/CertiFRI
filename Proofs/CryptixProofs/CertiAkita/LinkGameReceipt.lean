@@ -4,9 +4,8 @@ import CryptixProofs.CertiAkita.LinkGameRounds
 # Typed receipt of the oracle-parameterized parser
 
 The two oracle-dependent header values retain their exact labeled
-inputs. Ordinary field reads, the Goldilocks sampler, and the r, s, w
-draws are the same functions as in the concrete parser. Each array
-records the results in the original wire order.
+inputs. The field draws retain their actual inputs, selected
+samplers and original wire order.
 -/
 
 noncomputable section
@@ -21,7 +20,7 @@ open LinkWire (Transcript Rounds roundsStart wireSize reportCount componentCount
 
 
 structure Receipt (H : Full) (nv : ℕ) (ctx : ByteArray) (root : P3.Digest64)
-    (air wire : ByteArray) (t : Transcript) : Prop where
+    (air wire : ByteArray) (t : Transcript) (coins : Fields := nativeFields) : Prop where
   selected : nv = 30 ∨ nv = 32
   nv_eq : t.nv = nv
   ctxSize : ctx.size = 280
@@ -36,15 +35,15 @@ structure Receipt (H : Full) (nv : ℕ) (ctx : ByteArray) (root : P3.Digest64)
   bindSize : (wire.extract 4 roundsStart).size = 17904
   initial : toDigest t.state0 =
     H (.inl (.bind ⟨toDigest t.seed,wire.extract 4 roundsStart,bindSize⟩))
-  gold : (List.range componentCount).mapM (LinkWire.gold? t.seed) = some t.gold.toList
+  gold : (List.range componentCount).mapM (coins.gold t.seed) = some t.gold.toList
   reports : (List.range reportCount).mapM (LinkWire.report? wire) = some t.reports.toList
   moments : (List.range (componentCount*momentCount)).mapM (LinkWire.moment? wire) =
     some t.moments.toList
-  r : LinkWire.draw? t.state0 0 = some t.r
-  s : LinkWire.draw? t.state0 1 = some t.s
-  w : LinkWire.draw? t.state0 2 = some t.w
+  r : coins.draw t.state0 0 = some t.r
+  s : coins.draw t.state0 1 = some t.s
+  w : coins.draw t.state0 2 = some t.w
   rounds : Ordered H wire (toDigest t.state0) nv ⟨t.finalState,t.bodies,t.point⟩
-  session : t.session = LinkWire.sessionHash root t.finalState
+  session : t.session = coins.session root t.finalState
 
 variable {H : Full} {nv : ℕ} {ctx air wire : ByteArray} {root d : P3.Digest64}
     {t : Transcript}
@@ -78,8 +77,8 @@ theorem bind_read {seed : P3.Digest64} (h : bind? H seed wire = some d) :
 attribute [local irreducible] WideAir.hashParts LinkWire.gold? LinkWire.draw? round?
   LinkWire.moment? LinkWire.report? LinkWire.unsigned? seed? bind?
 
-theorem replay_receipt (h : replay? H nv ctx root air wire = some t) :
-    Receipt H nv ctx root air wire t := by
+theorem replay_receipt {coins : Fields} (h : replay? H nv ctx root air wire coins = some t) :
+    Receipt H nv ctx root air wire t coins := by
   obtain ⟨selected,h⟩ := guarded h
   obtain ⟨shape,h⟩ := guarded h
   simp only [LinkWire.validContext,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,

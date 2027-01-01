@@ -1,15 +1,15 @@
 import CheckWideCertificate
-import CheckLinkedSecurity
+import CheckLinkedChannel
+import CryptixProofs.CertiAkita.LinkCoin
 import CryptixProofs.CertiAkita.LinkResult
 
 /-!
 # Public Ix certificate for the linked CPU experiment
 
 The conclusion includes the pinned public statement, complete functional
-verification and conditional column reduction. Two separate quantum
-experiments price the first memory challenges and the linked sumcheck.
-The algebraic sample estimate still requires uniform interactive
-challenges. Full verifier soundness remains open.
+verification and a single-oracle bound on the complete link channel.
+The opening error stays explicit. The first memory challenges are
+priced in a separate experiment. Full verifier soundness remains open.
 -/
 
 set_option autoImplicit false
@@ -62,11 +62,14 @@ theorem linked_receipt (m : Machine) (key : ByteArray) (i : Input)
       linkedWith blake2bWhirOracle m key i.outputDigest i.bytes.ctx i.bytes.pcs
         i.bytes.air i.bytes.link = some (o,t,c) ∧
       LinkCheck.Receipt blake2bWhirOracle x i.bytes o t c ∧
-      PrefixBound m key i.outputDigest x ∧ SumcheckBound m key i.outputDigest := by
+      LinkCoin.Supported LinkDigest.blake blake2bWhirOracle x i.bytes o t c ∧
+      PrefixBound m key i.outputDigest x ∧ SumcheckBound m key i.outputDigest ∧
+      ChannelBound m key i.outputDigest := by
   obtain ⟨o,t,c,x,fixed,prepared,bridge,opened⟩ := (linked_checked ..).mp yes
   have done := (LinkCheck.reduce_iff ..).mpr ⟨prepared,bridge,opened⟩
   exact ⟨x,o,t,c,fixed,Certificate.pinned fixed,
     (linked_iff ..).mpr ⟨x,fixed,prepared,bridge,opened⟩,
-    LinkCheck.receipt done,prefix_bound fixed,sumcheck_bound fixed⟩
+    LinkCheck.receipt done,LinkCoin.supported ((LinkCoin.accept_iff ..).mpr done),
+    prefix_bound fixed,sumcheck_bound fixed,channel_bound fixed⟩
 
 end Ix.Cert.Akita.Wide.LinkedCertificate

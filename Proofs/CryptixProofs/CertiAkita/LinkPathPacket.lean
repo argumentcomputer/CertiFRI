@@ -31,10 +31,10 @@ def select (ctx : ByteArray) (root : Digest64) (air wire : ByteArray) : Input :=
     ⟨⟨ctx,toDigest root,air,⟨nonce,h.2.2.1⟩,h.1,h.2.1⟩,bs,h.2.2.2,coeffs wire⟩
   else fallback
 
-variable {H : Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Digest64}
-    {t : Transcript} (h : LinkGame.Receipt H nv ctx root air wire t)
+variable {coins : LinkGame.Fields} {H : Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Digest64}
+    {t : Transcript} (h : LinkGame.Receipt H nv ctx root air wire t coins)
 
-def chosen (h : LinkGame.Receipt H nv ctx root air wire t) : Input :=
+def chosen (h : LinkGame.Receipt H nv ctx root air wire t coins) : Input :=
   ⟨⟨ctx,toDigest root,air,⟨t.nonce,h.work⟩,h.ctxSize,h.airBound⟩,
     wire.extract 4 LinkWire.roundsStart,h.bindSize,coeffs wire⟩
 

@@ -186,15 +186,16 @@ fun t X Y =>
 #print Cryptix.CertiAkita.LinkPath.target
 
 /--
-info: def Cryptix.CertiAkita.LinkPath.Agrees : {H : Cryptix.CertiAkita.LinkDigest.Full} →
-  {nv : ℕ} →
-    {ctx air wire : ByteArray} →
-      {root : Cryptix.CertiFRI.P3.Digest64} →
-        {t : Cryptix.CertiAkita.LinkWire.Transcript} →
-          Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
-            Cryptix.CertiAkita.LinkPath.Policy →
-              Cryptix.CertiAkita.LinkCombined.Matrix t → Cryptix.CertiAkita.LinkCombined.Matrix t → Prop :=
-fun {H} {nv} {ctx air wire} {root} {t} h L X Y =>
+info: def Cryptix.CertiAkita.LinkPath.Agrees : {coins : Cryptix.CertiAkita.LinkGame.Fields} →
+  {H : Cryptix.CertiAkita.LinkDigest.Full} →
+    {nv : ℕ} →
+      {ctx air wire : ByteArray} →
+        {root : Cryptix.CertiFRI.P3.Digest64} →
+          {t : Cryptix.CertiAkita.LinkWire.Transcript} →
+            Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
+              Cryptix.CertiAkita.LinkPath.Policy →
+                Cryptix.CertiAkita.LinkCombined.Matrix t → Cryptix.CertiAkita.LinkCombined.Matrix t → Prop :=
+fun {coins} {H} {nv} {ctx air wire} {root} {t} h L X Y =>
   L (Cryptix.CertiAkita.LinkPath.chosen h).seed
       { seed := Cryptix.CertiAkita.LinkDigest.toDigest t.seed,
         reports := (Cryptix.CertiAkita.LinkPath.chosen h).reports, size := h.bindSize }
@@ -238,13 +239,14 @@ fun ctx root air wire =>
 #print Cryptix.CertiAkita.LinkPath.select
 
 /--
-info: def Cryptix.CertiAkita.LinkPath.chosen : {H : Cryptix.CertiAkita.LinkDigest.Full} →
-  {nv : ℕ} →
-    {ctx air wire : ByteArray} →
-      {root : Cryptix.CertiFRI.P3.Digest64} →
-        {t : Cryptix.CertiAkita.LinkWire.Transcript} →
-          Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t → Cryptix.CertiAkita.LinkPath.Input :=
-fun {H} {nv} {ctx air wire} {root} {t} h =>
+info: def Cryptix.CertiAkita.LinkPath.chosen : {coins : Cryptix.CertiAkita.LinkGame.Fields} →
+  {H : Cryptix.CertiAkita.LinkDigest.Full} →
+    {nv : ℕ} →
+      {ctx air wire : ByteArray} →
+        {root : Cryptix.CertiFRI.P3.Digest64} →
+          {t : Cryptix.CertiAkita.LinkWire.Transcript} →
+            Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins → Cryptix.CertiAkita.LinkPath.Input :=
+fun {coins} {H} {nv} {ctx air wire} {root} {t} h =>
   {
     seed :=
       { ctx := ctx, root := Cryptix.CertiAkita.LinkDigest.toDigest root, air := air, nonce := ⟨t.nonce, h.work⟩,
@@ -912,10 +914,11 @@ info: Cryptix.CertiAkita.LinkPath.good_plenty : ∀ (p : Cryptix.CertiAkita.Link
 #check @Cryptix.CertiAkita.LinkPath.good_plenty
 
 /--
-info: @Cryptix.CertiAkita.LinkPath.enters : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray}
-  {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  {L : Cryptix.CertiAkita.LinkPath.Policy} {X Y : Cryptix.CertiAkita.LinkCombined.Matrix t}
-  {h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t},
+info: @Cryptix.CertiAkita.LinkPath.enters : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} {L : Cryptix.CertiAkita.LinkPath.Policy}
+  {X Y : Cryptix.CertiAkita.LinkCombined.Matrix t}
+  {h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins},
   Cryptix.CertiAkita.LinkPath.Agrees h L X Y →
     Cryptix.CertiAkita.LinkPath.Before L (Cryptix.CertiAkita.LinkPath.chosen h) H 0
       (Cryptix.CertiAkita.LinkPath.target t X Y)
@@ -925,10 +928,11 @@ info: @Cryptix.CertiAkita.LinkPath.enters : ∀ {H : Cryptix.CertiAkita.LinkDige
 #check @Cryptix.CertiAkita.LinkPath.enters
 
 /--
-info: @Cryptix.CertiAkita.LinkPath.marked : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray}
-  {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  {L : Cryptix.CertiAkita.LinkPath.Policy} {X Y : Cryptix.CertiAkita.LinkCombined.Matrix t}
-  (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t),
+info: @Cryptix.CertiAkita.LinkPath.marked : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} {L : Cryptix.CertiAkita.LinkPath.Policy}
+  {X Y : Cryptix.CertiAkita.LinkCombined.Matrix t}
+  (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins),
   Cryptix.CertiAkita.LinkPath.Agrees h L X Y →
     Cryptix.CertiAkita.LinkCombined.SumcheckMiss t X Y →
       Cryptix.CertiAkita.LinkPath.Marked L (Cryptix.CertiAkita.LinkPath.select ctx root air wire) H
@@ -937,18 +941,18 @@ info: @Cryptix.CertiAkita.LinkPath.marked : ∀ {H : Cryptix.CertiAkita.LinkDige
 #check @Cryptix.CertiAkita.LinkPath.marked
 
 /--
-info: @Cryptix.CertiAkita.LinkPath.select_eq : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray}
-  {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t),
+info: @Cryptix.CertiAkita.LinkPath.select_eq : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins),
   Cryptix.CertiAkita.LinkPath.select ctx root air wire = Cryptix.CertiAkita.LinkPath.chosen h
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkPath.select_eq
 
 /--
-info: @Cryptix.CertiAkita.LinkPath.chosen_seed : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t),
+info: @Cryptix.CertiAkita.LinkPath.chosen_seed : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins),
   Cryptix.CertiAkita.LinkPath.seedHash (Cryptix.CertiAkita.LinkPath.chosen h) H =
     Cryptix.CertiAkita.LinkDigest.toDigest t.seed
 -/
@@ -956,9 +960,10 @@ info: @Cryptix.CertiAkita.LinkPath.chosen_seed : ∀ {H : Cryptix.CertiAkita.Lin
 #check @Cryptix.CertiAkita.LinkPath.chosen_seed
 
 /--
-info: @Cryptix.CertiAkita.LinkPath.chosen_state : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t) (i : ℕ),
+info: @Cryptix.CertiAkita.LinkPath.chosen_state : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins)
+  (i : ℕ),
   Cryptix.CertiAkita.LinkPath.state (Cryptix.CertiAkita.LinkPath.chosen h) H i =
     Cryptix.CertiAkita.LinkGame.stateAt H wire (Cryptix.CertiAkita.LinkDigest.toDigest t.state0) i
 -/
@@ -966,9 +971,9 @@ info: @Cryptix.CertiAkita.LinkPath.chosen_state : ∀ {H : Cryptix.CertiAkita.Li
 #check @Cryptix.CertiAkita.LinkPath.chosen_state
 
 /--
-info: @Cryptix.CertiAkita.LinkPath.aligned : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray}
-  {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t),
+info: @Cryptix.CertiAkita.LinkPath.aligned : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins),
   Cryptix.CertiAkita.LinkPath.Aligned (Cryptix.CertiAkita.LinkPath.chosen h) H 0 t.bodies.toList t.point.toList
 -/
 #guard_msgs (whitespace := lax) in

@@ -21,15 +21,15 @@ open Fp128.Ext (scalar)
 def target (t : Transcript) (X Y : Matrix t) : Target :=
   ⟨t.nv,LinkKernel.initial t,LinkCube.product X Y⟩
 
-variable {H : Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Digest64}
+variable {coins : LinkGame.Fields} {H : Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Digest64}
     {t : Transcript} {L : Policy}
 
-def Agrees (h : LinkGame.Receipt H nv ctx root air wire t) (L : Policy)
+def Agrees (h : LinkGame.Receipt H nv ctx root air wire t coins) (L : Policy)
     (X Y : Matrix t) : Prop :=
   L (chosen h).seed ⟨toDigest t.seed,(chosen h).reports,h.bindSize⟩ (toDigest t.state0) =
     some (target t X Y)
 
-theorem enters {X Y : Matrix t} {h : LinkGame.Receipt H nv ctx root air wire t}
+theorem enters {X Y : Matrix t} {h : LinkGame.Receipt H nv ctx root air wire t coins}
     (matchesPolicy : Agrees h L X Y) :
     Before L (chosen h) H 0 (target t X Y) (beginAt (target t X Y)) := by
   apply starting
@@ -38,7 +38,7 @@ theorem enters {X Y : Matrix t} {h : LinkGame.Receipt H nv ctx root air wire t}
 
 attribute [local irreducible] LinkKernel.initial LinkKernel.claim LinkCube.product
 
-theorem marked {X Y : Matrix t} (h : LinkGame.Receipt H nv ctx root air wire t)
+theorem marked {X Y : Matrix t} (h : LinkGame.Receipt H nv ctx root air wire t coins)
     (matchesPolicy : Agrees h L X Y) (bad : LinkCombined.SumcheckMiss t X Y) :
     Marked L (select ctx root air wire) H := by
   have sel : t.nv = 30 ∨ t.nv = 32 := h.nv_eq.symm ▸ h.selected

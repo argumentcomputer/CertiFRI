@@ -7,8 +7,9 @@ set_option pp.proofs true
 
 /--
 info: structure Cryptix.CertiAkita.LinkGame.Receipt (H : Cryptix.CertiAkita.LinkDigest.Full) (nv : ℕ) (ctx : ByteArray)
-  (root : Cryptix.CertiFRI.P3.Digest64) (air wire : ByteArray) (t : Cryptix.CertiAkita.LinkWire.Transcript) : Prop
-number of parameters: 7
+  (root : Cryptix.CertiFRI.P3.Digest64) (air wire : ByteArray) (t : Cryptix.CertiAkita.LinkWire.Transcript)
+  (coins : Cryptix.CertiAkita.LinkGame.Fields := Cryptix.CertiAkita.LinkGame.nativeFields) : Prop
+number of parameters: 8
 fields:
   Cryptix.CertiAkita.LinkGame.Receipt.selected : nv = 30 ∨ nv = 32
   Cryptix.CertiAkita.LinkGame.Receipt.nv_eq : t.nv = nv
@@ -32,7 +33,7 @@ fields:
           (Cryptix.CertiAkita.LinkDigest.Key.bind
             { seed := Cryptix.CertiAkita.LinkDigest.toDigest t.seed,
               reports := wire.extract 4 Cryptix.CertiAkita.LinkWire.roundsStart, size := ⋯ }))
-  Cryptix.CertiAkita.LinkGame.Receipt.gold : List.mapM (Cryptix.CertiAkita.LinkWire.gold? t.seed)
+  Cryptix.CertiAkita.LinkGame.Receipt.gold : List.mapM (coins.gold t.seed)
         (List.range Cryptix.CertiAkita.LinkWire.componentCount) =
       some t.gold.toList
   Cryptix.CertiAkita.LinkGame.Receipt.reports : List.mapM (Cryptix.CertiAkita.LinkWire.report? wire)
@@ -41,16 +42,17 @@ fields:
   Cryptix.CertiAkita.LinkGame.Receipt.moments : List.mapM (Cryptix.CertiAkita.LinkWire.moment? wire)
         (List.range (Cryptix.CertiAkita.LinkWire.componentCount * Cryptix.CertiAkita.LinkWire.momentCount)) =
       some t.moments.toList
-  Cryptix.CertiAkita.LinkGame.Receipt.r : Cryptix.CertiAkita.LinkWire.draw? t.state0 0 = some t.r
-  Cryptix.CertiAkita.LinkGame.Receipt.s : Cryptix.CertiAkita.LinkWire.draw? t.state0 1 = some t.s
-  Cryptix.CertiAkita.LinkGame.Receipt.w : Cryptix.CertiAkita.LinkWire.draw? t.state0 2 = some t.w
+  Cryptix.CertiAkita.LinkGame.Receipt.r : coins.draw t.state0 0 = some t.r
+  Cryptix.CertiAkita.LinkGame.Receipt.s : coins.draw t.state0 1 = some t.s
+  Cryptix.CertiAkita.LinkGame.Receipt.w : coins.draw t.state0 2 = some t.w
   Cryptix.CertiAkita.LinkGame.Receipt.rounds : Cryptix.CertiAkita.LinkGame.Ordered H wire
       (Cryptix.CertiAkita.LinkDigest.toDigest t.state0) nv
       { state := t.finalState, bodies := t.bodies, point := t.point }
-  Cryptix.CertiAkita.LinkGame.Receipt.session : t.session = Cryptix.CertiAkita.LinkWire.sessionHash root t.finalState
+  Cryptix.CertiAkita.LinkGame.Receipt.session : t.session = coins.session root t.finalState
 constructor:
   Cryptix.CertiAkita.LinkGame.Receipt.mk {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx : ByteArray}
     {root : Cryptix.CertiFRI.P3.Digest64} {air wire : ByteArray} {t : Cryptix.CertiAkita.LinkWire.Transcript}
+    {coins : optParam Cryptix.CertiAkita.LinkGame.Fields Cryptix.CertiAkita.LinkGame.nativeFields}
     (selected : nv = 30 ∨ nv = 32) (nv_eq : t.nv = nv) (ctxSize : ctx.size = 280)
     (context : ctx.extract 0 16 = Cryptix.CertiAkita.LinkWire.contextTag) (nonempty : air.size ≠ 0)
     (airBound : air.size ≤ 2 ^ 20) (length : wire.size = Cryptix.CertiAkita.LinkWire.wireSize nv)
@@ -70,9 +72,7 @@ constructor:
             (Cryptix.CertiAkita.LinkDigest.Key.bind
               { seed := Cryptix.CertiAkita.LinkDigest.toDigest t.seed,
                 reports := wire.extract 4 Cryptix.CertiAkita.LinkWire.roundsStart, size := bindSize })))
-    (gold :
-      List.mapM (Cryptix.CertiAkita.LinkWire.gold? t.seed) (List.range Cryptix.CertiAkita.LinkWire.componentCount) =
-        some t.gold.toList)
+    (gold : List.mapM (coins.gold t.seed) (List.range Cryptix.CertiAkita.LinkWire.componentCount) = some t.gold.toList)
     (reports :
       List.mapM (Cryptix.CertiAkita.LinkWire.report? wire) (List.range Cryptix.CertiAkita.LinkWire.reportCount) =
         some t.reports.toList)
@@ -80,14 +80,12 @@ constructor:
       List.mapM (Cryptix.CertiAkita.LinkWire.moment? wire)
           (List.range (Cryptix.CertiAkita.LinkWire.componentCount * Cryptix.CertiAkita.LinkWire.momentCount)) =
         some t.moments.toList)
-    (r : Cryptix.CertiAkita.LinkWire.draw? t.state0 0 = some t.r)
-    (s : Cryptix.CertiAkita.LinkWire.draw? t.state0 1 = some t.s)
-    (w : Cryptix.CertiAkita.LinkWire.draw? t.state0 2 = some t.w)
+    (r : coins.draw t.state0 0 = some t.r) (s : coins.draw t.state0 1 = some t.s) (w : coins.draw t.state0 2 = some t.w)
     (rounds :
       Cryptix.CertiAkita.LinkGame.Ordered H wire (Cryptix.CertiAkita.LinkDigest.toDigest t.state0) nv
         { state := t.finalState, bodies := t.bodies, point := t.point })
-    (session : t.session = Cryptix.CertiAkita.LinkWire.sessionHash root t.finalState) :
-    Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t
+    (session : t.session = coins.session root t.finalState) :
+    Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.LinkGame.Receipt
@@ -166,10 +164,41 @@ fun H wire t i => do
 #print Cryptix.CertiAkita.LinkGame.round?
 
 /--
+info: structure Cryptix.CertiAkita.LinkGame.Fields : Type
+number of parameters: 0
+fields:
+  Cryptix.CertiAkita.LinkGame.Fields.gold : Cryptix.CertiFRI.P3.Digest64 → ℕ → Option Cryptix.CertiFRI.P3.Goldilocks
+  Cryptix.CertiAkita.LinkGame.Fields.draw : Cryptix.CertiFRI.P3.Digest64 → ℕ → Option Cryptix.CertiAkita.Fp128.F
+  Cryptix.CertiAkita.LinkGame.Fields.session : Cryptix.CertiFRI.P3.Digest64 →
+      Cryptix.CertiFRI.P3.Digest64 → Cryptix.CertiFRI.P3.Digest64
+constructor:
+  Cryptix.CertiAkita.LinkGame.Fields.mk
+    (gold : Cryptix.CertiFRI.P3.Digest64 → ℕ → Option Cryptix.CertiFRI.P3.Goldilocks)
+    (draw : Cryptix.CertiFRI.P3.Digest64 → ℕ → Option Cryptix.CertiAkita.Fp128.F)
+    (session : Cryptix.CertiFRI.P3.Digest64 → Cryptix.CertiFRI.P3.Digest64 → Cryptix.CertiFRI.P3.Digest64) :
+    Cryptix.CertiAkita.LinkGame.Fields
+-/
+#guard_msgs (whitespace := lax) in
+#print Cryptix.CertiAkita.LinkGame.Fields
+
+/--
+info: def Cryptix.CertiAkita.LinkGame.nativeFields : Cryptix.CertiAkita.LinkGame.Fields :=
+{ gold := Cryptix.CertiAkita.LinkWire.gold?, draw := Cryptix.CertiAkita.LinkWire.draw?,
+  session := Cryptix.CertiAkita.LinkWire.sessionHash }
+-/
+#guard_msgs (whitespace := lax) in
+#print Cryptix.CertiAkita.LinkGame.nativeFields
+
+/--
 info: def Cryptix.CertiAkita.LinkGame.replay? : Cryptix.CertiAkita.LinkDigest.Full →
   ℕ →
-    ByteArray → Cryptix.CertiFRI.P3.Digest64 → ByteArray → ByteArray → Option Cryptix.CertiAkita.LinkWire.Transcript :=
-fun H nv ctx root air wire => do
+    ByteArray →
+      Cryptix.CertiFRI.P3.Digest64 →
+        ByteArray →
+          ByteArray →
+            optParam Cryptix.CertiAkita.LinkGame.Fields Cryptix.CertiAkita.LinkGame.nativeFields →
+              Option Cryptix.CertiAkita.LinkWire.Transcript :=
+fun H nv ctx root air wire coins => do
   guard (nv = 30 ∨ nv = 32)
   guard
       ((Cryptix.CertiAkita.LinkWire.validContext ctx && air.size != 0 &&
@@ -178,23 +207,23 @@ fun H nv ctx root air wire => do
   let nonce ← Cryptix.CertiAkita.LinkWire.unsigned? wire 0 4
   guard (nonce < 16)
   let seed ← Cryptix.CertiAkita.LinkGame.seed? H ctx root air nonce
-  let gold ← List.mapM (Cryptix.CertiAkita.LinkWire.gold? seed) (List.range Cryptix.CertiAkita.LinkWire.componentCount)
+  let gold ← List.mapM (coins.gold seed) (List.range Cryptix.CertiAkita.LinkWire.componentCount)
   let reports ←
     List.mapM (Cryptix.CertiAkita.LinkWire.report? wire) (List.range Cryptix.CertiAkita.LinkWire.reportCount)
   let moments ←
     List.mapM (Cryptix.CertiAkita.LinkWire.moment? wire)
         (List.range (Cryptix.CertiAkita.LinkWire.componentCount * Cryptix.CertiAkita.LinkWire.momentCount))
   let state0 ← Cryptix.CertiAkita.LinkGame.bind? H seed wire
-  let r ← Cryptix.CertiAkita.LinkWire.draw? state0 0
-  let s ← Cryptix.CertiAkita.LinkWire.draw? state0 1
-  let w ← Cryptix.CertiAkita.LinkWire.draw? state0 2
+  let r ← coins.draw state0 0
+  let s ← coins.draw state0 1
+  let w ← coins.draw state0 2
   let rounds ←
     List.foldlM (Cryptix.CertiAkita.LinkGame.round? H wire) { state := state0, bodies := #[], point := #[] }
         (List.range nv)
   pure
       { nv := nv, nonce := nonce, reports := reports.toArray, moments := moments.toArray, seed := seed,
         gold := gold.toArray, state0 := state0, r := r, s := s, w := w, bodies := rounds.bodies, point := rounds.point,
-        finalState := rounds.state, session := Cryptix.CertiAkita.LinkWire.sessionHash root rounds.state }
+        finalState := rounds.state, session := coins.session root rounds.state }
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.LinkGame.replay?
@@ -290,21 +319,23 @@ fun s b => Cryptix.CertiAkita.Fp128.le 4 ↑s.nonce ++ b.reports
 info: def Cryptix.CertiAkita.LinkHeader.parse? : ℕ →
   Cryptix.CertiAkita.LinkDigest.Seed →
     Cryptix.CertiAkita.LinkDigest.Bind →
-      Cryptix.CertiBlake2b.Digest64 → Option Cryptix.CertiAkita.LinkWire.Transcript :=
-fun nv s b d =>
+      Cryptix.CertiBlake2b.Digest64 →
+        optParam Cryptix.CertiAkita.LinkGame.Fields Cryptix.CertiAkita.LinkGame.nativeFields →
+          Option Cryptix.CertiAkita.LinkWire.Transcript :=
+fun nv s b d coins =>
   have wire := Cryptix.CertiAkita.LinkHeader.header s b;
   have seed := Cryptix.CertiBlake2b.P3Bridge.toP3Digest b.seed;
   have state0 := Cryptix.CertiBlake2b.P3Bridge.toP3Digest d;
   do
-  let gold ← List.mapM (Cryptix.CertiAkita.LinkWire.gold? seed) (List.range Cryptix.CertiAkita.LinkWire.componentCount)
+  let gold ← List.mapM (coins.gold seed) (List.range Cryptix.CertiAkita.LinkWire.componentCount)
   let reports ←
     List.mapM (Cryptix.CertiAkita.LinkWire.report? wire) (List.range Cryptix.CertiAkita.LinkWire.reportCount)
   let moments ←
     List.mapM (Cryptix.CertiAkita.LinkWire.moment? wire)
         (List.range (Cryptix.CertiAkita.LinkWire.componentCount * Cryptix.CertiAkita.LinkWire.momentCount))
-  let r ← Cryptix.CertiAkita.LinkWire.draw? state0 0
-  let t ← Cryptix.CertiAkita.LinkWire.draw? state0 1
-  let w ← Cryptix.CertiAkita.LinkWire.draw? state0 2
+  let r ← coins.draw state0 0
+  let t ← coins.draw state0 1
+  let w ← coins.draw state0 2
   pure
       { nv := nv, nonce := ↑s.nonce, reports := reports.toArray, moments := moments.toArray, seed := seed,
         gold := gold.toArray, state0 := state0, r := r, s := t, w := w, bodies := #[], point := #[],
@@ -321,36 +352,40 @@ fun x y => ∀ (i : ℕ), 4 ≤ i → i < Cryptix.CertiAkita.LinkWire.roundsStar
 #print Cryptix.CertiAkita.LinkHeader.Agrees
 
 /--
-info: @Cryptix.CertiAkita.LinkGame.Receipt.sizes : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkGame.Receipt.sizes : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     t.reports.size = 704 ∧ t.moments.size = 5 * 127 ∧ t.gold.size = 5 ∧ t.bodies.size = nv ∧ t.point.size = nv
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkGame.Receipt.sizes
 
 /--
-info: @Cryptix.CertiAkita.LinkGame.Receipt.report_bound : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkGame.Receipt.report_bound : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     ∀ (i : Fin 704), (t.reports.getD (↑i) 0).natAbs ≤ 2 ^ 83
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkGame.Receipt.report_bound
 
 /--
-info: @Cryptix.CertiAkita.LinkGame.Receipt.moments_bounded : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkGame.Receipt.moments_bounded : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     Cryptix.CertiAkita.LinkLift.Bounded (Cryptix.CertiAkita.LinkLift.unflatten t.moments)
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkGame.Receipt.moments_bounded
 
 /--
-info: @Cryptix.CertiAkita.LinkGame.Receipt.round_at : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkGame.Receipt.round_at : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     ∀ (i : Fin nv),
       Cryptix.CertiAkita.LinkGame.AtRound H wire (Cryptix.CertiAkita.LinkDigest.toDigest t.state0) (↑i) t.bodies[↑i]?
         t.point[↑i]?
@@ -359,9 +394,10 @@ info: @Cryptix.CertiAkita.LinkGame.Receipt.round_at : ∀ {H : Cryptix.CertiAkit
 #check @Cryptix.CertiAkita.LinkGame.Receipt.round_at
 
 /--
-info: @Cryptix.CertiAkita.LinkGame.Receipt.last : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkGame.Receipt.last : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     Cryptix.CertiAkita.LinkDigest.toDigest t.finalState =
       Cryptix.CertiAkita.LinkGame.stateAt H wire (Cryptix.CertiAkita.LinkDigest.toDigest t.state0) nv
 -/
@@ -369,9 +405,10 @@ info: @Cryptix.CertiAkita.LinkGame.Receipt.last : ∀ {H : Cryptix.CertiAkita.Li
 #check @Cryptix.CertiAkita.LinkGame.Receipt.last
 
 /--
-info: @Cryptix.CertiAkita.LinkGame.Receipt.read_at : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkGame.Receipt.read_at : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     ∀ (i : Fin nv),
       Cryptix.CertiAkita.LinkDigest.read
           (Cryptix.CertiAkita.LinkGame.row H
@@ -382,9 +419,10 @@ info: @Cryptix.CertiAkita.LinkGame.Receipt.read_at : ∀ {H : Cryptix.CertiAkita
 #check @Cryptix.CertiAkita.LinkGame.Receipt.read_at
 
 /--
-info: @Cryptix.CertiAkita.LinkGame.Receipt.coeffs_at : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t →
+info: @Cryptix.CertiAkita.LinkGame.Receipt.coeffs_at : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript},
+  Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins →
     ∀ (i : Fin nv),
       t.bodies[↑i]? =
         some #[(Cryptix.CertiAkita.LinkGame.coeffs wire ↑i).1, (Cryptix.CertiAkita.LinkGame.coeffs wire ↑i).2]
@@ -463,9 +501,10 @@ info: @Cryptix.CertiAkita.LinkGame.bind_read : ∀ {H : Cryptix.CertiAkita.LinkD
 
 /--
 info: @Cryptix.CertiAkita.LinkGame.replay_receipt : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ}
-  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript},
-  Cryptix.CertiAkita.LinkGame.replay? H nv ctx root air wire = some t →
-    Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t
+  {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
+  {coins : Cryptix.CertiAkita.LinkGame.Fields},
+  Cryptix.CertiAkita.LinkGame.replay? H nv ctx root air wire coins = some t →
+    Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.LinkGame.replay_receipt
@@ -552,15 +591,15 @@ info: Cryptix.CertiAkita.LinkGame.rounds_concrete : ∀ (wire : ByteArray) (t : 
 #check @Cryptix.CertiAkita.LinkGame.rounds_concrete
 
 /--
-info: @Cryptix.CertiAkita.LinkHeader.parsed : ∀ {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray}
-  {root : Cryptix.CertiFRI.P3.Digest64} {t : Cryptix.CertiAkita.LinkWire.Transcript}
-  (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t),
+info: @Cryptix.CertiAkita.LinkHeader.parsed : ∀ {coins : Cryptix.CertiAkita.LinkGame.Fields}
+  {H : Cryptix.CertiAkita.LinkDigest.Full} {nv : ℕ} {ctx air wire : ByteArray} {root : Cryptix.CertiFRI.P3.Digest64}
+  {t : Cryptix.CertiAkita.LinkWire.Transcript} (h : Cryptix.CertiAkita.LinkGame.Receipt H nv ctx root air wire t coins),
   Cryptix.CertiAkita.LinkHeader.parse? nv
       { ctx := ctx, root := Cryptix.CertiAkita.LinkDigest.toDigest root, air := air, nonce := ⟨t.nonce, h.work⟩,
         ctxSize := h.ctxSize, airBound := h.airBound }
       { seed := Cryptix.CertiAkita.LinkDigest.toDigest t.seed,
         reports := wire.extract 4 Cryptix.CertiAkita.LinkWire.roundsStart, size := h.bindSize }
-      (Cryptix.CertiAkita.LinkDigest.toDigest t.state0) =
+      (Cryptix.CertiAkita.LinkDigest.toDigest t.state0) coins =
     some (Cryptix.CertiAkita.LinkHeader.truncate t)
 -/
 #guard_msgs (whitespace := lax) in

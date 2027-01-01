@@ -214,15 +214,24 @@ import CryptixProofs.CertiAkita.QuadSuccessorAudit
 import CryptixProofs.CertiAkita.DirectAudit
 import CryptixProofs.CertiAkita.DirectExtractAudit
 import CryptixProofs.CertiAkita.DirectProductAudit
+import CryptixProofs.CertiAkita.DirectFoldAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
 
+`Direct.Product.Fold.pinned_reduction` bounds an unexplained
+continuation of the full-width reader. It derives the first successor
+evaluation from the carried partial image. The two conditional
+disagreement costs, disturbance and measured endpoint failures remain
+explicit. `Fold.pinned_metered` gives a separate reduction at the
+converted computation's actual bill. Neither supplies a production
+extractor or an approved parameter certificate.
+
 `Direct.Product.native_reduction` adds both physical product
 arguments to the joint range and trace bound. It recovers ten
 digit claims from two registered lengths, the first successor
-evaluation and the final packed opening. Matrix identities still
-need coefficient-wise interpretation and computational binding.
+evaluation and the final packed opening. The fold proofs above
+interpret its lower identities coefficient by coefficient.
 `Direct.Product.Readout.transported` gives a second formulation
 using two actual measured labels and explicit readout errors.
 

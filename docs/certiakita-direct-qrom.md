@@ -53,6 +53,18 @@ profile, statement, heights and layout. It also verifies that the
 full root query fits the physical oracle address space. The fixture
 digests are conformance pins and confer no release authority.
 
+## Pinned PCS reduction
+
+The [fold proof](certiakita-fold-equations.md) now derives all
+1,889 lower rows and all five signed evaluations per fold. It
+recovers the first successor scalar from the child's partial
+evaluations when they match the first array. The pinned result
+[Fold.pinned_reduction](../Proofs/CryptixProofs/CertiAkita/DirectFoldPinned.lean)
+bounds continuation without a live array meeting the commitment and
+the original arithmetic request. It retains measured failures,
+conditional disagreement, readout disturbance and the joint oracle
+term. The arithmetic verifier is still a selected callback.
+
 ## Joint range, product and line bound
 
 [Product.native_iff](../Proofs/CryptixProofs/CertiAkita/DirectProductConcrete.lean)
@@ -88,8 +100,10 @@ Pr[continued and Recovered fails]
 The [batch argument](../Proofs/CryptixProofs/CertiAkita/DirectProductBatch.lean)
 uses the actual projected weights. The upper five coefficients are
 the lane discrepancies. The first 1,889 powers yield an identity
-`MatrixHolds` for every batching scalar. Interpreting its coefficients
-as the original matrix and response equations remains a separate step.
+`MatrixHolds` for every batching scalar. [Fold.equations_iff](../Proofs/CryptixProofs/CertiAkita/DirectFoldEquations.lean)
+now identifies this statement with the individual equations in the
+same order. The [reports](../Proofs/CryptixProofs/CertiAkita/DirectFoldReport.lean)
+give the compression, response and scalar conclusions on both arrays.
 
 The range checks and the line cost at most 2⁻¹⁴ times the squared
 factor. Each [product argument](../Proofs/CryptixProofs/CertiAkita/DirectProductQrom.lean)
@@ -138,10 +152,11 @@ losses still need production instantiations.
    same commitment with no witness replay. Account for the last edge,
    terminal inner state, trace, response bounds, nonce, aborts and every
    envelope byte. Require one complete packet under the cap.
-2. **Fold soundness.** Interpret both lower identities coefficient by
-   coefficient on the actual layouts. Authenticate the first successor
-   evaluation through the second fold. Prove that the recovered rows
-   satisfy the intended commitment, response and compression equations.
+2. **Fold consistency.** Relate the shared response tensors to bounded
+   integer responses. Bound the remaining branches where the F path
+   agrees with its canonical value and the H payload differs from the
+   predecessor's partial commitment. Account for the actual signed
+   challenges and each explicit shared-matrix disagreement.
 3. **Adversarial registration and extraction.** Construct the registries
    from the hidden multilayer commitments. Account for collapsing,
    shared setup, response and compression paths, readout loss, incompatible

@@ -188,6 +188,12 @@ import CryptixProofs.CertiAkita.WideFrameAudit
 import CryptixProofs.CertiAkita.WideMemoryAudit
 import CryptixProofs.CertiAkita.WideSlotsAudit
 import CryptixProofs.CertiAkita.WideSupplyAudit
+import CryptixProofs.CertiAkita.BookDrawAudit
+import CryptixProofs.CertiAkita.BookFrameAudit
+import CryptixProofs.CertiAkita.BookMatrixAudit
+import CryptixProofs.CertiAkita.BookScanAudit
+import CryptixProofs.CertiAkita.BookSumAudit
+import CryptixProofs.CertiAkita.BookWeightsAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds

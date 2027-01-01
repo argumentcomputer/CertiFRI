@@ -11,8 +11,9 @@ if [[ ${1:-} == --linked ]]; then
   mode=Linked
   flag=--export-linked
   runtime=LinkCheck
-  checks=(CheckWideCertificate CheckLinkedCertificate CheckLinkedAudit)
-  audits+=(CryptixProofs.CertiAkita.Link{Frame,Kernel,Mix,Residue,Wire}Audit)
+  checks=(CheckWideCertificate CheckLinkedSecurity CheckLinkedCertificate CheckLinkedAudit CheckLinkedWidths)
+  audits+=(CryptixProofs.CertiAkita.Link{Frame,Kernel,Mix,Residue,Wire}Audit
+    CryptixProofs.CertiAkita.Link{Cube,Domain,Game,Mask,Path}Audit)
 fi
 if [[ $# != 1 && ! ( $# == 3 && $2 == "$flag" ) ]]; then
   echo 'usage: bash check-book.sh IX_ROOT [--export-book NEW_DIRECTORY]' >&2

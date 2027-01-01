@@ -1565,6 +1565,43 @@ info: @Cryptix.CertiAkita.LinkCombined.weight_from_wire : ∀ {nv : ℕ} {ctx ro
 #check @Cryptix.CertiAkita.LinkCombined.weight_from_wire
 
 /--
+info: Cryptix.CertiAkita.LinkCombined.axis_limit : ∀ (t : Cryptix.CertiAkita.LinkWire.Transcript),
+  t.nv = 30 ∨ t.nv = 32 → 2 ^ (t.nv / 2) ≤ 2 ^ 32
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.LinkCombined.axis_limit
+
+/--
+info: Cryptix.CertiAkita.LinkCombined.sample_signs_shape : ∀ (t : Cryptix.CertiAkita.LinkWire.Transcript),
+  t.nv = 30 ∨ t.nv = 32 → Cryptix.CertiAkita.LinkCombined.SignBits t (Cryptix.CertiAkita.LinkCombined.sampleSigns t)
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.LinkCombined.sample_signs_shape
+
+/--
+info: @Cryptix.CertiAkita.LinkCombined.weight_exact_shape : ∀ {axes : Cryptix.CertiAkita.LinkAxis.Axes}
+  {o : Cryptix.CertiWHIR.Hop4Air.OuterAirTransparentResult} (t : Cryptix.CertiAkita.LinkWire.Transcript),
+  t.nv = 30 ∨ t.nv = 32 →
+    t.point.size = t.nv →
+      ∀ {draws : Cryptix.CertiAkita.LinkCombined.Draws t},
+        Cryptix.CertiAkita.LinkAxis.Receipt t o axes →
+          Cryptix.CertiAkita.LinkCombined.SignBits t draws → Cryptix.CertiAkita.LinkCombined.WeightExact t axes draws
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.LinkCombined.weight_exact_shape
+
+/--
+info: @Cryptix.CertiAkita.LinkCombined.weight_shape : ∀ {axes : Cryptix.CertiAkita.LinkAxis.Axes}
+  {o : Cryptix.CertiWHIR.Hop4Air.OuterAirTransparentResult} (t : Cryptix.CertiAkita.LinkWire.Transcript),
+  t.nv = 30 ∨ t.nv = 32 →
+    t.point.size = t.nv →
+      Cryptix.CertiAkita.LinkAxis.Receipt t o axes →
+        Cryptix.CertiAkita.LinkCombined.WeightExact t axes (Cryptix.CertiAkita.LinkCombined.sampleSigns t)
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.LinkCombined.weight_shape
+
+/--
 info: 'Cryptix.CertiAkita.LinkCombined.test_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
@@ -2025,3 +2062,27 @@ info: 'Cryptix.CertiAkita.LinkCombined.weight_from_wire' depends on axioms: [pro
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms Cryptix.CertiAkita.LinkCombined.weight_from_wire
+
+/--
+info: 'Cryptix.CertiAkita.LinkCombined.axis_limit' depends on axioms: [propext]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.LinkCombined.axis_limit
+
+/--
+info: 'Cryptix.CertiAkita.LinkCombined.sample_signs_shape' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.LinkCombined.sample_signs_shape
+
+/--
+info: 'Cryptix.CertiAkita.LinkCombined.weight_exact_shape' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.LinkCombined.weight_exact_shape
+
+/--
+info: 'Cryptix.CertiAkita.LinkCombined.weight_shape' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.LinkCombined.weight_shape

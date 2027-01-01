@@ -97,6 +97,68 @@ fun m key d x =>
 #print Ix.Cert.Akita.Wide.LinkedCertificate.PrefixBound
 
 /--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.ideal : Cryptix.CertiAkita.LinkPath.Hash →
+  Ix.Cert.Akita.Wide.Machine →
+    ByteArray →
+      ByteArray →
+        Cryptix.CertiAkita.LinkCheck.Packet →
+          Option
+            (Cryptix.CertiAkita.WideAir.Obligations ×
+              Cryptix.CertiAkita.LinkWire.Transcript × Cryptix.CertiAkita.Book.Checked) :=
+fun H m key d b => do
+  let x ← Ix.Cert.Akita.Wide.statement? m key d
+  Cryptix.CertiAkita.LinkPath.run H Cryptix.CertiWHIR.blake2bWhirOracle x b
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.ideal
+
+/--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.BadColumns : Ix.Cert.Akita.Wide.Machine →
+  ByteArray →
+    ByteArray →
+      Cryptix.CertiAkita.LinkPath.Source →
+        Cryptix.CertiAkita.LinkCheck.Packet → Cryptix.CertiAkita.LinkPath.Hash → Prop :=
+fun m key d X b H =>
+  ∃ o t c,
+    Ix.Cert.Akita.Wide.LinkedCertificate.ideal H m key d b = some (o, t, c) ∧ ¬Cryptix.CertiAkita.LinkPath.Correct X o t
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.BadColumns
+
+/--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.Unpriced : Ix.Cert.Akita.Wide.Machine →
+  ByteArray →
+    ByteArray →
+      Cryptix.CertiAkita.LinkPath.Source →
+        Cryptix.CertiAkita.LinkCheck.Packet → Cryptix.CertiAkita.LinkPath.Hash → Prop :=
+fun m key d X b H =>
+  ∃ o t c,
+    Ix.Cert.Akita.Wide.LinkedCertificate.ideal H m key d b = some (o, t, c) ∧
+      (Cryptix.CertiAkita.LinkPath.OpeningError X o t ∨ Cryptix.CertiAkita.LinkPath.SampleError X o t)
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.Unpriced
+
+/--
+info: def Ix.Cert.Akita.Wide.LinkedCertificate.SumcheckBound : Ix.Cert.Akita.Wide.Machine → ByteArray → ByteArray → Prop :=
+fun m key d =>
+  (∀ (b : Cryptix.CertiAkita.LinkCheck.Packet),
+      (Ix.Cert.Akita.Wide.LinkedCertificate.ideal Cryptix.CertiAkita.LinkDigest.blake m key d b).isSome =
+        Ix.Cert.Akita.Wide.checkLinked m key d b.ctx b.pcs b.air b.link) ∧
+    ∀ {W : Type} [inst : Fintype W] (X : Cryptix.CertiAkita.LinkPath.Source)
+      (pick : W → Cryptix.CertiAkita.LinkCheck.Packet)
+      (C : Cryptix.CertiAkita.Qrom.Prover Cryptix.CertiAkita.LinkDigest.Space Cryptix.CertiBlake2b.Digest64 W) (Q : ℕ),
+      Q + 36 ≤ 2 ^ 64 →
+        (Cryptix.CertiAkita.Qrom.probability C Cryptix.CertiAkita.Qrom.xor Q fun w =>
+            Ix.Cert.Akita.Wide.LinkedCertificate.BadColumns m key d X (pick w)) ≤
+          (Cryptix.CertiAkita.Qrom.probability C Cryptix.CertiAkita.Qrom.xor Q fun w =>
+              Ix.Cert.Akita.Wide.LinkedCertificate.Unpriced m key d X (pick w)) +
+            (↑(Q + 36) ^ 2 / 2 ^ 108 + 286720 / 2 ^ 512)
+-/
+#guard_msgs (whitespace := lax) in
+#print Ix.Cert.Akita.Wide.LinkedCertificate.SumcheckBound
+
+/--
 info: Ix.Cert.Akita.Wide.linked_iff : ∀ (H : Cryptix.CertiWHIR.WhirHashOracle) (m : Ix.Cert.Akita.Wide.Machine)
   (key d ctx pcs air link : ByteArray) (o : Cryptix.CertiAkita.WideAir.Obligations)
   (t : Cryptix.CertiAkita.LinkWire.Transcript) (c : Cryptix.CertiAkita.Book.Checked),
@@ -131,6 +193,23 @@ info: @Ix.Cert.Akita.Wide.LinkedCertificate.prefix_bound : ∀ {m : Ix.Cert.Akit
 #check @Ix.Cert.Akita.Wide.LinkedCertificate.prefix_bound
 
 /--
+info: Ix.Cert.Akita.Wide.LinkedCertificate.specialize : ∀ (m : Ix.Cert.Akita.Wide.Machine) (key d : ByteArray)
+  (b : Cryptix.CertiAkita.LinkCheck.Packet),
+  Ix.Cert.Akita.Wide.LinkedCertificate.ideal Cryptix.CertiAkita.LinkDigest.blake m key d b =
+    Ix.Cert.Akita.Wide.linkedWith Cryptix.CertiWHIR.blake2bWhirOracle m key d b.ctx b.pcs b.air b.link
+-/
+#guard_msgs (whitespace := lax) in
+#check @Ix.Cert.Akita.Wide.LinkedCertificate.specialize
+
+/--
+info: @Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound : ∀ {m : Ix.Cert.Akita.Wide.Machine} {key d : ByteArray}
+  {x : Cryptix.CertiAkita.WideAir.Public},
+  Ix.Cert.Akita.Wide.statement? m key d = some x → Ix.Cert.Akita.Wide.LinkedCertificate.SumcheckBound m key d
+-/
+#guard_msgs (whitespace := lax) in
+#check @Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound
+
+/--
 info: Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt : ∀ (m : Ix.Cert.Akita.Wide.Machine) (key : ByteArray)
   (i : Ix.Cert.Akita.Wide.LinkedCertificate.Input),
   Ix.Cert.Akita.Wide.checkLinked m key i.outputDigest i.bytes.ctx i.bytes.pcs i.bytes.air i.bytes.link = true →
@@ -141,7 +220,8 @@ info: Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt : ∀ (m : Ix.Cert.Aki
                 i.bytes.air i.bytes.link =
               some (o, t, c) ∧
             Cryptix.CertiAkita.LinkCheck.Receipt Cryptix.CertiWHIR.blake2bWhirOracle x i.bytes o t c ∧
-              Ix.Cert.Akita.Wide.LinkedCertificate.PrefixBound m key i.outputDigest x
+              Ix.Cert.Akita.Wide.LinkedCertificate.PrefixBound m key i.outputDigest x ∧
+                Ix.Cert.Akita.Wide.LinkedCertificate.SumcheckBound m key i.outputDigest
 -/
 #guard_msgs (whitespace := lax) in
 #check @Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt
@@ -163,6 +243,18 @@ info: 'Ix.Cert.Akita.Wide.LinkedCertificate.prefix_bound' depends on axioms: [pr
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms Ix.Cert.Akita.Wide.LinkedCertificate.prefix_bound
+
+/--
+info: 'Ix.Cert.Akita.Wide.LinkedCertificate.specialize' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Ix.Cert.Akita.Wide.LinkedCertificate.specialize
+
+/--
+info: 'Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Ix.Cert.Akita.Wide.LinkedCertificate.sumcheck_bound
 
 /--
 info: 'Ix.Cert.Akita.Wide.LinkedCertificate.linked_receipt' depends on axioms: [propext, Classical.choice, Quot.sound]

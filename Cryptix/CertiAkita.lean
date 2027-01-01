@@ -53,6 +53,8 @@ import Cryptix.CertiAkita.V7System
 import Cryptix.CertiAkita.WideFrame
 import Cryptix.CertiAkita.BookVerify
 import Cryptix.CertiAkita.LinkCheck
+import Cryptix.CertiAkita.QuadCheck
+import Cryptix.CertiAkita.QuadProduct
 
 /-!
 # CertiAkita

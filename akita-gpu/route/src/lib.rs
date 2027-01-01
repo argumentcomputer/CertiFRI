@@ -4,9 +4,9 @@
 #[path = "../../route_pcs.rs"]
 pub mod pcs;
 mod link;
-mod link_math;
+pub mod link_math;
 pub mod link_source;
-mod link_wire;
+pub mod link_wire;
 
 mod packet;
 mod trace;

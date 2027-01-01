@@ -131,20 +131,27 @@ private theorem octets_of_window (bs : ByteArray) (start n : Nat) (h : start+n �
           Nat.add_mul_div_left _ _ (Nat.pow_pos (by decide)), Nat.div_eq_of_lt hx, Nat.zero_add]
         exact congrArg some UInt8.ofNat_toNat.symm
 
+/-- A fixed-width scalar parser with a caller-specified modulus. The
+two field profiles use the same wire order and different upper bounds. -/
+def readBounded? (m : Nat) (bs : ByteArray) (start : Nat) : Option (Fin m) := do
+  if start + 16 > bs.size then none else
+    let v ← readLoop bs start 16
+    if h : v < m then return ⟨v,h⟩ else none
+
 /-- Exactly the canonical encoding can be accepted at this offset.
 The equality of lengths also excludes truncated windows. -/
-theorem readScalar?_iff (bs : ByteArray) (start : Nat) (x : F) :
-    readScalar? bs start = some x ↔ bs.extract start (start+16) = le 16 x.val := by
+theorem readBounded_iff {m : Nat} (hm : m ≤ 2^128) (bs : ByteArray) (start : Nat) (x : Fin m) :
+    readBounded? m bs start = some x ↔ bs.extract start (start+16) = le 16 x.val := by
   constructor
   · intro h
     have hs : start+16 ≤ bs.size := by
       apply Nat.le_of_not_lt
       intro hg
-      rw [readScalar?_short _ _ hg] at h
+      rw [readBounded?,ite_eq_left hg] at h
       contradiction
     obtain ⟨v,hv,hbytes⟩ := octets_of_window bs start 16 hs
-    rw [read_eq _ _ hs, readLoop_octets _ _ _ v hbytes, Nat.mod_eq_of_lt hv] at h
-    change (if ht : v < q then some ⟨v,ht⟩ else none) = some x at h
+    rw [readBounded?,ite_eq_right (Nat.not_lt.mpr hs), readLoop_octets _ _ _ v hbytes, Nat.mod_eq_of_lt hv] at h
+    change (if ht : v < m then some ⟨v,ht⟩ else none) = some x at h
     split at h <;> try contradiction
     cases h
     apply ByteArray.ext_getElem (by rw [ByteArray.size_extract, le_size]; omega)
@@ -162,9 +169,20 @@ theorem readScalar?_iff (bs : ByteArray) (start : Nat) (x : F) :
       rw [getElem?_pos _ _ (by omega), ← ByteArray.getElem_extract
         (stop := start+16) (by rw [ByteArray.size_extract]; omega)]
       simp only [h, le_byte 16 x.val i hi]
-    rw [read_eq _ _ (by omega), readLoop_octets _ _ _ x.val hbytes,
-      Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (by decide : q ≤ 2^(8*16)))]
+    rw [readBounded?,ite_eq_right (by omega), readLoop_octets _ _ _ x.val hbytes,
+      Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (show m ≤ 2^(8*16) from hm))]
     simp [x.isLt]
+
+private theorem read_pinned (bs : ByteArray) (start : Nat) :
+    readScalar? bs start = readBounded? q bs start := by
+  by_cases h : bs.size < start + 16
+  · rw [readScalar?_short _ _ h, readBounded?, ite_eq_left h]
+  · rw [read_eq _ _ (by omega),readBounded?,ite_eq_right h]
+
+theorem readScalar?_iff (bs : ByteArray) (start : Nat) (x : F) :
+    readScalar? bs start = some x ↔ bs.extract start (start+16) = le 16 x.val := by
+  rw [read_pinned]
+  exact readBounded_iff (by decide) bs start x
 
 private def encodeList : List F → ByteArray
   | [] => .empty

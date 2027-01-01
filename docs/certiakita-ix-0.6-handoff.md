@@ -198,6 +198,15 @@ these changes kept the actual stdin root through source checking.
 The original Ix claim still uses two 32-byte prefixes. Changing that
 wire format would require a separate coordinated migration.
 
+The v7 header validator is also relevant to 0.6. If a large verifier
+hits the stored-term limit, inspect `validateV7KeyHeader` before
+changing the limit. Ix `8aa425be93` factors its continuation after
+the length check. The [matrix measurement](certiakita-matrix-fold.md#grounding-budgets)
+fell from 26,506,434 to 10,624,594 nodes. The kernel checked equality
+on all inputs, including rejected keys. These counts are specific
+to the 0.7 matrix verifier. Repeat the measurement on the exact 0.6
+target and regenerate any affected pins if adopting the change.
+
 ## What the 0.6 session can return now
 
 1. For the same public one-shard input, save the original VK, claims

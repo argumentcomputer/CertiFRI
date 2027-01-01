@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--compile|--measure' >&2
+  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--compile|--measure|--nodes' >&2
   echo '       bash matrix-ixcc.sh IX_ROOT DIRECTORY --closures-only|--route-d CHECKERS TARGET ENV THM_B2M16 THEOREM' >&2
   exit 2
 }
@@ -34,24 +34,27 @@ case "$action" in
     if [[ $action == --route-d ]]; then target=$out/request.elf; fi
     exec "$consumer" --large-theorem "${budget[@]}" "$target" "$out/bin.ixe" "$out/thm.ixe" "$@"
     ;;
-  --measure)
+  --measure|--nodes)
     [[ $# == 0 ]] || usage
+    diagnostic=CheckMatrixWork
+    if [[ $action == --nodes ]]; then diagnostic=CheckMatrixNodes; fi
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
     cp "$ix/lean-toolchain" "$work/"
-    cp "$src/CheckMatrixWork.lean" "$work/CheckMatrixWork.lean"
+    cp "$src/$diagnostic.lean" "$work/"
     cd "$work"
-    python3 -B - "$ix/IxCC" <<'PY'
+    python3 -B - "$ix/IxCC" "$diagnostic" <<'PY'
 import json
 from pathlib import Path
 import sys
+target = json.dumps(sys.argv[2])
 Path("lakefile.toml").write_text(
     'name = "matrix-work"\n[[require]]\nname = "ix-cc"\npath = ' + json.dumps(sys.argv[1]) +
-    '\n[[lean_exe]]\nname = "CheckMatrixWork"\nroot = "CheckMatrixWork"\n')
+    f'\n[[lean_exe]]\nname = {target}\nroot = {target}\n')
 PY
     lake update
-    lake build CheckMatrixWork
-    .lake/build/bin/CheckMatrixWork "$out/bin.ixe"
+    lake build "$diagnostic"
+    ".lake/build/bin/$diagnostic" "$out/bin.ixe"
     exit 0
     ;;
   --compile)

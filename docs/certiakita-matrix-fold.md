@@ -242,8 +242,10 @@ covers the four sections. The expected output and key are external
 public inputs. The caller must compare the expected digest to the
 application's intended claim.
 
-Use local Ix commit `a88a4f63aac5670a60c51abef702b357910bcd32`
-on `jcb/ix-0.7-certiakita` for the single-input export below.
+Use local Ix commit `8aa425be93360e151f24da6c6dad925ba6b27639`
+on `jcb/ix-0.7-certiakita` for the single-input export below. It
+includes the shared shape limit from `52c1e95341` and the
+equivalent key validator with smaller stored kernel terms.
 The earlier closure comparisons and compiler diagnostics refer to
 their own revisions. All keep the same manifest bytes. The
 entry-index parser has a proof of equality to
@@ -260,8 +262,12 @@ offers an opt-in `--large-theorem` mode with a 256 MiB theorem file
 limit and 131,072 records and blobs. The default remains 128 MiB and
 65,536 records and blobs. The binary cap is separately set to 160 MiB.
 Use an absolute path for the new output directory.
+For these Ix commands the vendored Blake3 Lake target expects its
+Cargo archive under its own checkout. The Xeon checkout itself must
+be on NVMe. Scope this override to Ix builds.
 
 ```bash
+export CARGO_TARGET_DIR="$IX_ROOT/vendor/Blake3/rust/target"
 python3 -B scripts/akita-ixcc/matrix-stdin.py a "$ROOT_VK" "$CLAIMS" "$CASE" "$scratch/positive.bin"
 testfile="$PWD/scripts/akita-ixcc/CheckMatrixStdinTest.lean"
 (cd "$IX_ROOT" && lake env lean --run "$testfile" "$scratch/positive.bin")
@@ -415,6 +421,59 @@ IxCC accepted the array-aware source certificate for the single
 `ByteArray` input, Boolean result and 14 arithmetic entries. The
 scalar-only fallback cannot type this target. This stage does not
 certify machine code.
+
+The anonymous theorem environment is 188,769,959 bytes. The consumer
+accepted the theorem and the program sub-reading with the newly
+generated addresses (exit 5). Each of four separate address mutations
+was rejected (exit 3). The old and new addresses cannot be mixed.
+
+### Executable certificate reader
+
+On `a88a4f63aa` the native command reached `decodeCellsShape`
+after 1,834 seconds. The executable reader rejected the 5,571
+instances because it still allowed only 4,000. IxCC's direct object
+compiler already allowed 32,768. At `52c1e95341` both use the same
+`Compile.maxShapeInsts` definition. This changes the resource limit
+for every counted-cells executable using that decoder. The source,
+entry, grounding and byte checks are unchanged.
+
+Eight decoder assertions passed, including the exact limit and the
+first excessive table. The reader returned `shape.large` for 32,769
+entries and `shape.decode` for malformed bytes. The wider executable
+suite stopped after 162 assertions on the existing IxON fixture
+failure. The kernel replayed `IxCC.Exe.Cert.CellsGrounded` and
+`IxCCCorrect.Ep1Bridge.CellsShipped` on the revised compiler.
+
+### Grounding budgets
+
+At Ix `52c1e95341` the previous binary input passed shape decoding
+but exceeded the stdin grounding budget. IxCC counts terms as trees,
+including repeated continuations in conditionals. Five lines added
+to `Ix/Cert/V7/KeyValidate.lean` at `8aa425be93` move the continuation
+after the minimum-length check into a separate definition. The
+kernel replayed the equality of the old and new validators by
+reflexivity for every byte array and both values of `allowZk`.
+All results, including error strings, are preserved.
+
+| Stored term nodes | Earlier input | Refactored input |
+| --- | ---: | ---: |
+| Key validator including the new helper | 16,036,818 | 154,978 |
+| Manifest parser | 9,194,430 | 9,194,430 |
+| Full stdin closure | 26,506,434 | 10,624,594 |
+| Separate Nat library closure | 4,154,972 | 4,154,972 |
+
+Each closure has its own unchanged 16,777,216-node limit. The
+[diagnostic](../scripts/akita-ixcc/CheckMatrixNodes.lean) reads the
+actual binary input and calls IxCC's `budgetB`. It checks each total
+against `kWithin` at the reported count and one below it. To repeat
+the measurement before a native build, run
+
+```bash
+bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --nodes
+```
+
+Exit 0 means both counts fit. Exit 3 means a limit was exceeded.
+The result does not cover the other grounding checks.
 
 ## Remaining work
 

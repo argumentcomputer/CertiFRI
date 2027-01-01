@@ -65,6 +65,12 @@ total 133,855 bytes. This excludes generating Hop 2.5 and still
 requires the v7 witness at full verification. The next comparison
 needs actual time for the retained stage and the same fixed-C claim.
 
+The [newer Lean check](certiakita-direct-opening.md) verifies the
+direct Akita opening and replays the AIR from the public input and
+two sections alone. The opening point over fp128 and the 20 AIR
+column targets still require a proof of correspondence. Keep that
+cost visible in the comparison.
+
 The [pure Lean probe](../scripts/akita-ixcc/CheckHop25.lean) additionally
 checked the full pinned A root key, the manifest endorsement and
 authenticator of its narrow key, the 160 → 176 byte derivation and

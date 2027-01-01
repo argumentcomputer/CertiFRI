@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from check-v7-route-a.sh or check-wide.sh after strict replay.
+# Run from check-v7-route-a.sh, check-wide.sh or check-book.sh after strict replay.
 set -euo pipefail
 ulimit -s 262144
 if [[ $# != 4 ]]; then
@@ -12,6 +12,10 @@ objects=$(cd "$2" && pwd -P)
 out=$(cd "$3" && pwd -P)
 target=Ix.Cert.Akita.Binding.Admission.verify
 case $4 in
+  --export-book)
+    module=CheckBookCertificate
+    theorem=Ix.Cert.Akita.Wide.Certificate.opening_receipt
+    target=Ix.Cert.Akita.Wide.checkOpeningAndAir ;;
   --export-wide)
     module=CheckWideCertificate
     theorem=Ix.Cert.Akita.Wide.Certificate.request_receipt

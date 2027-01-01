@@ -1,5 +1,11 @@
 # Pinned public Hop 2.5 opening requests
 
+The [direct opening verifier](certiakita-direct-opening.md) now checks
+the lattice proof in Lean. This page documents the earlier
+`checkOpeningRequest` theorem and the CPU producer. The newer
+`checkOpeningAndAir` entry has a separate IxCK artifact and still
+requires a cross-field column argument.
+
 The public Route A benchmark now produces a transparent AIR section
 and an Akita PCS packet from a real pinned IxVM-A Init proof after
 Hop 2.5. The CPU run contains **zero WHIR proof hops**. It reuses
@@ -136,8 +142,8 @@ game have separate conclusions.
   pinned v7 and Ix statement. The 142-query Hop 2.5 system needs its own
   physical v7 price. The previous 187-query theorem cannot be reused
   unchanged.
-* Verify the lattice opening in Lean and enforce the bridge from the
-  packed fp128 polynomial to the 20 Goldilocks quintic evaluations.
+* Enforce the bridge from the packed fp128 polynomial to the 20
+  Goldilocks quintic evaluations.
   The current Rust checker replays and compares the entire witness.
   An isolated fp128 evaluation does not establish this relation.
 * Charge the common physical oracle, hidden-fold extraction, setup

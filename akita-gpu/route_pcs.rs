@@ -91,6 +91,30 @@ fn key(nv: usize) -> ScheduleLookupKey {
     ScheduleLookupKey::single(PolynomialGroupLayout::new(nv, 1))
 }
 
+/// Regenerate the statement descriptor using only the selected public
+/// schedule and verifier setup. No proof or prover handle is involved.
+#[cfg(feature = "trace-pcs")]
+pub fn transcript_profile(nv: usize) -> Result<(Vec<u8>, String)> {
+    let scheme = scheme()?;
+    let request = key(nv);
+    let layout = request.opening_layout()?;
+    let selected = scheme.schedules().resolve_key(&request)?;
+    let schedule = selected.schedule();
+    let capacity = akita_params::verifier_setup_matrix_capacity_for_schedule(
+        schedule, &layout, SetupMode::Check,
+    )?;
+    let descriptor = AkitaSetupDescriptor {
+        max_num_vars: nv,
+        max_num_batched_polys: 1,
+        num_field_elements: capacity.num_field_elements,
+        setup_seed: sample_akita_setup_seed(),
+    };
+    let (_, bytes) = akita_config::transcript_instance_descriptor::<F, fp128::Dense>(
+        &descriptor, &layout, selected.selection(), schedule, BasisMode::Lagrange, None,
+    )?;
+    Ok((bytes, format!("{schedule:#?}")))
+}
+
 /// Bytes between the live length and the variable coefficient payload in
 /// the wide benchmark. Resolve the input-independent part from the catalog
 /// alone so a proof cannot select a new commitment profile in Lean.

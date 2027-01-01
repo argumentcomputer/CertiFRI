@@ -462,6 +462,7 @@ dependencies = [
  "akita-pcs",
  "akita-prover",
  "akita-serialization",
+ "akita-transcript",
  "akita-types",
  "akita-verifier",
  "blake2b_simd",

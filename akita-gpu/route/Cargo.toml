@@ -8,12 +8,19 @@ publish = false
 
 [workspace]
 
+[[bin]]
+name = "akita-transcript"
+path = "src/bin/akita-transcript.rs"
+required-features = ["trace-pcs"]
+
 [features]
 default = ["parallel", "transcript-blake2b"]
 parallel = ["akita-pcs/parallel"]
 transcript-blake2b = ["akita-pcs/transcript-blake2b"]
+trace-pcs = ["dep:akita-transcript"]
 
 [dependencies]
+akita-transcript = { path = "../../../akita/crates/akita-transcript", optional = true, default-features = false, features = ["logging-transcript"] }
 akita-config = { path = "../../../akita/crates/akita-config", default-features = false }
 akita-cpu-backend = { path = "../../../akita/crates/akita-cpu-backend", default-features = false }
 akita-params = { path = "../../../akita/crates/akita-params", default-features = false }

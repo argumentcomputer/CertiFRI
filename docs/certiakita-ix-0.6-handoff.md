@@ -234,6 +234,19 @@ promotion finish boxing the stored values, with an upper bound of
 six passes. Recheck the consumption limits, generated code and
 independent artifact pins when assessing either change.
 
+Exercise the ELF on a real input in addition to checking its certificate.
+The matrix program exhausted the default 64 MiB region on the honest
+1,041,351-byte Init A frame even though Route D passed. Replaying
+the same certificate with a 2 GiB virtual region and a 128 MiB stack
+gave the expected result on that frame and every mutation. Recheck
+the exact ELF after any layout change. See the [native run](certiakita-matrix-fold.md#running-the-first-fold-request-as-an-elf).
+
+Both `verify-exe` and the separate Route D consumer passed on that
+larger ELF. The consumer used producer-supplied addresses. Two
+shared-Xeon runs checked the honest first-fold request in 29.31 and
+35.17 seconds. These figures exclude recursive authentication and
+the one-time compiler and executable checks.
+
 ## What the 0.6 session can return now
 
 1. For the same public one-shard input, save the original VK, claims

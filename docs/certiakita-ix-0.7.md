@@ -8,6 +8,13 @@ single-oracle reduction covers the ten link and first-fold hash
 domains. The public verifier still needs a recursive opening proof
 and a reviewed computational budget. Route B privacy is separate.
 
+The [native first-fold verifier](certiakita-matrix-fold.md#running-the-first-fold-request-as-an-elf)
+passed the grounded IxCC check and the separate Route D consumer on
+the CPU server with producer-generated addresses. It returned `#1`
+on the public Init A request and `#0` on all ten mutations. The
+stored theorem covers issuance of the first challenge. Independent
+address review and certification of a complete opening remain open.
+
 The [linked Route A benchmark](certiakita-linked-opening.md) now passes
 Rust and Lean on pinned Init A after Hop 2.5 without WHIR proof hops.
 Its four sections total 153,328 bytes. The remaining release work

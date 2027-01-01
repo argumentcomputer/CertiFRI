@@ -64,8 +64,11 @@ PY
     lake build ixcc
     ixcc=$ix/IxCC/.lake/build/bin/ixcc
     cells=(--nat-cells "${budget[@]}" --max-records 65536 --max-blobs 65536 --max-record-bytes 1048576)
+    # The Init A frame exhausts the default 64 MiB region. These are
+    # virtual segment sizes, independent of the wire and closure limits.
+    layout=(--stack 134217728 --region 2147483648)
     "$ixcc" compile "$out/bin.ixe" --root "$verifier" "${cells[@]}" --emit-cert "$out/proof.cert" \
-      -o "$out/request.o" --exe "$out/request.elf" --stdin --rc on --opt --embed-cert
+      -o "$out/request.o" --exe "$out/request.elf" --stdin --rc on --opt --embed-cert "${layout[@]}"
     "$ixcc" check-cert "$out/bin.ixe" --root "$verifier" "${cells[@]}" --stdin --cert "$out/proof.cert"
     "$ixcc" verify-exe "$out/request.elf" "${cells[@]:1}"
     echo 'Build only. Independent review and Route D verification are pending.'

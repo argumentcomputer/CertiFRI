@@ -384,7 +384,10 @@ files both before and after the change. Only the three files edited
 for specialization received new pins. The proof bridge builds with
 eight deprecation warnings across `WordTernary` and `RootCheckExt`,
 so the full warnings-as-errors build fails. The changed Lean files
-passed their individual warnings-as-errors checks.
+passed their individual warnings-as-errors checks. On Cryptix the
+CertiAkita and CertiWHIR library and test targets passed with warnings
+treated as errors. The normal proof build succeeded with 33 existing
+warnings from five CertiFRI dependencies in the export log.
 
 ### Checking the stdin verifier and the key manifest
 
@@ -543,6 +546,60 @@ test "$rc" = 5 || exit 1
 This diagnostic uses the counted-cells stdin front end, the array-aware
 shape certificate and both grounding decisions. Passing returns 5.
 The diagnostic checks neither theorem admission nor executable bytes.
+
+### Running the first-fold request as an ELF
+
+For the revised input, the source checks passed for both the stdin
+verifier and the Nat library. IxCK admitted the theorem and the
+binary sub-reading. The closure-only consumer returned 5 and rejected
+each individual pin substitution with exit 3.
+
+The first grounded ELF used the default 64 MiB region. It passed
+certificate replay, `verify-exe` and the Route D consistency check,
+then ran out of heap on the positive frame (exit 65). Route D
+establishes an implication when the process exits successfully and
+prints `#1`. A capacity failure is outside that premise.
+
+The matrix build now requests a 2 GiB virtual region and a 128 MiB
+stack. These settings change the ELF bytes. They leave the program
+and theorem environments, four addresses, request cap and verification
+budgets unchanged. The larger ELF was built by replaying the original
+optimized object certificate.
+
+| Larger-layout test on the shared Xeon | Result |
+| --- | --- |
+| Positive frame, two runs | `#1` in 29.310 s and 35.169 s |
+| Ten altered frames per run | All printed `#0` and exited successfully |
+| Peak memory including negative controls | 181,780 and 182,292 KiB |
+| Standalone executable with embedded certificate | 298,779,576 bytes |
+| Separate object replay certificate | 140,417,837 bytes |
+| Grounded `verify-exe` | Exit 0 in 727.80 s |
+| Independent Route D consumer with candidate pins | Exit 0 in 776.82 s |
+
+The runtime measurements cover one first-fold request with the key
+supplied on stdin. They exclude proof generation, recursive response
+authentication and checking the ELF itself. The two certification
+times measure the checks on the executable. The Route D check used
+addresses from the producer. Authentication by an independent reviewer
+remains outstanding. The full consumer rejected a damaged ELF header
+and a separate change to the theorem-file digest with exit 3.
+
+To build, check against independently reviewed pins, and exercise the
+fixture on a trusted x86-64 Linux host, run
+
+```bash
+rc=0
+bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --compile || rc=$?
+test "$rc" = 5 || exit 1
+mapfile -t pins < "$INDEPENDENTLY_REVIEWED_PINS"
+bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --route-d "$CHECKERS" "${pins[@]}" || exit 1
+python3 -B scripts/akita-ixcc/check-matrix-elf.py "$OUT/request.elf" "$scratch/positive.bin"
+```
+
+The [native regression](../scripts/akita-ixcc/check-matrix-elf.py)
+mirrors the [Lean frame controls](../scripts/akita-ixcc/CheckMatrixStdinTest.lean).
+In particular, running out of heap, trapping or printing an unexpected
+value fails the regression even on a malformed request.
 
 ## Remaining work
 

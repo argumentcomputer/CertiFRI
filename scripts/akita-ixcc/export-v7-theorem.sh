@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from check-v7-route-a.sh after strict compilation and replay of the same objects.
+# Run from check-v7-route-a.sh or check-wide.sh after strict replay.
 set -euo pipefail
 ulimit -s 262144
 if [[ $# != 4 ]]; then
@@ -10,7 +10,12 @@ src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ix=$(cd "$1" && pwd -P)
 objects=$(cd "$2" && pwd -P)
 out=$(cd "$3" && pwd -P)
+target=Ix.Cert.Akita.Binding.Admission.verify
 case $4 in
+  --export-wide)
+    module=CheckWideCertificate
+    theorem=Ix.Cert.Akita.Wide.Certificate.request_receipt
+    target=Ix.Cert.Akita.Wide.checkOpeningRequest ;;
   --export-recorded)
     module=CheckV7RecordedCertificate
     theorem=Ix.Cert.Akita.Binding.Direct.Recorded.accepted_receipt ;;
@@ -29,7 +34,6 @@ case $4 in
   *) exit 2 ;;
 esac
 [[ -f "$objects/$module.olean" && ! -e "$out/review-pins.txt" ]]
-target=Ix.Cert.Akita.Binding.Admission.verify
 cd "$ix"
 (
   unset LEAN_PATH

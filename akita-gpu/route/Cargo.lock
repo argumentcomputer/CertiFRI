@@ -467,6 +467,7 @@ dependencies = [
  "akita-verifier",
  "blake2b_simd",
  "jolt-field",
+ "num-bigint",
  "rayon",
  "whir-prover",
 ]

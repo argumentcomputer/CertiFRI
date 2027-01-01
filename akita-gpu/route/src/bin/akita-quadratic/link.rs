@@ -39,7 +39,7 @@ const ROUNDS_START: usize = HEADER + 4;
 const ROUND_SIZE: usize = 68;
 const _: () = assert!(ROUNDS_START == 17_912 && PROBES == 704);
 
-fn zero() -> E {
+pub(super) fn zero() -> E {
     E::new(F::from_u64(0), F::from_u64(0))
 }
 
@@ -48,7 +48,7 @@ fn one() -> E {
 }
 
 #[inline]
-fn base(n: i128) -> F {
+pub(super) fn base(n: i128) -> F {
     let m = n.unsigned_abs();
     F::from_u128_reduced(if n < 0 { Q - m } else { m })
 }
@@ -59,7 +59,7 @@ fn lift(n: i128) -> E {
 }
 
 #[inline]
-fn scale(x: E, n: i128) -> E {
+pub(super) fn scale(x: E, n: i128) -> E {
     let a = base(n);
     E::new(a * x.coeffs[0], a * x.coeffs[1])
 }
@@ -90,7 +90,7 @@ fn digest(state: &blake2b_simd::State) -> Hash {
     out
 }
 
-fn hash(tag: &[u8; 16], parts: &[&[u8]]) -> Hash {
+pub(super) fn hash(tag: &[u8; 16], parts: &[&[u8]]) -> Hash {
     digest(&framed(tag, parts))
 }
 
@@ -240,7 +240,7 @@ impl Replay {
     }
 }
 
-fn equality(point: &[E]) -> Vec<E> {
+pub(super) fn equality(point: &[E]) -> Vec<E> {
     let mut out = Vec::with_capacity(1 << point.len());
     out.push(one());
     for &x in point {
@@ -648,7 +648,7 @@ fn request(inputs: &Inputs<'_>, quad: &[u8], x: &[i64]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn load(args: &[OsString]) -> Result<WideInstance> {
+pub(super) fn load(args: &[OsString]) -> Result<WideInstance> {
     let read = |path: &OsString, limit| source::read(Path::new(path), limit);
     match args {
         [flag, root, claims, vk, proof, narrow] if flag == "--hop25" => Ok(WideInstance::hop25(
@@ -669,6 +669,19 @@ fn load(args: &[OsString]) -> Result<WideInstance> {
 }
 
 pub(super) fn run(check: bool, directory: &Path, args: &[OsString]) -> Result<()> {
+    if directory.join(super::bound::COMMITMENT).try_exists()? {
+        return Err("use matrix-finish or matrix-check for a matrix-bound request".into());
+    }
+    run_source(check, directory, args, false, false)
+}
+
+pub(super) fn run_source(
+    check: bool,
+    directory: &Path,
+    args: &[OsString],
+    bound: bool,
+    fold: bool,
+) -> Result<()> {
     candidate_only()?;
     if !check && (directory.join(QUAD).try_exists()? || directory.join(REQUEST).try_exists()?) {
         return Err("quadratic outputs already exist".into());
@@ -682,6 +695,11 @@ pub(super) fn run(check: bool, directory: &Path, args: &[OsString]) -> Result<()
         return Err("wide AIR fixture context mismatch".into());
     }
     let root: Hash = source::read(&directory.join("root.bin"), 64)?[..].try_into()?;
+    let commitment = if bound {
+        Some(super::bound::read_bound(directory, nv, &ctx, &root)?)
+    } else {
+        None
+    };
     let air = source::read(&directory.join("air.bin"), source::MAX_BODY)?;
     let opening = verify_air_external(
         &instance,
@@ -714,18 +732,18 @@ pub(super) fn run(check: bool, directory: &Path, args: &[OsString]) -> Result<()
     let start = Instant::now();
     let columns = source::materialize(&instance)?;
     check_air_targets(&columns, &opening).map_err(|e| format!("AIR source mismatch: {e:?}"))?;
-    let mut x = Vec::new();
-    x.try_reserve_exact(count)?;
-    for column in columns {
-        let offset = x.len();
-        x.resize(offset + column.len(), 0_i64);
-        x[offset..]
-            .par_iter_mut()
-            .zip(&column)
-            .for_each(|(dst, &v)| *dst = centered(v));
-    }
+    let x = cells(columns, count)?;
     println!("rebuild_and_check_ms={:.2}", ms(start));
     io::stdout().flush()?;
+    if let Some(cm) = &commitment {
+        let before = Instant::now();
+        let fresh = super::bound::commit(nv, &x)?;
+        if &fresh != cm {
+            return Err("matrix commitment differs from rebuilt source".into());
+        }
+        println!("recommit_ms={:.2}", ms(before));
+        io::stdout().flush()?;
+    }
     let quad = match &saved {
         Some((wire, _)) => wire.clone(),
         None => prove(&inputs, &x)?,
@@ -739,11 +757,135 @@ pub(super) fn run(check: bool, directory: &Path, args: &[OsString]) -> Result<()
         source::save(directory, QUAD, &quad)?;
         source::save(directory, REQUEST, &req)?;
     }
+    if bound {
+        let start = Instant::now();
+        let point = req[..nv * 32]
+            .chunks_exact(32)
+            .map(pair)
+            .collect::<Result<Vec<_>>>()?;
+        let v = pair(&req[req.len() - 32..])?;
+        let raw = super::partial::compute(&x, &point, v)?;
+        let payload = super::compress::compress(&raw)?;
+        println!(
+            "partial_and_compression_ms={:.2} opening_payload_bytes={}",
+            ms(start),
+            payload.len()
+        );
+        let tail = [quad.as_slice(), &req[req.len() - 32..], &payload].concat();
+        if check {
+            if source::read(&directory.join("tail.bin"), tail.len())? != tail {
+                return Err("inconsistent public matrix request tail".into());
+            }
+        } else {
+            source::save(directory, "tail.bin", &tail)?;
+        }
+        if fold {
+            let issue = super::shell::Issued::new(&root, &req, &payload)?;
+            let before = Instant::now();
+            let images = super::response::check(&x, &point, &issue.challenges)?;
+            let check = blake2b_simd::blake2b(&images);
+            println!(
+                "first_fold_checked=true fold_ms={:.2} checked_image_bytes={} commitment_checks={}",
+                ms(before),
+                images.len(),
+                check.to_hex()
+            );
+            println!("challenge_trace={}", hex_bytes(&issue.trace()));
+        }
+        println!(
+            "matrix_bound=true public_request_bytes={} full_opening_pending=true",
+            ctx.len() + air.len() + 256 + tail.len()
+        );
+    }
     println!(
-        "quadratic_request_checked=true quad_bytes={} request_bytes={} elapsed_ms={:.2} air_fixture_only=true p275_pcs_pending=true",
-        quad.len(), req.len(), ms(total),
+        "quadratic_request_checked=true quad_bytes={} request_bytes={} elapsed_ms={:.2} air_fixture_only={} p275_pcs_pending=true",
+        quad.len(), req.len(), ms(total), !bound,
     );
     Ok(())
+}
+
+fn hex_bytes(v: &[u8]) -> String {
+    use std::fmt::Write;
+    v.iter().fold(String::new(), |mut s, b| {
+        write!(&mut s, "{b:02x}").expect("string write");
+        s
+    })
+}
+
+// Reads exactly the four public sections. No original trace, stored
+// root, saved point or expected opening is available to this reducer.
+pub(super) fn public(dir: &Path, args: &[OsString]) -> Result<()> {
+    use whir_prover::akita_trace::wide::{verify_wide_public, WideMachine};
+    let [kind, key, claims] = args else {
+        return Err("matrix-public DIRECTORY a|c ROOT_KEY ROOT_CLAIMS".into());
+    };
+    let mode = match kind.to_str() {
+        Some("a") => WideMachine::FixedA,
+        Some("c") => WideMachine::FixedC,
+        _ => return Err("unknown machine".into()),
+    };
+    let key = source::read(Path::new(key), 1 << 24)?;
+    let claims = source::read(Path::new(claims), 160)?;
+    let digest = mode.output_digest(&key, &claims)?;
+    let ctx = source::read(&dir.join("context.bin"), 280)?;
+    let cm = source::read(&dir.join(super::bound::COMMITMENT), 256)?;
+    let air = source::read(&dir.join("air.bin"), 99999)?;
+    let tail = source::read(&dir.join("tail.bin"), 20376)?;
+    let total = ctx.len() + cm.len() + air.len() + tail.len();
+    if total >= 100000 {
+        return Err("public request exceeds cap".into());
+    }
+    let nv = match tail.len() {
+        20240 => 30,
+        20376 => 32,
+        _ => return Err("wrong public request width".into()),
+    };
+    let root = super::bound::root(nv, &ctx, &cm)?;
+    let result = verify_wide_public(mode, &key, &digest, &ctx[16..], &root, &air)?;
+    let inputs = Inputs {
+        ctx: &ctx,
+        root: &root,
+        air: &air,
+        opening: &result,
+        nv,
+    };
+    let (quad, end) = tail.split_at(tail.len() - 288);
+    let (value, opening) = end.split_at(32);
+    let v = pair(value)?;
+    let terminal = reduce(&inputs, quad)?;
+    if terminal.claim != terminal.weight * v {
+        return Err("endpoint mismatch".into());
+    }
+    let mut request = Vec::new();
+    for z in terminal.point {
+        append(&mut request, &z.coeffs)?;
+    }
+    request.extend_from_slice(&terminal.session);
+    request.extend_from_slice(value);
+    let issue = super::shell::Issued::new(&root, &request, opening)?;
+    println!(
+        "request_only=true bytes={total} nv={nv} lanes={} full_opening_pending=true",
+        issue.challenges.len()
+    );
+    println!("challenge_trace={}", hex_bytes(&issue.trace()));
+    Ok(())
+}
+
+pub(super) fn cells(columns: Vec<Vec<whir_prover::Val>>, count: usize) -> Result<Vec<i64>> {
+    let mut x = Vec::new();
+    x.try_reserve_exact(count)?;
+    for column in columns {
+        let offset = x.len();
+        x.resize(offset + column.len(), 0_i64);
+        x[offset..]
+            .par_iter_mut()
+            .zip(&column)
+            .for_each(|(dst, &v)| *dst = centered(v));
+    }
+    if x.len() != count {
+        return Err("wrong number of live source cells".into());
+    }
+    Ok(x)
 }
 
 #[cfg(test)]

@@ -55,6 +55,8 @@ import Cryptix.CertiAkita.BookVerify
 import Cryptix.CertiAkita.LinkCheck
 import Cryptix.CertiAkita.QuadCheck
 import Cryptix.CertiAkita.QuadProduct
+import Cryptix.CertiAkita.QuadSetup
+import Cryptix.CertiAkita.QuadFold
 
 /-!
 # CertiAkita

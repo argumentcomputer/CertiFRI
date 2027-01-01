@@ -31,5 +31,6 @@ akita-types = { path = "../../../akita/crates/akita-types", default-features = f
 akita-verifier = { path = "../../../akita/crates/akita-verifier", default-features = false }
 jolt-field = { git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = ["asm", "solinas"] }
 blake2b_simd = "1"
+num-bigint = { version = "0.5", default-features = false }
 rayon = "1"
 whir-prover = { path = "../../whir-prover" }

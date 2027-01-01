@@ -1,11 +1,22 @@
-//! CPU arithmetic fixture for the candidate quadratic field.
+//! Experimental p275 matrix commitment and first-fold request.
 //!
-//! This binary exercises upstream Akita ring operations without loading
-//! a schedule or asserting a hardness bound. The link diagnostic creates
-//! a quadratic sumcheck and a pending opening request, with no PCS proof.
+//! Only the full-source diagnostic computes and checks the response.
+//! The public checker issues the challenge without consuming a PCS proof.
 
+#[path = "akita-quadratic/bound.rs"]
+mod bound;
+#[path = "akita-quadratic/compress.rs"]
+mod compress;
 #[path = "akita-quadratic/link.rs"]
 mod link;
+#[path = "akita-quadratic/matrix.rs"]
+mod matrix;
+#[path = "akita-quadratic/partial.rs"]
+mod partial;
+#[path = "akita-quadratic/response.rs"]
+mod response;
+#[path = "akita-quadratic/shell.rs"]
+mod shell;
 
 use akita_config::{proof_optimized::fp128, CommitmentConfig};
 use akita_params::{detect_field_modulus, SisModulusProfileId};
@@ -25,7 +36,15 @@ use std::{
 type E = Ext2<F>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const Q: u128 = u128::MAX - 274;
-const USAGE: &str = "akita-quadratic ring D INPUT OUTPUT (D = 256, 512, 1024 or 2048)";
+const USAGE: &str = concat!(
+    "akita-quadratic matrix-{begin,air,finish,check,response} DIR --hop25 KEY CLAIMS HOP25_KEY PROOF NARROW_CLAIMS\n",
+    "akita-quadratic matrix-{begin,air,finish,check,response} DIR --direct VK PROOF CLAIMS PIN_FILE\n",
+    "akita-quadratic matrix-public DIR a|c KEY CLAIMS\n",
+    "akita-quadratic matrix-fixture M N INPUT OUTPUT\n",
+    "akita-quadratic partial-fixture WIDTH INPUT OUTPUT\n",
+    "akita-quadratic ring D INPUT OUTPUT (D = 256, 512, 1024 or 2048)\n",
+    "The earlier link and check commands use a separate AIR fixture."
+);
 
 /// Keep this experiment separate from the existing fp128_dense and
 /// generated SIS tables, even if a future upstream revision adds a tag.
@@ -142,7 +161,46 @@ fn ring<const D: usize>(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn run(args: &[OsString]) -> Result<()> {
+    if let [cmd, m, n, src, dst] = args {
+        if cmd == "matrix-fixture" {
+            return bound::fixture(m, n, src, dst);
+        }
+    }
+    if let [cmd, width, src, dst] = args {
+        if cmd == "partial-fixture" {
+            candidate_only()?;
+            let width: usize = width.to_str().ok_or("bad partial width")?.parse()?;
+            if !matches!(width, 1 | 2 | 4) {
+                return Err("expected width 1, 2 or 4".into());
+            }
+            let off = 32 * (10 + 2 * width.ilog2() as usize);
+            let size = off + 8 * width * width * 1024;
+            let input = ix_prover_akita::link_source::read(std::path::Path::new(src), size)?;
+            if input.len() != size {
+                return Err("partial fixture needs the full point and grid".into());
+            }
+            let point = input[..off]
+                .chunks_exact(32)
+                .map(|pair| -> Result<E> { Ok(E::new(decode(&pair[..16])?, decode(&pair[16..])?)) })
+                .collect::<Result<Vec<_>>>()?;
+            let cells = input[off..]
+                .chunks_exact(8)
+                .map(|c| i64::from_le_bytes(c.try_into().expect("i64")))
+                .collect::<Vec<_>>();
+            let mut output = partial::fixture(width, &cells, &point)?;
+            let d = output.len() - 4096 - 32;
+            output.extend_from_slice(&compress::compress(&output[d..d + 4096])?);
+            let mut f = File::create_new(dst)?;
+            f.write_all(&output)?;
+            f.sync_all()?;
+            println!("width={width} partial_bytes={}", output.len());
+            return Ok(());
+        }
+    }
     if let [cmd, dir, inputs @ ..] = args {
+        if let Some(op) = cmd.to_str().and_then(|s| s.strip_prefix("matrix-")) {
+            return bound::run(op, std::path::Path::new(dir), inputs);
+        }
         if cmd == "link" || cmd == "check" {
             return link::run(cmd == "check", std::path::Path::new(dir), inputs);
         }

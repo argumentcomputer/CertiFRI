@@ -1,11 +1,14 @@
 """Check the p275 link transcript against the public request fixture.
 
 The binary comparison goes to stdout for CheckQuadCalls.lean. Hash
-counts on stderr include the verifier's seven link domains only.
+counts on stderr cover the seven link domains. With --matrix the
+output is the fold seed and digest of the signed challenge bank.
+The root and opening images are parsed from the public sections.
 This assumes the public AIR was checked separately.
 """
 
 import argparse
+from math import comb
 from collections import Counter
 from hashlib import blake2b
 from pathlib import Path
@@ -101,7 +104,38 @@ class Queries:
         print(f"nv={nv} calls={total} blocks={blocks} gold_trials={gold}", file=sys.stderr)
 
 
-def trace(directory):
+def signed_row(raw):
+    # Choose the 64 support positions in colexicographic order. The
+    # low word then assigns signs in increasing coefficient order.
+    rank = num(raw[8:34]) % 2**203
+    signs = num(raw[:8])
+    row = bytearray(256)
+    k = 64
+    for i in reversed(range(256)):
+        if k and rank >= comb(i, k):
+            row[i] = 1
+            rank -= comb(i, k)
+            k -= 1
+    require(rank == k == 0, "support rank")
+    for i, hit in enumerate(row):
+        if hit:
+            row[i] = 255 if signs & 1 else 1
+            signs >>= 1
+    return row
+
+
+def matrix_root(ctx, nv, cm):
+    width = 2**((nv-10)//2)
+    count = 20 << (27 if nv == 32 else 24)
+    shape = [2, nv, count, width, width, 1024, 1, 256, 1, 65536, 65536, 8, 8,
+             1, 2, 256, 1, 256, 2, 128, 32, 1, 16, 1, 64, 267, 24, 1]
+    data = b"IX.Akita.QMat002" + le(P, 16) + le(0xDEADBEEFCAFEBABE, 32)
+    data += b"".join(le(x, 8) for x in shape)
+    require(len(data) == 288, "unstable descriptor")
+    return Queries().query(b"QRoot", ctx, data, cm)
+
+
+def trace(directory, matrix=False):
     def read(filename, cap):
         with (directory / (filename + ".bin")).open("rb") as f:
             data = f.read(cap+1)
@@ -110,13 +144,26 @@ def trace(directory):
 
     ctx = read("context", 280)
     air = read("air", 2**20)
-    wire = read("quad", START + 32*68)
-    request = read("quad-request", 1120)
+    if matrix:
+        cm = read("commitment", 256)
+        tail = read("tail", START + 32*68 + 288)
+        require(len(ctx)+len(cm)+len(air)+len(tail) < 100000, "request too large")
+        wire, value, opening = tail[:-288], tail[-288:-256], tail[-256:]
+        for image in (cm, opening):
+            require(len(image) == 256, "matrix image size")
+            for j in range(0, 256, 16):
+                require(num(image[j:j+16]) < P, "matrix image coefficient")
+        pair(value)
+    else:
+        wire = read("quad", START + 32*68)
+        request = read("quad-request", 1120)
     nv, rem = divmod(len(wire)-START, 68)
-    require(nv in (30, 32) and not rem and len(request) == nv*32 + 96, "invalid shape")
+    require(nv in (30, 32) and not rem, "invalid shape")
     require(len(ctx) == 280 and ctx[:16] == b"IX.Akita.Link.v1", "invalid context")
     root = air[4:68]
     require(len(root) == 64 and num(wire[:4]) < 16, "invalid root or nonce")
+    if matrix:
+        require(matrix_root(ctx, nv, cm) == root, "wrong matrix root")
     q = Queries()
     seed = q.query(b"LSeed", ctx, root, air, wire[:4])
     gold = b"".join(q.gold(seed, i) for i in range(5))
@@ -141,13 +188,26 @@ def trace(directory):
         point += encode(x)
         claim = horner([a, add(add(claim, a, -2), b, -1), b], x)
     session = q.query(b"QOpen", root, state)
-    require(request[:-32] == point + session, "request point or session mismatch")
-    pair(request[-32:])
     q.report(nv, air)
+    if matrix:
+        seed = q.query(b"QFold", root, point + session + value, opening, le(0))
+        lanes = 2**((nv-10)//2)
+        bank = blake2b(digest_size=64)
+        for i in range(lanes):
+            bank.update(signed_row(q.query(b"QLane", seed, le(i, 8))))
+        # Include the separately computed 848-byte root input.
+        print(f"all_calls={sum(q.calls.values())+1} all_blocks={sum(q.blocks.values())+7}",
+              file=sys.stderr)
+        return seed + bank.digest()
+    require(len(request) == nv*32 + 96 and request[:-32] == point + session,
+            "request point or session mismatch")
+    pair(request[-32:])
     return out + point + state + session + encode(claim)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("directory", type=Path)
-    sys.stdout.buffer.write(trace(cli.parse_args().directory))
+    cli.add_argument("--matrix", action="store_true")
+    args = cli.parse_args()
+    sys.stdout.buffer.write(trace(args.directory, args.matrix))

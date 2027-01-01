@@ -1937,7 +1937,8 @@ def verifyAirSectionTransparentWithSpec (H : WhirHashOracle)
     let (c', v) ← c.readFrontExt5
     c := c'
     targets := targets.push v
-  let _tEnd := observeExt5SliceWith H t targets
+  -- There is no subsequent challenge or returned challenger here.
+  -- The shift check below still checks the entire target array.
   if !c.finish then failure
   let (wA, wB, wS, wC) ← evalShiftBatchWeights z0 z1 muA muB muC muD zHi zWhir
   let expectedSh ← evalShiftBatchTarget wA wB wS wC gammaSh targets

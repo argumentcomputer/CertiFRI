@@ -207,6 +207,33 @@ on all inputs, including rejected keys. These counts are specific
 to the 0.7 matrix verifier. Repeat the measurement on the exact 0.6
 target and regenerate any affected pins if adopting the change.
 
+The [five grounding diagnostics](certiakita-matrix-fold.md#from-array-layouts-to-grounding)
+are useful for full-sized closures. At Ix `57325c3bbd`, the Boolean
+prefix method and explicit program-line branch preserve all three
+manifest parsers and bring the stdin closure down to 5,447,920 tree
+nodes. The [kernel-checked replacements](../scripts/akita-ixcc/MatrixPrimitives.lean)
+cover the bounded cursor header, successful UTF-8 decoding and signed
+boundary sums. The matrix export also supplies a closed quadratic
+field witness. Each of the five checks now passes on that input.
+Run them on the exact 0.6 target before considering any of these
+changes for release.
+
+After the five source checks pass, test strict evaluation separately.
+In the transparent AIR, `verifyAirSectionTransparentWithSpec` updated
+the challenger once more after the final challenge and discarded it.
+Removing only this unused update passed the strict evaluation test.
+The kernel replayed equality with the original function for all
+inputs. Keep the target reads, final shift check, and every observation
+that feeds a subsequent challenge. The ZK path is unchanged.
+
+Two additional compiler changes are independent of the manifest.
+Ix `52c1e95341` aligns the executable reader with the 32,768-instance
+direct-object shape limit. This raises the resource allowance of all
+counted-cells executable readers. Ix `511476f3de` lets late parameter
+promotion finish boxing the stored values, with an upper bound of
+six passes. Recheck the consumption limits, generated code and
+independent artifact pins when assessing either change.
+
 ## What the 0.6 session can return now
 
 1. For the same public one-shard input, save the original VK, claims

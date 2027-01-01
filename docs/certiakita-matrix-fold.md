@@ -242,10 +242,8 @@ covers the four sections. The expected output and key are external
 public inputs. The caller must compare the expected digest to the
 application's intended claim.
 
-Use local Ix commit `8aa425be93360e151f24da6c6dad925ba6b27639`
-on `jcb/ix-0.7-certiakita` for the single-input export below. It
-includes the shared shape limit from `52c1e95341` and the
-equivalent key validator with smaller stored kernel terms.
+Use local Ix commit `57325c3bbdd7b8a03c750e2cbbc94b7fcd1af5b6`
+on `jcb/ix-0.7-certiakita` for the single-input export below.
 The earlier closure comparisons and compiler diagnostics refer to
 their own revisions. All keep the same manifest bytes. The
 entry-index parser has a proof of equality to
@@ -256,8 +254,9 @@ first-pass ANF definition from 16,882 nodes to 13,522, below the
 the single-input pins with the seven-argument receipt's addresses.
 
 The export script elaborates Ix's `String.length` equation in the
-same environment for both closures and includes the [byte equality
-theorem](../scripts/akita-ixcc/MatrixDecEq.lean) in each. The independent Route D reader
+same environment for both closures. Both include the [byte equality
+theorem](../scripts/akita-ixcc/MatrixDecEq.lean) and [three operation
+equations](../scripts/akita-ixcc/MatrixPrimitives.lean). The independent Route D reader
 offers an opt-in `--large-theorem` mode with a 256 MiB theorem file
 limit and 131,072 records and blobs. The default remains 128 MiB and
 65,536 records and blobs. The binary cap is separately set to 160 MiB.
@@ -474,6 +473,76 @@ bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --nodes
 
 Exit 0 means both counts fit. Exit 3 means a limit was exceeded.
 The result does not cover the other grounding checks.
+
+### From array layouts to grounding
+
+At `8aa425be93` a later parameter promotion changed the layout of
+an array in `Cryptix.CertiFRI.P3.Wire.manyAux`. The four-pass
+compiler tried to push a counted natural into a packed 64-bit array.
+The fifth pass inserted the missing `UInt64.ofNat`, and the sixth
+found no further change. Ix `511476f3de` uses six as the common limit
+for the three boxing paths and stops at the first fixed point.
+The kernel replayed the simulation proofs at that bound. The packed
+store check remains in force.
+
+That input passed lowering, but five checks in `groundCheckArrL`
+still failed. The Nat library grounded separately. The following
+changes left all five predicates intact.
+
+| Predicate | Cause in the first failing input | Change |
+| --- | --- | --- |
+| `notOpaque` | Two paths reached the panic formatter and `String.Internal.append`. | Compare only the Boolean prefix method and use proved in-bounds reads after the four-byte header check. |
+| `caseRecP` | UTF-8 decoding used the equality recursor in the dependent option getter. | Use `Option.get_eq_getD` with the existing success premise. |
+| `proj` | The signed public sum reached `Int.NonNeg` via order instances. | Split on the signed integer constructors and use the proved zero-multiplicity test. |
+| `letWitL` | The two quadratic computations lacked a closed domain witness. | Export zero of type `QuadField.E` in both environments. |
+| `letTyped` | The manifest loop generated a continuation over the program-line match. | Write the two branches explicitly and prove equality to the prior parser. |
+
+With Ix `57325c3bbd` each predicate reported **zero failures across
+2,135 declarations**. The kernel replayed equality of the three
+manifest readers for every input. The stdin node count dropped to
+5,447,920. Two exports reproduced the same 152,488,668-byte program
+before the final transparent AIR change. That program passed the
+five source predicates but failed the separate strict evaluation check.
+
+### Transparent AIR transcript
+
+The strict evaluation check identified one unused computation in
+`verifyAirSectionTransparentWithSpec`. After the last challenge it
+observed the final 20 targets into a new challenger state and discarded
+it. The verifier returns the root, evaluation point and targets.
+No later challenge reads this state. The transparent verifier now
+omits that computation. The target reads, end-of-input test, batch
+weights and final shift equation are unchanged. The ZK verifier is
+unchanged too.
+
+The kernel replayed equality by reflexivity with the original
+transparent AIR function at Cryptix `97dd1a15`. This covers the
+result for every oracle, AIR evaluator, parameter set, public input
+and byte string. It makes no claim that the two functions perform
+the same number of operations. The revised export reported zero
+strict local-binding failures, zero array-bound failures and zero
+empty-recursion or empty-case failures. The same Init A frame passed
+in Lean and all ten altered frames were rejected.
+
+Two exports agreed on the 152,488,471-byte program, with 22,626
+constants. Its anonymous theorem environment has 73,715 constants
+and 188,857,224 bytes. The program still uses 5,447,920 stdin nodes
+and 4,154,972 Nat library nodes. The affected CertiWHIR `AirSection`
+and `WhirBody` proofs and the CertiAkita prefix and frame audits
+rebuilt on the CPU server. The lowered program has 1,203 functions.
+
+To run the [source checks](../scripts/akita-ixcc/CheckMatrixSource.lean)
+on a named binary before paying for native compilation, use
+
+```bash
+rc=0
+bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$OUT" --source-checks || rc=$?
+test "$rc" = 5 || exit 1
+```
+
+This diagnostic uses the counted-cells stdin front end, the array-aware
+shape certificate and both grounding decisions. Passing returns 5.
+The diagnostic checks neither theorem admission nor executable bytes.
 
 ## Remaining work
 

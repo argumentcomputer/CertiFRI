@@ -150,7 +150,7 @@ both `String.decEq` and `IxStringEquations.String_decEq`. Their
 64-byte addresses begin with `73a41abca255fc6b` and
 `100031d4e31d278b`. The old pairs cannot select that equation. These
 lookup failures occur during compilation, separately from the 32-byte
-prefixes bound into every Ix claim. The four Route D review addresses
+prefixes bound into the original claim on this path. The four Route D review addresses
 are still 64 bytes each.
 
 Ix `a88a4f63aa` registers both full addresses for string equality
@@ -159,6 +159,11 @@ The repaired table proposes these equations for the matrix input.
 The kernel still checks each proposal. The older table entries remain
 for compatibility. These changes leave the claim encoding and Akita
 v8 digest suite unchanged.
+
+At Ix `57325c3bbd`, three additional operations use full 64-byte
+address pairs. The export includes the [UTF-8, header-read and
+signed-sum equations](../scripts/akita-ixcc/MatrixPrimitives.lean).
+All five active pairs can be read from the named binary environment.
 
 ## If every live binding must use 512 bits
 

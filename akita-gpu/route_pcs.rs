@@ -91,6 +91,30 @@ fn key(nv: usize) -> ScheduleLookupKey {
     ScheduleLookupKey::single(PolynomialGroupLayout::new(nv, 1))
 }
 
+/// Bytes between the live length and the variable coefficient payload in
+/// the wide benchmark. Resolve the input-independent part from the catalog
+/// alone so a proof cannot select a new commitment profile in Lean.
+pub fn wide_profile(nv: usize) -> Result<Vec<u8>> {
+    if !matches!(nv, 24 | 26 | 28 | 30) {
+        return Err("unsupported wide schedule".into());
+    }
+    let scheme = scheme()?;
+    let selected = scheme.schedules().resolve_key(&key(nv))?;
+    let profile = selected.profiles().final_group;
+    let n = profile.outer_compression_plan()?.terminal_coefficients();
+    if n != 16 {
+        return Err("unexpected terminal commitment width".into());
+    }
+    let zeros = [0u8; 256];
+    let suffix = Commitment::<F>::deserialize_uncompressed_exact(&zeros, &n)?;
+    let group = CommittedGroup::new(profile, suffix)?;
+    let (_, prefix) = bind(nv, 1, b"public profile", selected.selection(), &group)?;
+    if !prefix.ends_with(&zeros) || prefix.len() != 556 {
+        return Err("unexpected canonical group encoding".into());
+    }
+    Ok(prefix[17..300].to_vec())
+}
+
 fn digest(domain: &[u8; 16], parts: &[&[u8]]) -> [u8; 64] {
     let mut h = blake2b_simd::Params::new()
         .hash_length(64)
@@ -151,6 +175,20 @@ fn challenges(nv: usize, pins: &Pins) -> Result<(Vec<F>, [u8; 64])> {
         }
     }
     Ok((point, digest(b"IX.Akita.Open.v1", &[root])))
+}
+
+/// Independent comparison bytes for the public challenge point, session
+/// and value. This only exports verifier inputs, never a prover handle.
+pub fn request_bytes(nv: usize, context: &[u8], wire: &[u8]) -> Result<Vec<u8>> {
+    let public = decode(&scheme()?, nv, context, wire)?;
+    let (point, session) = challenges(nv, &public.pins)?;
+    let mut out = Vec::with_capacity(16 * (nv + 1) + 64);
+    for x in point {
+        x.serialize_uncompressed(&mut out)?;
+    }
+    out.extend_from_slice(&session);
+    public.value.serialize_uncompressed(&mut out)?;
+    Ok(out)
 }
 
 // Same Lagrange order as Akita's quickstart (least-significant axis first).

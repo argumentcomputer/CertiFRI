@@ -154,21 +154,19 @@ fn build_gkr_logup_tree_4ary<A: AirSpec>(
     let mut layers_den: Vec<Vec<Ext5>> = vec![Vec::new(); num_layers + 1];
 
     // Evaluate `16` leaves per macro-row in parallel (LSB leaf index `(g << 4) | slot`).
-    let macro_leaves: Vec<([Ext5; LOGUP_LEAVES_PER_MACRO], [Ext5; LOGUP_LEAVES_PER_MACRO])> =
-        (0..num_macro)
-            .into_par_iter()
-            .map(|g| {
-                let (wc, ws) = load_macro_row_and_shift(cols, g);
-                air.eval_macro_row_16_leaves_base(g, m_hi, &wc, &ws, alpha_lu, beta_bus)
-            })
-            .collect();
-
-    let mut leaf_n = Vec::with_capacity(num_macro * LOGUP_LEAVES_PER_MACRO);
-    let mut leaf_d = Vec::with_capacity(num_macro * LOGUP_LEAVES_PER_MACRO);
-    for (ns, ds) in macro_leaves {
-        leaf_n.extend_from_slice(&ns);
-        leaf_d.extend_from_slice(&ds);
-    }
+    // Write each pair of slices directly into its final location. A second
+    // copy of all leaf pairs would cost 40 GiB at log_n = 27.
+    let mut leaf_n = vec![Ext5::ZERO; num_macro * LOGUP_LEAVES_PER_MACRO];
+    let mut leaf_d = vec![Ext5::ZERO; num_macro * LOGUP_LEAVES_PER_MACRO];
+    leaf_n.par_chunks_exact_mut(LOGUP_LEAVES_PER_MACRO)
+        .zip(leaf_d.par_chunks_exact_mut(LOGUP_LEAVES_PER_MACRO))
+        .enumerate()
+        .for_each(|(g, (ns, ds))| {
+            let (wc, ws) = load_macro_row_and_shift(cols, g);
+            let (n, d) = air.eval_macro_row_16_leaves_base(g, m_hi, &wc, &ws, alpha_lu, beta_bus);
+            ns.copy_from_slice(&n);
+            ds.copy_from_slice(&d);
+        });
     layers_num[num_layers] = leaf_n;
     layers_den[num_layers] = leaf_d;
 
@@ -326,6 +324,40 @@ fn build_macro_tables_ext5(
     (cur_w, cur_shift)
 }
 
+/// Build the extension tables directly at the first challenge. This
+/// avoids the 120 full-height extension columns before the first fold.
+fn first_fold_macro_tables(cols: &[Vec<Val>], pairs: usize, alpha: Ext5)
+    -> (Vec<Vec<Ext5>>, Vec<Vec<Ext5>>)
+{
+    const WIDTH: usize = AIR_BANKS * AIR_NUM_COLS;
+    let mut columns: Vec<Vec<_>> = (0..WIDTH + AIR_SHIFT_EVALS)
+        .into_par_iter()
+        .map(|slot| {
+            let get = |g: usize| {
+                if slot < WIDTH {
+                    return cols[slot % AIR_NUM_COLS][4 * g + slot / AIR_NUM_COLS];
+                }
+                let Some((a, b, c, d)) = blake2b_pred_macro_rows(g) else {
+                    return Val::ZERO;
+                };
+                let i = slot - WIDTH;
+                match i {
+                    0..=7 => cols[i][4 * a + 2],
+                    8..=15 => cols[i][4 * c + 2],
+                    16..=23 => cols[i - 16][4 * b + 3],
+                    24..=31 => cols[i - 16][4 * d + 3],
+                    _ => cols[16 + (i - 32) / 4][4 * [a, b, c, d][i % 4] + 3],
+                }
+            };
+            (0..pairs)
+                .map(|i| fold_pair(ext5_from_base(get(2*i)), ext5_from_base(get(2*i+1)), alpha))
+                .collect()
+        })
+        .collect();
+    let shifted = columns.split_off(WIDTH);
+    (columns, shifted)
+}
+
 /// Evaluates one degree-5 `4`-row banked outer AIR + LogUp-leaf sumcheck round at `t = 0..=5`.
 #[allow(clippy::too_many_arguments)]
 fn eval_banked_air_round<A: AirSpec>(
@@ -336,6 +368,7 @@ fn eval_banked_air_round<A: AirSpec>(
     r_slot: &[Ext5; 4],
     eq_tau: &[Ext5],
     eq_rlu: &[Ext5],
+    base: Option<&[Vec<Val>]>,
     cur_w: &[Vec<Ext5>],
     cur_shift: &[Vec<Ext5>],
     zeta: Ext5,
@@ -354,20 +387,36 @@ fn eval_banked_air_round<A: AirSpec>(
 
         let mut w0 = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
         let mut dw = [[Ext5::ZERO; AIR_NUM_COLS]; AIR_BANKS];
-        for b in 0..AIR_BANKS {
-            for c in 0..AIR_NUM_COLS {
-                let idx = b * AIR_NUM_COLS + c;
-                let v0 = cur_w[idx][2 * p];
-                w0[b][c] = v0;
-                dw[b][c] = cur_w[idx][2 * p + 1] - v0;
-            }
-        }
         let mut s0 = [Ext5::ZERO; AIR_SHIFT_EVALS];
         let mut ds = [Ext5::ZERO; AIR_SHIFT_EVALS];
-        for k in 0..AIR_SHIFT_EVALS {
-            let v0 = cur_shift[k][2 * p];
-            s0[k] = v0;
-            ds[k] = cur_shift[k][2 * p + 1] - v0;
+        if let Some(cols) = base {
+            debug_assert_eq!(round_j, 0);
+            let (lo, ls) = load_macro_row_and_shift(cols, 2 * p);
+            let (hi, hs) = load_macro_row_and_shift(cols, 2 * p + 1);
+            for b in 0..AIR_BANKS {
+                for c in 0..AIR_NUM_COLS {
+                    w0[b][c] = ext5_from_base(lo[b][c]);
+                    dw[b][c] = ext5_from_base(hi[b][c] - lo[b][c]);
+                }
+            }
+            for k in 0..AIR_SHIFT_EVALS {
+                s0[k] = ext5_from_base(ls[k]);
+                ds[k] = ext5_from_base(hs[k] - ls[k]);
+            }
+        } else {
+            for b in 0..AIR_BANKS {
+                for c in 0..AIR_NUM_COLS {
+                    let idx = b * AIR_NUM_COLS + c;
+                    let v0 = cur_w[idx][2 * p];
+                    w0[b][c] = v0;
+                    dw[b][c] = cur_w[idx][2 * p + 1] - v0;
+                }
+            }
+            for k in 0..AIR_SHIFT_EVALS {
+                let v0 = cur_shift[k][2 * p];
+                s0[k] = v0;
+                ds[k] = cur_shift[k][2 * p + 1] - v0;
+            }
         }
 
         let mut z_pt = vec![Ext5::ZERO; m_hi];
@@ -572,7 +621,7 @@ fn prove_gkr_logup_4ary_transparent<A: AirSpec>(
     ch: &mut WhirChallenger,
     #[cfg(feature = "cuda")] cuda_ctx: Option<crate::cuda::CudaContext>,
 ) -> Result<(Vec<Ext5>, Ext5, Ext5), WireError> {
-    let (schedule, layers_num, layers_den) =
+    let (schedule, mut layers_num, mut layers_den) =
         build_gkr_logup_tree_4ary(air, cols, log_n, alpha_lu, beta_bus);
     let den_0 = layers_den[0][0];
     if den_0 == Ext5::ZERO || layers_num[0][0] != pub_rat * den_0 {
@@ -605,6 +654,8 @@ fn prove_gkr_logup_4ary_transparent<A: AirSpec>(
                     cd[c].push(layers_den[k + 1][4 * i + c]);
                 }
             }
+            layers_num[k + 1] = Vec::new();
+            layers_den[k + 1] = Vec::new();
             #[cfg(feature = "cuda")]
             let gpu_res = if let Some(ctx) = cuda_ctx.filter(|_| len >= 2 * crate::cuda::GPU_SUMCHECK_MIN_PAIRS) {
                 match ctx.init_gkr_4ary_state(&r_cur, &cn, &cd) {
@@ -823,7 +874,7 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
     let mut claim = lam_num * v_num + lam_den * v_den;
     let mut eq_tau = eq_table(&tau_hi);
     let mut eq_rlu = eq_table(r_hi_lu);
-    let (mut cur_w, mut cur_shift) = build_macro_tables_ext5(cols, params.log_n);
+    let (mut cur_w, mut cur_shift) = (Vec::new(), Vec::new());
     let mut cur_len = 1usize << m_hi;
     let mut z_hi = Vec::with_capacity(m_hi);
 
@@ -836,6 +887,7 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
             &r_slot,
             &eq_tau,
             &eq_rlu,
+            (j == 0).then_some(cols),
             &cur_w,
             &cur_shift,
             zeta,
@@ -856,10 +908,14 @@ fn run_air_outer_prove_transparent<A: AirSpec>(
         z_hi.push(alpha);
         eq_tau = fold_lsb_once(&eq_tau, alpha);
         eq_rlu = fold_lsb_once(&eq_rlu, alpha);
-        cur_w.par_iter_mut().for_each(|col| *col = fold_lsb_once(col, alpha));
-        cur_shift
-            .par_iter_mut()
-            .for_each(|col| *col = fold_lsb_once(col, alpha));
+        if j == 0 {
+            (cur_w, cur_shift) = first_fold_macro_tables(cols, cur_len / 2, alpha);
+        } else {
+            cur_w.par_iter_mut().for_each(|col| *col = fold_lsb_once(col, alpha));
+            cur_shift
+                .par_iter_mut()
+                .for_each(|col| *col = fold_lsb_once(col, alpha));
+        }
         cur_len /= 2;
     }
 
@@ -1974,6 +2030,7 @@ fn run_air_outer_prove_zk<A: AirSpec>(
             &r_slot,
             &eq_tau,
             &eq_rlu,
+            None,
             &cur_w,
             &cur_shift,
             zeta,
@@ -2827,6 +2884,29 @@ mod tests {
             }
             cols
         }
+    }
+
+    #[test]
+    fn first_fold_matches_all_materialized_columns_and_round() {
+        let log_n = 12;
+        let cols = ToyBankedAir::generate_valid_cols(log_n, 39);
+        let alpha = ext5_from_coeffs([3, 7, 11, 19, 23].map(Val::from_u64));
+        let (w, s) = build_macro_tables_ext5(&cols, log_n);
+        let pairs = 1 << (log_n - 3);
+        let (fw, fs) = first_fold_macro_tables(&cols, pairs, alpha);
+        assert_eq!(fw.len(), AIR_BANKS * AIR_NUM_COLS);
+        assert_eq!(fs.len(), AIR_SHIFT_EVALS);
+        for (source, folded) in w.iter().chain(&s).zip(fw.iter().chain(&fs)) {
+            assert_eq!(fold_lsb_once(source, alpha), *folded);
+        }
+        let eq = eq_table(&vec![alpha; log_n - 2]);
+        let eval = |base, cur: &[Vec<Ext5>], shift: &[Vec<Ext5>]| {
+            eval_banked_air_round(
+                &ToyBankedAir, log_n - 2, 0, &[], &[alpha; 4], &eq, &eq, base, cur, shift,
+                alpha, alpha + Ext5::ONE, -alpha, alpha, alpha, Ext5::ONE, pairs,
+            )
+        };
+        assert_eq!(eval(None, &w, &s), eval(Some(&cols), &[], &[]));
     }
 
     impl AirSpec for ToyBankedAir {

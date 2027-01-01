@@ -487,6 +487,11 @@ info: def Cryptix.CertiAkita.BookRhs.layouts : Cryptix.CertiAkita.BookWire.Profi
   Array Cryptix.CertiAkita.BookRhs.Layout :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 =>
+    #[Cryptix.CertiAkita.BookRhs.Layout.compressed 1 4, Cryptix.CertiAkita.BookRhs.Layout.compressed 1 8,
+      Cryptix.CertiAkita.BookRhs.Layout.compressed 6 1, Cryptix.CertiAkita.BookRhs.Layout.compressed 5 1,
+      Cryptix.CertiAkita.BookRhs.Layout.compressed 5 1, Cryptix.CertiAkita.BookRhs.Layout.rawTwo,
+      Cryptix.CertiAkita.BookRhs.Layout.rawOne]
   | Cryptix.CertiAkita.BookWire.Profile.nv30 =>
     #[Cryptix.CertiAkita.BookRhs.Layout.compressed 1 4, Cryptix.CertiAkita.BookRhs.Layout.compressed 3 4,
       Cryptix.CertiAkita.BookRhs.Layout.compressed 6 1, Cryptix.CertiAkita.BookRhs.Layout.compressed 5 1,
@@ -998,6 +1003,7 @@ fun alpha tau1 rs =>
 info: def Cryptix.CertiAkita.BookRhs.rootFirst : Cryptix.CertiAkita.BookWire.Profile → ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => 9
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => 9
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => 13
 -/

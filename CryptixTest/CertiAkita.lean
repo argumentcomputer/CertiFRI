@@ -4,6 +4,7 @@ import CryptixTest.CertiAkita.Interactive
 import CryptixTest.CertiAkita.Recursion
 import CryptixTest.CertiAkita.RustQuickstart
 import CryptixTest.CertiAkita.Book
+import CryptixTest.CertiAkita.Linked
 import CryptixTest.CertiAkita.FoldExtract
 import CryptixTest.CertiAkita.FoldRows
 import CryptixTest.CertiAkita.FusedTree

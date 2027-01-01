@@ -45,10 +45,10 @@ private theorem mixed_injective {k : Nat} {xs ys : ByteArray} {cs : Array Challe
   have hj' : j%128 < 128 := Nat.mod_lt _ (by decide)
   rw [← Nat.div_add_mod j 128,← slot28_bit xs (j/128) _ hj',← slot28_bit ys (j/128) _ hj',e]
 
-private theorem units_injective {xs ys : ByteArray} {cs : Array Challenge}
-    (sx : xs.size = 16512) (sy : ys.size = 16512)
-    (hx : some (Array.ofFn (n := 1024) fun i => candidate30 xs i.val) = some cs)
-    (hy : some (Array.ofFn (n := 1024) fun i => candidate30 ys i.val) = some cs) :
+private theorem units_injective {xs ys : ByteArray} {cs : Array Challenge} {k len : Nat}
+    (sx : xs.size = len) (sy : ys.size = len) (aligned : k*129 = 8*len)
+    (hx : some (Array.ofFn (n := k) fun i => candidate30 xs i.val) = some cs)
+    (hy : some (Array.ofFn (n := k) fun i => candidate30 ys i.val) = some cs) :
     xs = ys := by
   apply tape_ext (sx.trans sy.symm)
   intro j hj
@@ -62,17 +62,25 @@ theorem decode_injective {n : Nat} {xs ys : ByteArray} {cs : Array Challenge}
     xs = ys := by
   have sx := (accepted n xs).mp (by rw [hx]; rfl)
   have sy := (accepted n ys).mp (by rw [hy]; rfl)
-  rcases sx with a | a
+  rcases sx with a | a | a
   · have b : n = 30 ∧ ys.size = 16512 := by omega
     rw [decode?,ite_eq_left a] at hx
     rw [decode?,ite_eq_left b] at hy
-    exact units_injective a.2 b.2 hx hy
+    exact units_injective (k := 1024) a.2 b.2 sizes.2.2.2.2.2 hx hy
   · have b : n = 28 ∧ ys.size = 8192 := by omega
     have na : ¬ (n = 30 ∧ xs.size = 16512) := by omega
     have nb : ¬ (n = 30 ∧ ys.size = 16512) := by omega
     rw [decode?,ite_eq_right na,ite_eq_left a] at hx
     rw [decode?,ite_eq_right nb,ite_eq_left b] at hy
     exact mixed_injective (k := 512) a.2 b.2 hx hy
+  · have b : n = 32 ∧ ys.size = 33024 := by omega
+    have ax : ¬ (n = 30 ∧ xs.size = 16512) := by omega
+    have ay : ¬ (n = 30 ∧ ys.size = 16512) := by omega
+    have bx : ¬ (n = 28 ∧ xs.size = 8192) := by omega
+    have by' : ¬ (n = 28 ∧ ys.size = 8192) := by omega
+    rw [decode?,ite_eq_right ax,ite_eq_right bx,ite_eq_left a] at hx
+    rw [decode?,ite_eq_right ay,ite_eq_right by',ite_eq_left b] at hy
+    exact units_injective (k := 2048) a.2 b.2 sizes32.2.2 hx hy
 
 theorem Layout.mixed64_injective {k : Nat} {xs ys : ByteArray} {cs : Array Challenge}
     (hx : (Layout.mixed64 k).read? xs = some cs)

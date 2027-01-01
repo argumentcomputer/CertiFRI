@@ -33,6 +33,8 @@ inductive Layout where
 
 /-- Nonterminal levels in the public fold order. -/
 def layouts : Profile → Array Layout
+  | .nv32 => #[.compressed 1 4, .compressed 1 8, .compressed 6 1,
+      .compressed 5 1, .compressed 5 1, .rawTwo, .rawOne]
   | .nv30 => #[.compressed 1 4, .compressed 3 4, .compressed 6 1,
       .compressed 5 1, .compressed 5 1, .rawTwo, .rawOne]
   | .nv28 => #[.compressed 1 8, .compressed 3 2, .compressed 6 1,

@@ -17,14 +17,16 @@ open BookWire (Profile)
 open Fp128 (F le)
 
 def rounds : Profile → Nat
+  | .nv32 => 28
   | .nv30 => 27
   | .nv28 => 26
 
 def low : Profile → Nat
-  | .nv30 => 7
+  | .nv32 | .nv30 => 7
   | .nv28 => 6
 
 def tapeLen : Profile → Nat
+  | .nv32 => 33024
   | .nv30 => 16512
   | .nv28 => 8192
 
@@ -41,7 +43,7 @@ structure Setup where
 def foldTape? (p : Profile) (c : Cursor) : Option (Array F × Nat × ByteArray × Cursor) := do
   let (payload,c) ← fields? 16 c
   let (v,c) ← fold? c
-  let (tape,c) ← challengeTape? 9 (tapeLen p) c
+  let (tape,c) ← challengeTape? (if p = .nv32 then 10 else 9) (tapeLen p) c
   return (payload,v,tape,c)
 
 def setup? (p : Profile) (c : Cursor) : Option Setup := do

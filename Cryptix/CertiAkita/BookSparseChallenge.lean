@@ -91,6 +91,10 @@ theorem candidate30_valid (bs : ByteArray) (i : Nat) : (candidate30 bs i).Valid 
   obtain ⟨weight,ok⟩ := row30_valid bs i
   exact ⟨(row30 bs i).size_toArray,weight,units_only _ ok⟩
 
+/-- The nv32 root has twice as many slots in the same D128 shell. -/
+theorem candidate32_valid (bs : ByteArray) (i : Nat) : (candidate30 bs i).Valid nv32 :=
+  candidate30_valid bs i
+
 /-- Single candidate from the selective-L2 family, before operator-norm filtering. -/
 def selective : Geometry := ⟨64,1,31,11,89⟩
 

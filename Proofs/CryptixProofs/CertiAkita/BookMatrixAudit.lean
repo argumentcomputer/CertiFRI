@@ -235,6 +235,7 @@ fun p =>
 info: def Cryptix.CertiAkita.BookSetup.size : Cryptix.CertiAkita.BookWire.Profile → ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => 22544384
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => 11272192
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => 4194304
 -/

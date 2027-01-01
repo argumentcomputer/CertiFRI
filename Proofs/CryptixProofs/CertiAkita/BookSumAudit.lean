@@ -272,6 +272,14 @@ fun x =>
       { rounds := 19, lowBits := 6, basis := 32, cap := some 426755939, packing := false },
       { rounds := 17, lowBits := 6, basis := 64, cap := some 1516200567, packing := false },
       { rounds := 17, lowBits := 6, basis := 64, cap := some 2572867742, packing := false }]
+  | 32 =>
+    #[{ rounds := 28, lowBits := 7, basis := 8, cap := none, packing := true },
+      { rounds := 24, lowBits := 6, basis := 8, cap := none, packing := true },
+      { rounds := 21, lowBits := 6, basis := 8, cap := none, packing := false },
+      { rounds := 20, lowBits := 6, basis := 8, cap := none, packing := false },
+      { rounds := 19, lowBits := 6, basis := 32, cap := none, packing := false },
+      { rounds := 17, lowBits := 6, basis := 64, cap := some 1253656419, packing := false },
+      { rounds := 17, lowBits := 6, basis := 64, cap := some 2562482807, packing := false }]
   | 30 =>
     #[{ rounds := 27, lowBits := 7, basis := 8, cap := none, packing := true },
       { rounds := 23, lowBits := 6, basis := 8, cap := none, packing := true },

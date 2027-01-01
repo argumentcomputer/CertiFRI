@@ -10,7 +10,9 @@ fun n bytes =>
   if n = 30 ∧ bytes.size = 16512 then some (Array.ofFn fun i => Cryptix.CertiAkita.BookSparse.candidate30 bytes ↑i)
   else
     if n = 28 ∧ bytes.size = 8192 then some (Array.ofFn fun i => Cryptix.CertiAkita.BookSparse.candidate28 bytes ↑i)
-    else none
+    else
+      if n = 32 ∧ bytes.size = 33024 then some (Array.ofFn fun i => Cryptix.CertiAkita.BookSparse.candidate30 bytes ↑i)
+      else none
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.BookSparse.decode?
@@ -185,6 +187,7 @@ info: inductive Cryptix.CertiAkita.BookSparse.Layout : Type
 number of parameters: 0
 constructors:
 Cryptix.CertiAkita.BookSparse.Layout.units128 : Cryptix.CertiAkita.BookSparse.Layout
+Cryptix.CertiAkita.BookSparse.Layout.units128x2 : Cryptix.CertiAkita.BookSparse.Layout
 Cryptix.CertiAkita.BookSparse.Layout.mixed64 : ℕ → Cryptix.CertiAkita.BookSparse.Layout
 Cryptix.CertiAkita.BookSparse.Layout.selective64 : ℕ → ℕ → Cryptix.CertiAkita.BookSparse.Layout
 -/
@@ -195,7 +198,8 @@ Cryptix.CertiAkita.BookSparse.Layout.selective64 : ℕ → ℕ → Cryptix.Certi
 info: def Cryptix.CertiAkita.BookSparse.Layout.count : Cryptix.CertiAkita.BookSparse.Layout → ℕ :=
 fun x =>
   match x with
-  | Cryptix.CertiAkita.BookSparse.Layout.units128 => 1024
+  | Cryptix.CertiAkita.BookSparse.Layout.units128 => Cryptix.CertiAkita.BookSparse.nv30.count
+  | Cryptix.CertiAkita.BookSparse.Layout.units128x2 => Cryptix.CertiAkita.BookSparse.nv32.count
   | Cryptix.CertiAkita.BookSparse.Layout.mixed64 n => n
   | Cryptix.CertiAkita.BookSparse.Layout.selective64 n pool => n
 -/
@@ -206,7 +210,8 @@ fun x =>
 info: def Cryptix.CertiAkita.BookSparse.Layout.bytes : Cryptix.CertiAkita.BookSparse.Layout → ℕ :=
 fun x =>
   match x with
-  | Cryptix.CertiAkita.BookSparse.Layout.units128 => 16512
+  | Cryptix.CertiAkita.BookSparse.Layout.units128 => Cryptix.CertiAkita.BookSparse.nv30.tapeBytes
+  | Cryptix.CertiAkita.BookSparse.Layout.units128x2 => Cryptix.CertiAkita.BookSparse.nv32.tapeBytes
   | Cryptix.CertiAkita.BookSparse.Layout.mixed64 n => n * 16
   | Cryptix.CertiAkita.BookSparse.Layout.selective64 count pool => Cryptix.CertiAkita.BookSparse.poolBytes pool
 -/
@@ -217,6 +222,11 @@ fun x =>
 info: def Cryptix.CertiAkita.BookSparse.layout? : ℕ → ℕ → Option Cryptix.CertiAkita.BookSparse.Layout :=
 fun x x_1 =>
   match x, x_1 with
+  | 32, 0 => some Cryptix.CertiAkita.BookSparse.Layout.units128x2
+  | 32, 1 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 241)
+  | 32, 2 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 40)
+  | 32, 3 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 29)
+  | 32, 4 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 12)
   | 30, 0 => some Cryptix.CertiAkita.BookSparse.Layout.units128
   | 30, 1 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 242)
   | 30, 2 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 53)
@@ -226,10 +236,13 @@ fun x x_1 =>
   | 28, 1 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 118)
   | 28, 2 => some (Cryptix.CertiAkita.BookSparse.Layout.mixed64 34)
   | 28, 3 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 19 551)
+  | 32, 5 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 9 373)
   | 30, 5 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 9 373)
   | 28, 4 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 9 373)
+  | 32, 6 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 4 297)
   | 30, 6 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 4 297)
   | 28, 5 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 4 297)
+  | 32, 7 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 6 327)
   | 30, 7 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 6 327)
   | 28, 6 => some (Cryptix.CertiAkita.BookSparse.Layout.selective64 6 327)
   | x, x_2 => none
@@ -250,6 +263,7 @@ info: def Cryptix.CertiAkita.BookSparse.Layout.read? : Cryptix.CertiAkita.BookSp
 fun l bs =>
   match l with
   | Cryptix.CertiAkita.BookSparse.Layout.units128 => Cryptix.CertiAkita.BookSparse.decode? 30 bs
+  | Cryptix.CertiAkita.BookSparse.Layout.units128x2 => Cryptix.CertiAkita.BookSparse.decode? 32 bs
   | Cryptix.CertiAkita.BookSparse.Layout.mixed64 k =>
     if bs.size = k * 16 then some (Array.ofFn fun i => Cryptix.CertiAkita.BookSparse.candidate28 bs ↑i) else none
   | Cryptix.CertiAkita.BookSparse.Layout.selective64 count pool => Cryptix.CertiAkita.BookSparse.filtered? bs pool count
@@ -273,6 +287,7 @@ info: def Cryptix.CertiAkita.BookSparse.Layout.Admissible : Cryptix.CertiAkita.B
 fun l c =>
   match l with
   | Cryptix.CertiAkita.BookSparse.Layout.units128 => c.Valid Cryptix.CertiAkita.BookSparse.nv30
+  | Cryptix.CertiAkita.BookSparse.Layout.units128x2 => c.Valid Cryptix.CertiAkita.BookSparse.nv32
   | Cryptix.CertiAkita.BookSparse.Layout.mixed64 count => c.Valid Cryptix.CertiAkita.BookSparse.nv28
   | Cryptix.CertiAkita.BookSparse.Layout.selective64 count pool => Cryptix.CertiAkita.BookSparse.strict64 c = true
 -/
@@ -443,10 +458,21 @@ info: def Cryptix.CertiAkita.BookSparse.nv30 : Cryptix.CertiAkita.BookSparse.Geo
 #print Cryptix.CertiAkita.BookSparse.nv30
 
 /--
+info: def Cryptix.CertiAkita.BookSparse.nv32 : Cryptix.CertiAkita.BookSparse.Geometry :=
+have __src := Cryptix.CertiAkita.BookSparse.nv30;
+{ dimension := __src.dimension, count := 2048, units := __src.units, doubles := __src.doubles,
+  rankBits := __src.rankBits }
+-/
+#guard_msgs (whitespace := lax) in
+#print Cryptix.CertiAkita.BookSparse.nv32
+
+/--
 info: def Cryptix.CertiAkita.BookSparse.geometry? : ℕ → Option Cryptix.CertiAkita.BookSparse.Geometry :=
 fun n =>
   if n = 30 then some Cryptix.CertiAkita.BookSparse.nv30
-  else if n = 28 then some Cryptix.CertiAkita.BookSparse.nv28 else none
+  else
+    if n = 28 then some Cryptix.CertiAkita.BookSparse.nv28
+    else if n = 32 then some Cryptix.CertiAkita.BookSparse.nv32 else none
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.BookSparse.geometry?
@@ -717,7 +743,7 @@ fun s bits =>
 /--
 info: Cryptix.CertiAkita.BookSparse.accepted : ∀ (n : ℕ) (bytes : ByteArray),
   (Cryptix.CertiAkita.BookSparse.decode? n bytes).isSome = true ↔
-    n = 30 ∧ bytes.size = 16512 ∨ n = 28 ∧ bytes.size = 8192
+    n = 30 ∧ bytes.size = 16512 ∨ n = 28 ∧ bytes.size = 8192 ∨ n = 32 ∧ bytes.size = 33024
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.BookSparse.accepted
@@ -825,6 +851,13 @@ info: Cryptix.CertiAkita.BookSparse.candidate30_valid : ∀ (bs : ByteArray) (i 
 #check @Cryptix.CertiAkita.BookSparse.candidate30_valid
 
 /--
+info: Cryptix.CertiAkita.BookSparse.candidate32_valid : ∀ (bs : ByteArray) (i : ℕ),
+  (Cryptix.CertiAkita.BookSparse.candidate30 bs i).Valid Cryptix.CertiAkita.BookSparse.nv32
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.BookSparse.candidate32_valid
+
+/--
 info: Cryptix.CertiAkita.BookSparse.candidate131_valid : ∀ (x : ℕ),
   x / 2 ^ 42 < Cryptix.CertiAkita.BookSparse.Mixed.rankSpace 11 →
     (Cryptix.CertiAkita.BookSparse.candidate131 x).Valid Cryptix.CertiAkita.BookSparse.selective
@@ -912,6 +945,16 @@ info: Cryptix.CertiAkita.BookSparse.level_sizes : List.map (Cryptix.CertiAkita.B
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.BookSparse.level_sizes
+
+/--
+info: Cryptix.CertiAkita.BookSparse.level_sizes32 : List.map (Cryptix.CertiAkita.BookSparse.levelBytes? 32) (List.range 9) =
+    [some 33024, some 3856, some 640, some 464, some 192, some 6112, some 4864, some 5360, none] ∧
+  List.map (fun i => Option.map Cryptix.CertiAkita.BookSparse.Layout.count (Cryptix.CertiAkita.BookSparse.layout? 32 i))
+      (List.range 9) =
+    [some 2048, some 241, some 40, some 29, some 12, some 9, some 4, some 6, none]
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.BookSparse.level_sizes32
 
 /--
 info: @Cryptix.CertiAkita.BookSparse.survived : ∀ {read : ℕ → Option Cryptix.CertiAkita.BookSparse.Challenge} {pool i : ℕ}
@@ -1062,6 +1105,15 @@ info: Cryptix.CertiAkita.BookSparse.sizes : Cryptix.CertiAkita.BookSparse.nv28.s
 #check @Cryptix.CertiAkita.BookSparse.sizes
 
 /--
+info: Cryptix.CertiAkita.BookSparse.sizes32 : Cryptix.CertiAkita.BookSparse.nv32.slotBits = 129 ∧
+  Cryptix.CertiAkita.BookSparse.nv32.tapeBytes = 33024 ∧
+    Cryptix.CertiAkita.BookSparse.nv32.count * Cryptix.CertiAkita.BookSparse.nv32.slotBits =
+      8 * Cryptix.CertiAkita.BookSparse.nv32.tapeBytes
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.BookSparse.sizes32
+
+/--
 info: Cryptix.CertiAkita.BookSparse.width28 : 2 ^ 128 ≤
     2 ^ 41 * (Cryptix.CertiAkita.Fp128.Sparse.choose 64 31 * Cryptix.CertiAkita.Fp128.Sparse.choose 33 10) ∧
   2 ^ 41 * (Cryptix.CertiAkita.Fp128.Sparse.choose 64 31 * Cryptix.CertiAkita.Fp128.Sparse.choose 33 10) < 2 ^ 129
@@ -1087,6 +1139,12 @@ info: Cryptix.CertiAkita.BookSparse.fits30 : ∀ (i : Fin 1024), 129 * ↑i / 8 
 -/
 #guard_msgs (whitespace := lax) in
 #check @Cryptix.CertiAkita.BookSparse.fits30
+
+/--
+info: Cryptix.CertiAkita.BookSparse.fits32 : ∀ (i : Fin 2048), 129 * ↑i / 8 + 17 ≤ 33024
+-/
+#guard_msgs (whitespace := lax) in
+#check @Cryptix.CertiAkita.BookSparse.fits32
 
 /--
 info: Cryptix.CertiAkita.BookSparse.row28_valid : ∀ (bs : ByteArray) (i : ℕ),
@@ -1308,6 +1366,12 @@ info: 'Cryptix.CertiAkita.BookSparse.candidate30_valid' depends on axioms: [prop
 #print axioms Cryptix.CertiAkita.BookSparse.candidate30_valid
 
 /--
+info: 'Cryptix.CertiAkita.BookSparse.candidate32_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.BookSparse.candidate32_valid
+
+/--
 info: 'Cryptix.CertiAkita.BookSparse.candidate131_valid' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs (whitespace := lax) in
@@ -1366,6 +1430,12 @@ info: 'Cryptix.CertiAkita.BookSparse.level_sizes' does not depend on any axioms
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms Cryptix.CertiAkita.BookSparse.level_sizes
+
+/--
+info: 'Cryptix.CertiAkita.BookSparse.level_sizes32' does not depend on any axioms
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.BookSparse.level_sizes32
 
 /--
 info: 'Cryptix.CertiAkita.BookSparse.survived' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -1458,6 +1528,12 @@ info: 'Cryptix.CertiAkita.BookSparse.sizes' does not depend on any axioms
 #print axioms Cryptix.CertiAkita.BookSparse.sizes
 
 /--
+info: 'Cryptix.CertiAkita.BookSparse.sizes32' does not depend on any axioms
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.BookSparse.sizes32
+
+/--
 info: 'Cryptix.CertiAkita.BookSparse.width28' depends on axioms: [propext]
 -/
 #guard_msgs (whitespace := lax) in
@@ -1480,6 +1556,12 @@ info: 'Cryptix.CertiAkita.BookSparse.fits30' depends on axioms: [propext, Classi
 -/
 #guard_msgs (whitespace := lax) in
 #print axioms Cryptix.CertiAkita.BookSparse.fits30
+
+/--
+info: 'Cryptix.CertiAkita.BookSparse.fits32' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs (whitespace := lax) in
+#print axioms Cryptix.CertiAkita.BookSparse.fits32
 
 /--
 info: 'Cryptix.CertiAkita.BookSparse.row28_valid' depends on axioms: [propext, Classical.choice, Quot.sound]

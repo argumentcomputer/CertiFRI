@@ -1,7 +1,7 @@
 import Cryptix.CertiAkita.BookOracleShape
 
 /-!
-# Shared public matrix for the two direct verifier profiles
+# Shared public matrix for the three direct verifier profiles
 
 Every role views a prefix of the same SHAKE256 stream. A wider
 coefficient ring is made from consecutive base rings. There is
@@ -31,6 +31,7 @@ def dCount (p : Plan) := dColumns p * p.width
 def need (p : Plan) := max (aCount p) (max (bCount p) (dCount p))
 
 def size : Profile → Nat
+  | .nv32 => 22544384
   | .nv30 => 11272192
   | .nv28 => 4194304
 

@@ -329,6 +329,21 @@ info: def Cryptix.CertiAkita.BookOracle.shapes : Cryptix.CertiAkita.BookWire.Pro
   Array Cryptix.CertiAkita.BookOracle.Shape :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 =>
+    #[{ inputBits := 32, positionBits := 11, blocks := 2048, dimension := 1024, innerDigits := 8, depth := 9,
+        openDigits := 43, fields := 252616064 },
+      { inputBits := 28, positionBits := 11, blocks := 241, dimension := 512, innerDigits := 1, depth := 4,
+        openDigits := 43, fields := 10299008 },
+      { inputBits := 24, positionBits := 12, blocks := 40, dimension := 64, innerDigits := 1, depth := 4,
+        openDigits := 43, fields := 1843712 },
+      { inputBits := 21, positionBits := 10, blocks := 29, dimension := 64, innerDigits := 1, depth := 4,
+        openDigits := 43, fields := 765568 },
+      { inputBits := 20, positionBits := 10, blocks := 12, dimension := 64, innerDigits := 1, depth := 2,
+        openDigits := 26, fields := 275456 },
+      { inputBits := 19, positionBits := 9, blocks := 9, dimension := 64, innerDigits := 1, depth := 2,
+        openDigits := 22, fields := 128896 },
+      { inputBits := 17, positionBits := 9, blocks := 4, dimension := 64, innerDigits := 1, depth := 2,
+        openDigits := 22, fields := 93696 }]
   | Cryptix.CertiAkita.BookWire.Profile.nv30 =>
     #[{ inputBits := 30, positionBits := 10, blocks := 1024, dimension := 1024, innerDigits := 8, depth := 9,
         openDigits := 43, fields := 126393728 },

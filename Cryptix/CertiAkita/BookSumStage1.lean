@@ -3,7 +3,7 @@ import Cryptix.CertiAkita.BookSumRange
 /-!
 # Pinned fp128_dense range-check trees
 
-The direct 28- and 30-variable rows have bases 8, 32 and 64.
+The direct 28-, 30- and 32-variable rows have bases 8, 32 and 64.
 Intermediate products use normalized equality-factored sumchecks.
 The direct physical L2 route replaces the last equality-factored
 leaf by an ordinary degree-five sumcheck. Counts, capacities and
@@ -48,6 +48,9 @@ def levels : Nat → Array Level
   | 28 => #[⟨26,6,8,none,true⟩,⟨23,6,8,none,true⟩,⟨21,6,8,none,false⟩,
     ⟨19,6,32,some 426755939,false⟩,⟨17,6,64,some 1516200567,false⟩,
     ⟨17,6,64,some 2572867742,false⟩]
+  | 32 => #[⟨28,7,8,none,true⟩,⟨24,6,8,none,true⟩,⟨21,6,8,none,false⟩,
+    ⟨20,6,8,none,false⟩,⟨19,6,32,none,false⟩,⟨17,6,64,some 1253656419,false⟩,
+    ⟨17,6,64,some 2562482807,false⟩]
   | 30 => #[⟨27,7,8,none,true⟩,⟨23,6,8,none,true⟩,⟨21,6,8,none,false⟩,
     ⟨20,6,8,none,false⟩,⟨19,6,32,none,false⟩,⟨17,6,64,some 1186154339,false⟩,
     ⟨17,6,64,some 2562482807,false⟩]

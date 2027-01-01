@@ -48,6 +48,7 @@ theorem filtered_valid {bs : ByteArray} {pool count : Nat} {cs : Array Challenge
 def Layout.Admissible (l : Layout) (c : Challenge) : Prop :=
   match l with
   | .units128 => c.Valid nv30
+  | .units128x2 => c.Valid nv32
   | .mixed64 _ => c.Valid nv28
   | .selective64 _ _ => strict64 c = true
 
@@ -58,6 +59,14 @@ theorem Layout.read_spec {l : Layout} {bs : ByteArray} {cs : Array Challenge}
   | units128 =>
     obtain ⟨g,hg,hb,sz,val⟩ := decode_spec (n := 30) (bytes := bs) (cs := cs) ok
     have eq : nv30 = g := Option.some.inj hg
+    subst g
+    refine ⟨hb,sz,?_⟩
+    intro c hc
+    obtain ⟨i,h,rfl⟩ := Array.mem_iff_getElem.mp hc
+    exact val i h
+  | units128x2 =>
+    obtain ⟨g,hg,hb,sz,val⟩ := decode_spec (n := 32) (bytes := bs) (cs := cs) ok
+    have eq : nv32 = g := Option.some.inj hg
     subst g
     refine ⟨hb,sz,?_⟩
     intro c hc

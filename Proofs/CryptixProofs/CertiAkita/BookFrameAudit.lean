@@ -104,6 +104,14 @@ fun f => f.tau1Bits + 1
 info: def Cryptix.CertiAkita.Book.formats : Cryptix.CertiAkita.BookWire.Profile → Array Cryptix.CertiAkita.Book.Format :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 =>
+    #[{ hWidth := 16, foldBits := 10, tapeBytes := 33024, nextWidth := 16, mixBits := 11, tau1Bits := 3 },
+      { hWidth := 16, foldBits := 8, tapeBytes := 3856, nextWidth := 16, mixBits := 10, tau1Bits := 3 },
+      { hWidth := 16, foldBits := 6, tapeBytes := 640, nextWidth := 16, mixBits := 7, tau1Bits := 3 },
+      { hWidth := 16, foldBits := 5, tapeBytes := 464, nextWidth := 16, mixBits := 7, tau1Bits := 3 },
+      { hWidth := 16, foldBits := 4, tapeBytes := 192, nextWidth := 128, mixBits := 7, tau1Bits := 3 },
+      { hWidth := 64, foldBits := 4, tapeBytes := 6112, nextWidth := 64, mixBits := 7, tau1Bits := 3 },
+      { hWidth := 64, foldBits := 2, tapeBytes := 4864, nextWidth := 1280, mixBits := 7, tau1Bits := 2 }]
   | Cryptix.CertiAkita.BookWire.Profile.nv30 =>
     #[{ hWidth := 16, foldBits := 9, tapeBytes := 16512, nextWidth := 16, mixBits := 11, tau1Bits := 3 },
       { hWidth := 16, foldBits := 8, tapeBytes := 3872, nextWidth := 16, mixBits := 8, tau1Bits := 3 },
@@ -549,6 +557,7 @@ fun o => do
 info: def Cryptix.CertiAkita.Book.rounds : Cryptix.CertiAkita.BookWire.Profile → ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => 28
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => 27
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => 26
 -/
@@ -559,6 +568,7 @@ fun x =>
 info: def Cryptix.CertiAkita.Book.low : Cryptix.CertiAkita.BookWire.Profile → ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => 7
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => 7
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => 6
 -/
@@ -569,6 +579,7 @@ fun x =>
 info: def Cryptix.CertiAkita.Book.tapeLen : Cryptix.CertiAkita.BookWire.Profile → ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => 33024
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => 16512
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => 8192
 -/
@@ -607,7 +618,9 @@ fun p c => do
       let __x ← Cryptix.CertiAkita.Book.fold? c
       match __x with
         | (v, c) => do
-          let __x ← Cryptix.CertiAkita.Book.challengeTape? 9 (Cryptix.CertiAkita.Book.tapeLen p) c
+          let __x ←
+            Cryptix.CertiAkita.Book.challengeTape? (if p = Cryptix.CertiAkita.BookWire.Profile.nv32 then 10 else 9)
+                (Cryptix.CertiAkita.Book.tapeLen p) c
           match __x with
             | (tape, c) => pure (payload, v, tape, c)
 -/
@@ -760,6 +773,8 @@ fun p o => do
 info: def Cryptix.CertiAkita.Book.descriptorHex : Cryptix.CertiAkita.BookWire.Profile → String :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 =>
+    "060000000000000000000000000000000000000000000000ffffffffffffffffffffffff95dc7fe101000000000000000100000000000000030000000000000080000000000000000000000000000000020000000000000004000000000000009ddc1cc05ec1ed5ba6fce62810fa88d54ecfabb6b2e361b6e834af136a89eb850000000000000000ffa04f92538f2fec90d5b9e5c473f5f6b9d64a1969ff6f01993b145825d5984eb648c54d44f8117cd1046147935acd778912865899cb8cd6d6ef00afedc97fa128e335add986f07549e21658af4aee91a26be588da9c4502fa03a785548a2f56010000000000000001000000000000002000000000000000010000000000000001000000000000000000000000000000f947213107a880fedc8086299ceb0982ead30eb8205324d0ffe6fbfb27db954a"
   | Cryptix.CertiAkita.BookWire.Profile.nv28 =>
     "060000000000000000000000000000000000000000000000ffffffffffffffffffffffff95dc7fe101000000000000000100000000000000030000000000000080000000000000000000000000000000020000000000000004000000000000009ddc1cc05ec1ed5ba6fce62810fa88d54ecfabb6b2e361b6e834af136a89eb850000000000000000d8dc66b2debdd027f7b6549ef6f576dc501b67bbfa21604ebfd93af7e03450bc6095bfafbc125eeeba5fd6952308c01892f365afc62cb684f5e7351c1281733abd0ba8600a7c4d91635c1fcc0b1e3da25f56f07b3be65f54ac946c5ea07820f8010000000000000001000000000000001c00000000000000010000000000000001000000000000000000000000000000837c4c2c6fca27e033c1965386506911460ab699d8f02cecc4a3f2c02a3cf7f2"
   | Cryptix.CertiAkita.BookWire.Profile.nv30 =>
@@ -811,16 +826,26 @@ fun p =>
 #print Cryptix.CertiAkita.Book.protocol
 
 /--
-info: def Cryptix.CertiAkita.Book.start? : Cryptix.CertiAkita.BookWire.Profile →
-  Cryptix.CertiAkita.WideAir.Frame → Option Cryptix.CertiAkita.BookSponge.State :=
-fun p o => do
-  guard ((o.nv == p.nv) = true)
+info: def Cryptix.CertiAkita.Book.startAt? : Cryptix.CertiAkita.BookWire.Profile →
+  Cryptix.CertiAkita.WideAir.Frame →
+    Array Cryptix.CertiAkita.Fp128.F → Cryptix.CertiFRI.P3.Digest64 → Option Cryptix.CertiAkita.BookSponge.State :=
+fun p o point session => do
+  guard ((o.nv == p.nv && point.size == p.nv) = true)
   let cm ← Cryptix.CertiAkita.Book.groupDigest? p o.group
-  let point ← o.point?
   have bytes : ByteArray :=
     Cryptix.CertiAkita.Book.protocol p ++ cm ++ Cryptix.CertiAkita.Book.encode point ++
       Cryptix.CertiAkita.Fp128.le 16 ↑o.value
-  pure (Cryptix.CertiAkita.BookSponge.absorb (Cryptix.CertiAkita.BookSponge.init o.session.toBytes) bytes)
+  pure (Cryptix.CertiAkita.BookSponge.absorb (Cryptix.CertiAkita.BookSponge.init session.toBytes) bytes)
+-/
+#guard_msgs (whitespace := lax) in
+#print Cryptix.CertiAkita.Book.startAt?
+
+/--
+info: def Cryptix.CertiAkita.Book.start? : Cryptix.CertiAkita.BookWire.Profile →
+  Cryptix.CertiAkita.WideAir.Frame → Option Cryptix.CertiAkita.BookSponge.State :=
+fun p o => do
+  let __do_lift ← o.point?
+  Cryptix.CertiAkita.Book.startAt? p o __do_lift o.session
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.Book.start?
@@ -1159,6 +1184,7 @@ fun ss bs => Cryptix.CertiAkita.BookWire.scan✝ bs ss 0 (Array.mkEmpty ss.lengt
 info: inductive Cryptix.CertiAkita.BookWire.Profile : Type
 number of parameters: 0
 constructors:
+Cryptix.CertiAkita.BookWire.Profile.nv32 : Cryptix.CertiAkita.BookWire.Profile
 Cryptix.CertiAkita.BookWire.Profile.nv30 : Cryptix.CertiAkita.BookWire.Profile
 Cryptix.CertiAkita.BookWire.Profile.nv28 : Cryptix.CertiAkita.BookWire.Profile
 -/
@@ -1169,6 +1195,7 @@ Cryptix.CertiAkita.BookWire.Profile.nv28 : Cryptix.CertiAkita.BookWire.Profile
 info: def Cryptix.CertiAkita.BookWire.Profile.nv : Cryptix.CertiAkita.BookWire.Profile → ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => 32
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => 30
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => 28
 -/
@@ -1178,8 +1205,10 @@ fun x =>
 /--
 info: def Cryptix.CertiAkita.BookWire.Profile.ofNv? : ℕ → Option Cryptix.CertiAkita.BookWire.Profile :=
 fun n =>
-  if n = 30 then some Cryptix.CertiAkita.BookWire.Profile.nv30
-  else if n = 28 then some Cryptix.CertiAkita.BookWire.Profile.nv28 else none
+  if n = 32 then some Cryptix.CertiAkita.BookWire.Profile.nv32
+  else
+    if n = 30 then some Cryptix.CertiAkita.BookWire.Profile.nv30
+    else if n = 28 then some Cryptix.CertiAkita.BookWire.Profile.nv28 else none
 -/
 #guard_msgs (whitespace := lax) in
 #print Cryptix.CertiAkita.BookWire.Profile.ofNv?
@@ -1189,6 +1218,13 @@ info: def Cryptix.CertiAkita.BookWire.levels : Cryptix.CertiAkita.BookWire.Profi
   List (List Cryptix.CertiAkita.Fp128.Wire.Site) :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 =>
+    [Cryptix.CertiAkita.BookWire.single✝ 28 10 16 11, Cryptix.CertiAkita.BookWire.single✝ 24 8 16 10,
+      Cryptix.CertiAkita.BookWire.single✝ 21 6 16 7, Cryptix.CertiAkita.BookWire.single✝ 20 5 16 7,
+      Cryptix.CertiAkita.BookWire.transition✝ Cryptix.CertiAkita.BookWire.Profile.nv32,
+      Cryptix.CertiAkita.BookWire.norm✝ false, Cryptix.CertiAkita.BookWire.norm✝ true,
+      [Cryptix.CertiAkita.Fp128.Wire.Site.fields 320, Cryptix.CertiAkita.Fp128.Wire.Site.digest,
+        Cryptix.CertiAkita.Fp128.Wire.Site.fold, Cryptix.CertiAkita.Fp128.Wire.Site.work 3]]
   | Cryptix.CertiAkita.BookWire.Profile.nv30 =>
     [Cryptix.CertiAkita.BookWire.single✝ 27 9 16 11, Cryptix.CertiAkita.BookWire.single✝ 23 8 16 8,
       Cryptix.CertiAkita.BookWire.single✝ 21 6 16 7, Cryptix.CertiAkita.BookWire.single✝ 20 5 16 7,
@@ -1218,6 +1254,7 @@ fun p => (Cryptix.CertiAkita.BookWire.levels p).flatten
 info: def Cryptix.CertiAkita.BookWire.levelCounts : Cryptix.CertiAkita.BookWire.Profile → List ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => [123, 107, 95, 91, 127, 155, 156, 4]
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => [119, 103, 95, 91, 127, 155, 156, 4]
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => [115, 103, 95, 131, 155, 156, 4]
 -/
@@ -1228,6 +1265,7 @@ fun x =>
 info: def Cryptix.CertiAkita.BookWire.frameCount : Cryptix.CertiAkita.BookWire.Profile → ℕ :=
 fun x =>
   match x with
+  | Cryptix.CertiAkita.BookWire.Profile.nv32 => 858
   | Cryptix.CertiAkita.BookWire.Profile.nv30 => 850
   | Cryptix.CertiAkita.BookWire.Profile.nv28 => 759
 -/

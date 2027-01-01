@@ -110,11 +110,11 @@ theorem compute_matrix (l : Layout) (cm h₂ : Array F) (opening alpha : F)
   rfl
 
 def rootFirst : Profile → Nat
-  | .nv30 => 9
+  | .nv32 | .nv30 => 9
   | .nv28 => 13
 
 /-- Specialization to the two direct packing roots. The three row
-indices are 9,10,11 for nv=30 and 13,14,15 for nv=28. -/
+indices are 9,10,11 for nv=30/32 and 13,14,15 for nv=28. -/
 theorem root?_iff (p : Profile) (cm h₂ : Array F) (opening alpha : F)
     (tau1 : Array F) (out : Claims) :
     root? p cm h₂ opening alpha tau1 = some out ↔
@@ -122,7 +122,7 @@ theorem root?_iff (p : Profile) (cm h₂ : Array F) (opening alpha : F)
       out = ⟨weight tau1 (rootFirst p) * dot alpha cm.toList +
               weight tau1 (rootFirst p + 1) * dot alpha h₂.toList,
             weight tau1 (rootFirst p + 2) * opening⟩ := by
-  let l := Layout.compressed 1 (if p = .nv30 then 4 else 8)
+  let l := Layout.compressed 1 (if p = .nv28 then 8 else 4)
   have head : (layouts p)[0]? = some l := by cases p <;> rfl
   have first : l.first = rootFirst p := by cases p <;> rfl
   have eq : compute l cm h₂ opening alpha tau1 =

@@ -5,7 +5,7 @@ import Cryptix.CertiAkita.BookSponge
 /-!
 # Exact standalone fp128_dense public input
 
-The instance descriptors are derived from the two public schedule rows
+The instance descriptors are derived from the three public schedule rows
 by `akita-transcript profile` at revision 3bb2915. Only Lagrange mode,
 one polynomial, the sample public matrix seed and direct setup checks
 are supported. The standalone duplex is BLAKE2b. The commitment digest
@@ -21,6 +21,8 @@ open Fp128.Wire (Site Message Framed)
 open Cryptix.CertiWHIR.Hop3Air (hexNibble)
 
 def descriptorHex : Profile → String
+  | .nv32 =>
+      "060000000000000000000000000000000000000000000000ffffffffffffffffffffffff95dc7fe101000000000000000100000000000000030000000000000080000000000000000000000000000000020000000000000004000000000000009ddc1cc05ec1ed5ba6fce62810fa88d54ecfabb6b2e361b6e834af136a89eb850000000000000000ffa04f92538f2fec90d5b9e5c473f5f6b9d64a1969ff6f01993b145825d5984eb648c54d44f8117cd1046147935acd778912865899cb8cd6d6ef00afedc97fa128e335add986f07549e21658af4aee91a26be588da9c4502fa03a785548a2f56010000000000000001000000000000002000000000000000010000000000000001000000000000000000000000000000f947213107a880fedc8086299ceb0982ead30eb8205324d0ffe6fbfb27db954a"
   | .nv28 =>
       "060000000000000000000000000000000000000000000000ffffffffffffffffffffffff95dc7fe101000000000000000100000000000000030000000000000080000000000000000000000000000000020000000000000004000000000000009ddc1cc05ec1ed5ba6fce62810fa88d54ecfabb6b2e361b6e834af136a89eb850000000000000000d8dc66b2debdd027f7b6549ef6f576dc501b67bbfa21604ebfd93af7e03450bc6095bfafbc125eeeba5fd6952308c01892f365afc62cb684f5e7351c1281733abd0ba8600a7c4d91635c1fcc0b1e3da25f56f07b3be65f54ac946c5ea07820f8010000000000000001000000000000001c00000000000000010000000000000001000000000000000000000000000000837c4c2c6fca27e033c1965386506911460ab699d8f02cecc4a3f2c02a3cf7f2"
   | .nv30 =>
@@ -44,12 +46,15 @@ def groupDigest? (p : Profile) (group : Array F) : Option ByteArray := do
 def protocol (p : Profile) : ByteArray :=
   "akita-pcs/transcript/v8/sha3".toUTF8 ++ le 4 0 ++ Spongefish.bytesMsg (descriptor p)
 
-def start? (p : Profile) (o : WideAir.Frame) : Option BookSponge.State := do
-  guard (o.nv == p.nv)
+def startAt? (p : Profile) (o : WideAir.Frame) (point : Array F)
+    (session : Cryptix.CertiFRI.P3.Digest64) : Option BookSponge.State := do
+  guard (o.nv == p.nv && point.size == p.nv)
   let cm ← groupDigest? p o.group
-  let point ← o.point?
   let bytes := protocol p ++ cm ++ encode point ++ le 16 o.value.val
-  return BookSponge.absorb (BookSponge.init o.session.toBytes) bytes
+  return BookSponge.absorb (BookSponge.init session.toBytes) bytes
+
+def start? (p : Profile) (o : WideAir.Frame) : Option BookSponge.State := do
+  startAt? p o (← o.point?) o.session
 
 structure Cursor where
   state : BookSponge.State

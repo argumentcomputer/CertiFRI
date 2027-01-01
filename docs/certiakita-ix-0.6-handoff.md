@@ -137,6 +137,15 @@ the cut-specific macro counts, timings and peak memory alongside the
 WHIR timings. A change in the outer AIR height can dominate a change
 in the inner proof byte count.
 
+The [private successor runs](certiakita-matrix-fold.md#cpu-successor-measurements)
+also reproduced the challenge and committed the private fold vector in
+memory. Packing, checking the two paths and forming the candidate
+payload took 0.46–0.67 seconds on Init A. Those runs reused the AIR
+and link proofs. The paper's recursive range schedule does not admit
+the experimental 16-bit carried digits. Keep these costs separate
+from a full compression comparison until the range proof and terminal
+opening are measured. The Route B privacy obligation is unchanged.
+
 Cryptix commit `e74b6444` is the independent CPU memory change.
 It defers the GKR leaf columns and the bank tables on large external
 transparent proofs. Peak memory on the new Init A AIR was 67.6 GiB.

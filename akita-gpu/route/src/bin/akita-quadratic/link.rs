@@ -672,16 +672,24 @@ pub(super) fn run(check: bool, directory: &Path, args: &[OsString]) -> Result<()
     if directory.join(super::bound::COMMITMENT).try_exists()? {
         return Err("use matrix-finish or matrix-check for a matrix-bound request".into());
     }
-    run_source(check, directory, args, false, false)
+    run_source(check, directory, args, Stage::Link)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Link,
+    Matrix,
+    Response,
+    Successor,
 }
 
 pub(super) fn run_source(
     check: bool,
     directory: &Path,
     args: &[OsString],
-    bound: bool,
-    fold: bool,
+    stage: Stage,
 ) -> Result<()> {
+    let bound = stage != Stage::Link;
     candidate_only()?;
     if !check && (directory.join(QUAD).try_exists()? || directory.join(REQUEST).try_exists()?) {
         return Err("quadratic outputs already exist".into());
@@ -779,18 +787,29 @@ pub(super) fn run_source(
         } else {
             source::save(directory, "tail.bin", &tail)?;
         }
-        if fold {
+        if matches!(stage, Stage::Response | Stage::Successor) {
             let issue = super::shell::Issued::new(&root, &req, &payload)?;
             let before = Instant::now();
-            let images = super::response::check(&x, &point, &issue.challenges)?;
+            let (images, next) = if stage == Stage::Successor {
+                let cm = commitment.as_deref().ok_or("missing matrix commitment")?;
+                super::response::check_with(&x, &point, &issue.challenges, Some((cm, &payload)))?
+            } else {
+                (super::response::check(&x, &point, &issue.challenges)?, None)
+            };
+            let elapsed = before.elapsed();
             let check = blake2b_simd::blake2b(&images);
             println!(
                 "first_fold_checked=true fold_ms={:.2} checked_image_bytes={} commitment_checks={}",
-                ms(before),
+                elapsed.as_secs_f64() * 1000.0,
                 images.len(),
                 check.to_hex()
             );
             println!("challenge_trace={}", hex_bytes(&issue.trace()));
+            if let Some(trial) = next {
+                println!("successor_active={} padded={} packing_and_paths_ms={:.2} commitment_ms={:.2} candidate_commitment_bytes={} successor_payload={}",
+                    trial.active, trial.padded, trial.packing.as_secs_f64() * 1000.0,
+                    trial.commitment.as_secs_f64() * 1000.0, trial.payload.len(), hex_bytes(&trial.payload));
+            }
         }
         println!(
             "matrix_bound=true public_request_bytes={} full_opening_pending=true",

@@ -2,7 +2,7 @@
 //!
 //! Recompute T and e from the supplied source, separately construct the
 //! signed response, and compare A z and contract(G z) with the two folded
-//! rows. Only these two checked images leave this module. This diagnostic
+//! rows. The optional next step commits to the carried digits. This diagnostic
 //! needs the witness and does not produce a PCS opening.
 
 use super::{
@@ -130,7 +130,7 @@ impl matrix::Cell for PlaneWord {
 }
 
 #[inline]
-fn signed_limbs(mut x: i64, height: u64) -> Option<[i16; LIMBS]> {
+pub(super) fn signed_limbs(mut x: i64, height: u64) -> Option<[i16; LIMBS]> {
     if x.unsigned_abs() > height {
         return None;
     }
@@ -262,6 +262,15 @@ fn verify(
 /// Return 1024 canonical LE16 base words followed by 256 quadratic
 /// elements, each in real/imaginary order. Widths 1 and 2 are fixtures.
 pub(super) fn check(cells: &[i64], point: &[E], challenges: &[[i8; CARRIER]]) -> Result<Vec<u8>> {
+    Ok(check_with(cells, point, challenges, None)?.0)
+}
+
+pub(super) fn check_with(
+    cells: &[i64],
+    point: &[E],
+    challenges: &[[i8; CARRIER]],
+    paths: Option<(&[u8], &[u8])>,
+) -> Result<(Vec<u8>, Option<super::successor::Trial>)> {
     let width = challenges.len();
     if !matches!(width, 1 | 2 | 1024 | 2048)
         || point.len() != 10 + 2 * width.ilog2() as usize
@@ -279,7 +288,11 @@ pub(super) fn check(cells: &[i64], point: &[E], challenges: &[[i8; CARRIER]]) ->
     let inner = matrix::rows::<D>(setup, width, width, cells)?;
     let (partials, _) = partial::evaluate(width, cells, point)?;
     let z = response(cells, &shells)?;
-    verify(setup, point, &shells, &z, &inner, &partials)
+    let checked = verify(setup, point, &shells, &z, &inner, &partials)?;
+    let next = paths
+        .map(|(cm, opening)| super::successor::build(setup, &z, &partials, &inner, cm, opening))
+        .transpose()?;
+    Ok((checked, next))
 }
 
 #[cfg(test)]

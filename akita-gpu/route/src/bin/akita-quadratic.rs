@@ -17,6 +17,8 @@ mod partial;
 mod response;
 #[path = "akita-quadratic/shell.rs"]
 mod shell;
+#[path = "akita-quadratic/successor.rs"]
+mod successor;
 
 use akita_config::{proof_optimized::fp128, CommitmentConfig};
 use akita_params::{detect_field_modulus, SisModulusProfileId};
@@ -37,8 +39,8 @@ type E = Ext2<F>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const Q: u128 = u128::MAX - 274;
 const USAGE: &str = concat!(
-    "akita-quadratic matrix-{begin,air,finish,check,response} DIR --hop25 KEY CLAIMS HOP25_KEY PROOF NARROW_CLAIMS\n",
-    "akita-quadratic matrix-{begin,air,finish,check,response} DIR --direct VK PROOF CLAIMS PIN_FILE\n",
+    "akita-quadratic matrix-{begin,air,finish,check,response,successor} DIR --hop25 KEY CLAIMS HOP25_KEY PROOF NARROW_CLAIMS\n",
+    "akita-quadratic matrix-{begin,air,finish,check,response,successor} DIR --direct VK PROOF CLAIMS PIN_FILE\n",
     "akita-quadratic matrix-public DIR a|c KEY CLAIMS\n",
     "akita-quadratic matrix-fixture M N INPUT OUTPUT\n",
     "akita-quadratic partial-fixture WIDTH INPUT OUTPUT\n",

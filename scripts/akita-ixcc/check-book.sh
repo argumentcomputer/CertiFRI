@@ -26,9 +26,9 @@ if [[ ${1:-} == --linked || ${1:-} == --quadratic || ${1:-} == --matrix ]]; then
   if [[ $route == --matrix ]]; then
     mode=MatrixRequest
     flag=--export-matrix
-    runtime=QuadFold
-    checks=(CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit)
-    audits+=(CryptixProofs.CertiAkita.Quad{MatrixCommit,Setup,Shell,Root,Partial,Lane,Fold}Audit)
+    runtime=QuadSuccessorPlan
+    checks=(CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin CheckMatrixSuccessor)
+    audits+=(CryptixProofs.CertiAkita.Quad{MatrixCommit,Setup,Shell,Root,Partial,Lane,Fold,Successor}Audit)
   fi
 fi
 if [[ $# != 1 && ! ( $# == 3 && $2 == "$flag" ) ]]; then
@@ -48,7 +48,9 @@ if [[ $# == 3 ]]; then
   mkdir -- "$3"
   out=$(cd "$3" && pwd -P)
 fi
-(cd "$ix" && lake build "+Ix.Cert.Akita.$mode")
+targets=("Ix.Cert.Akita.$mode")
+if [[ $mode == MatrixRequest ]]; then targets+=(Ix.Cert.Akita.MatrixStdin); fi
+(cd "$ix" && lake build "${targets[@]/#/+}")
 (cd "$root" && lake build --wfail "Cryptix.CertiAkita.$runtime")
 (cd "$root/Proofs" && lake build "${audits[@]}" CryptixProofs.CertiAkita.WideResult)
 work=$(mktemp -d)
@@ -56,7 +58,7 @@ trap 'rm -rf -- "$work"' EXIT
 proof_path=$(cd "$root/Proofs" && lake env printenv LEAN_PATH)
 ix_path=$(cd "$ix" && lake env printenv LEAN_PATH)
 export LEAN_PATH="$work:$proof_path:$ix_path"
-mods=(Ix.Cert.Akita.Wide "Ix.Cert.Akita.$mode")
+mods=(Ix.Cert.Akita.Wide "${targets[@]}")
 for file in "$root"/Cryptix/CertiAkita/Book*.lean; do
   mods+=("Cryptix.CertiAkita.$(basename "$file" .lean)")
 done
@@ -77,7 +79,7 @@ if [[ $mode == Quadratic || $mode == MatrixRequest ]]; then
     for file in "$root"/"$prefix"/CertiAkita/Quad[A-Z]*.lean; do
       name=$(basename "$file" .lean)
       case $name in
-        QuadCompress*|QuadFold*|QuadLane*|QuadMatrixCommit*|QuadPartial*|QuadRoot*|QuadSetup*|QuadShell*)
+        QuadCompress*|QuadFold*|QuadLane*|QuadMatrixCommit*|QuadPartial*|QuadRoot*|QuadSetup*|QuadShell*|QuadSuccessor*)
           if [[ $mode != MatrixRequest ]]; then continue; fi ;;
       esac
       mods+=("${prefix##*/}.CertiAkita.$name")

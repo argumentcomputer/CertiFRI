@@ -160,6 +160,72 @@ pub(super) fn rows<const D: usize>(
     Ok(out)
 }
 
+/// Identity gadget for an already range-checked digit vector. No eight-way
+/// expansion at this layer. Each block uses the same prefix and an implicit
+/// all-zero suffix. Prefix tiling keeps the public NTT caches bounded.
+pub(super) fn digit_rows<const D: usize>(
+    setup: &[F],
+    positions: usize,
+    blocks: usize,
+    src: &[i16],
+) -> Result<Vec<F>> {
+    let stride = positions.checked_mul(D).ok_or("digit grid overflow")?;
+    if D == 0
+        || !(1..=4 * LIMIT * DIGITS).contains(&positions)
+        || !(1..=LIMIT).contains(&blocks)
+        || src.len() > blocks * stride
+        || stride > setup.len()
+        || D > (1 << 19)
+    {
+        return Err("invalid one-digit grid".into());
+    }
+    let mut out = vec![F::from_u64(0); blocks * D];
+    let tile = (1 << 19) / D;
+    for begin in (0..positions.min(src.len().div_ceil(D))).step_by(tile) {
+        let width = (positions - begin).min(tile);
+        let first = begin * D;
+        let matrix = FlatMatrix::from_flat_data(setup[first..first + width * D].to_vec());
+        let ntt = prepare_ntt_cache(
+            matrix.ring_view::<D>(1, width)?,
+            NttCacheMode::ExactNegacyclic {
+                width,
+                rhs_abs_bound: HALF as u64,
+            },
+        )?;
+        drop(matrix);
+        out.par_chunks_exact_mut(D)
+            .zip(src.par_chunks(stride))
+            .try_for_each_init(
+                || vec![[0i16; D]; width],
+                |scratch, (dst, block)| -> std::result::Result<(), AkitaError> {
+                    let Some(part) = block.get(first..) else {
+                        return Ok(());
+                    };
+                    let src = &part[..part.len().min(width * D)];
+                    let rhs = if src.len() == width * D {
+                        src.as_chunks::<D>().0
+                    } else {
+                        let flat = scratch.as_flattened_mut();
+                        flat[..src.len()].copy_from_slice(src);
+                        flat[src.len()..].fill(0);
+                        &scratch[..]
+                    };
+                    let product = ntt.mat_vec_i16::<F>(LOG_BASIS, 1, rhs)?;
+                    let [row] = product.as_slice() else {
+                        return Err(AkitaError::Internal(
+                            "unexpected one-digit row count".into(),
+                        ));
+                    };
+                    for (a, b) in dst.iter_mut().zip(row.coefficients()) {
+                        *a += *b;
+                    }
+                    Ok(())
+                },
+            )?;
+    }
+    Ok(out)
+}
+
 fn size(m: usize, n: usize) -> Result<usize> {
     if !(1..=LIMIT).contains(&m) || !(1..=LIMIT).contains(&n) {
         return Err("experimental p275 dimensions must each be in 1..=2048".into());

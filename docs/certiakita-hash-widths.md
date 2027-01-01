@@ -54,6 +54,14 @@ checks listed above still apply to the complete base-field verifier.
 A replacement PCS digest suite and a versioned full-width Ix claim
 remain separate decisions.
 
+The [matrix experiment](certiakita-matrix-fold.md) retains both
+32-byte Ix inputs. Its matrix root and first fold seed use full
+64-byte BLAKE2b-512 outputs. Each lane takes 267 bits from its own
+64-byte output. The 256-byte F and H payloads and the experimental
+256-byte successor payload are **sixteen field elements each**.
+They are not 256-bit digests. The paged public setup uses SHAKE256.
+The measured successor has no public transcript entry yet.
+
 The [matrix request](certiakita-matrix-fold.md) also uses 64-byte
 BLAKE2b digests for `IX.Akita.QRoot01`, `IX.Akita.QFold01` and
 `IX.Akita.QLane01`. Each lane consumes 267 bits of its answer for

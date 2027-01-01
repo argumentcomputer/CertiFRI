@@ -4,9 +4,10 @@ The [pinned matrix request](../scripts/akita-ixcc/CheckMatrixCertificate.lean)
 now starts at the expected Ix output digest and aggregation key, checks
 the wide AIR against a fresh p275 commitment, and issues the first
 Akita challenge. On Init A it consumes **77,620 public section bytes**
-after Hop 2.5, with no WHIR proof hops. The full-source CPU diagnostic
-recomputed the commitment, opening and first response. The public
-checker still needs the recursive proof that authenticates this response.
+after Hop 2.5, with no WHIR proof hops. The CPU prover also constructs
+and commits to the [private successor](#the-private-successor). The
+public checker still needs the recursive argument that authenticates
+this response.
 
 **There is no production PCS opening or end-to-end security claim here.**
 The request leaves 22,379 bytes under a strict 100,000-byte cap. It
@@ -69,6 +70,140 @@ is 8(Q+2)²/2²⁶⁷ + 2/2⁵¹². The previous link term is at most
 (N / 2¹²⁸)² / 32. Both are charged to the same prover. This argument
 covers the first fold at the specified oracle dependencies. It does
 not resolve how to extract that interpretation from later folds.
+
+## The private successor
+
+The [new conditional theorem](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorSecurity.lean)
+applies to an arbitrary continuation of this request. The
+[stdin version](../scripts/akita-ixcc/CheckMatrixSuccessor.lean) fixes
+the machine, aggregation key and expected 32-byte output digest
+before sampling the oracle. The measured prover can choose the whole
+frame. At concrete BLAKE2b-512 answers, issuing the request is equivalent
+to the current `MatrixStdin.verify` check together with equality to
+those external choices. The caller must supply the trusted choices.
+
+For N = Q + 36 ≤ 2⁶⁴ the theorem gives
+
+```text
+Pr[continued acceptance and incorrect column conclusion]
+  ≤ Pr[Unanchored] + Pr[Missing] + Pr[Disagreement]
+    + (5/128) × (N / 2^128)²
+```
+
+* [Unanchored](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorAnchor.lean)
+  covers failure to supply a checked setup, a root-only table and an
+  opening path selected per seed without the challenge lanes. This
+  path must open the actual H payload for the requested point and root.
+* [Missing](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorCases.lean)
+  covers failure to read a vector that both opens the continuation's
+  256-byte payload and satisfies the [fold equations](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorRelation.lean).
+  The read may use the measured result and **all** oracle answers.
+  The equations take the digits, two public images, setup, request
+  and sampled lanes. They take no source table. The honest
+  [construction](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorHonest.lean)
+  still requires the source and original commitment and evaluation facts.
+* [Disagreement](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorAlternatives.lean)
+  gives two different row inputs with identical action in the same
+  setup. The alternatives cover the carried B/F path against the
+  source, the carried D/H path against the pre-lane opening, and
+  the recomposed A response against the honest fold.
+
+These are events in the same experiment. The first three probabilities
+are **unbounded**. In particular, the request alone supplies neither an
+extractor nor a commitment to a successor. The new reduction replaces
+the stronger assumption that the recovered digits were canonical.
+It retains the earlier column and lane charge only once.
+
+### Checked vector layout
+
+The [reader](../Cryptix/CertiAkita/QuadSuccessor.lean) follows Akita
+§5.5 and Appendix L.2 for one group, no quotient lifts, no chunking
+and two compression rows. It reads the exact active prefix in order
+`z, e, t, F₁, H₁, F₂, H₂`. Coefficients vary fastest within native
+blocks. The compression rows are bit-major. All remaining entries in
+the Boolean domain are zero. [Round trips](../Cryptix/CertiAkita/QuadSuccessorLayout.lean)
+and the [range equivalence](../Cryptix/CertiAkita/QuadSuccessorRange.lean)
+cover arbitrary input arrays.
+
+| Profile | Active digits | Domain | Positions per block | Blocks |
+|---|---:|---:|---:|---:|
+| nv30 | 37,822,464 | 2²⁶ | 256 | 256 |
+| nv32 | 75,571,200 | 2²⁷ | 512 | 256 |
+
+For width w there are 36,864w main digits in [−32768, 32767] and
+73,728 compression digits in {−1, 0}. In particular, the honest
+response bound of 2³² only justifies encoding the honest response.
+Writing S = 1 + 65536 + 65536², three accepted digits give
+[−32768 S, 32767 S]. The [centered difference](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorBound.lean)
+is at most 2⁴⁸ − 1 for two arbitrary accepted coefficients. Comparing
+one to the honest response tightens the bound to 32768 S + w × 64 × 32768.
+Main and binary row differences are at most 65535 and 1 respectively.
+
+The [candidate commitment](../Cryptix/CertiAkita/QuadSuccessorCommit.lean)
+uses one signed digit per input coefficient of the 1024-dimensional
+inner row. The outer row reads its images in dimension 256 with eight
+planes, followed by two negative-binary compressions. The
+[binding theorem](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorCommitment.lean)
+finds a bounded row disagreement if two different accepted vectors
+open the same bytes. The geometry above is experimental. It has no
+reviewed security budget or assigned wire encoding. The public
+`IX.Akita.QMat002` transcript and the original request parser are unchanged.
+
+### Range schedule compatibility
+
+**The i16 experiment is outside the paper's Stage 1 schedule.** Section
+4.6 permits a different source radix. Section 6.1 limits the common
+carried alphabet to 4, 8, 16, 32 or 64. At Akita `3bb2915` the same
+list appears in `crates/akita-params/src/layout/digit_range.rs` in
+`DigitRangePlan::new`. A log basis of 16 for A is supported separately
+in `crates/akita-config/src/proof_optimized.rs`. Changing the carried
+radix changes the B and D inputs and the public images.
+
+The [Lean schedule check](../Cryptix/CertiAkita/QuadSuccessorPlan.lean)
+keeps eight planes for A and the present unsliced blocks. For each
+radix it checks the minimum number of carried response planes z for the
+honest height, the minimum image planes t for p275, the exact domain
+and the setup requirement. The active length is
+`w × (8192z + 1536t) + 73728`. The B matrix alone uses `1024wt` setup
+elements.
+
+| Carried base | z at nv30 / nv32 | t | nv30 active | nv32 active | nv32 B elements |
+|---|---:|---:|---:|---:|---:|
+| 4 | 17 / 17 | 64 | 243,343,360 | 486,612,992 | 134,217,728 |
+| 8 | 11 / 12 | 43 | 159,981,568 | 336,666,624 | 90,177,536 |
+| 16 | 9 / 9 | 32 | 125,902,848 | 251,731,968 | 67,108,864 |
+| 32 | 7 / 7 | 26 | 99,688,448 | 199,303,168 | 54,525,952 |
+| 64 | 6 / 6 | 22 | 85,008,384 | 169,943,040 | 46,137,344 |
+
+Even at base 64, nv30 needs 23,068,672 elements. The current
+`QuadSetup.derive?` cap is 16,777,216. Lean proves rejection for
+every row above. A direct change needs a revised setup or sliced
+matrices and a new descriptor, followed by fresh AIR and link proofs.
+
+An alternative [local equivalence](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorNibble.lean)
+keeps the existing images and projects four balanced base-16 values
+onto each signed 16-bit entry. For digits c₀ through c₃ the exact
+projection is `c₀ + 16c₁ + 256c₂ + 4096c₃ + 2184`. The constant
+accounts for the two different signed offsets. Each small digit passes
+the degree-eight paired predicate at `c(c+1)`. The fifth equation
+enforces the projection. On the binary suffix use `x(x+1) = 0`.
+The [reader equivalence](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorResidual.lean)
+holds for arbitrary vectors, including the zero suffix.
+
+The [probe reduction](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorProbeSecurity.lean)
+checks the five residuals at a common point, with at most 27 sequential
+quadratic draws under the 24-bit work rule. A transition from a
+nonzero possible evaluation to an identically zero restriction requires
+a root of one [nonzero affine polynomial](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorProjection.lean).
+The resulting term is `16(Q+28)²/2²⁸⁰ + 54/2⁵¹²`. The
+[composition](../Proofs/CryptixProofs/CertiAkita/QuadSuccessorRangeSecurity.lean)
+adds at most `2⁻¹⁹ (N/2¹²⁸)²` to the earlier charge. It replaces
+`Missing` with the missing raw equations, commitment and ideal probe
+results, plus an explicit probability for inconsistent tables or
+prefixes at visited addresses. This theorem still needs authenticated
+auxiliary values, a concrete query encoding, work and proof-size
+accounting, and an actual sum-check verifier. The exported stdin
+receipt uses the direct private reader. It does not invoke these probes.
 
 ## Profile and message order
 
@@ -164,6 +299,43 @@ full-source Rust run, the public Rust checker and Lean matched on the
 A different canonical H image changes the seed. This is expected
 before checking the remaining response proof.
 
+### CPU successor measurements
+
+The [CPU implementation](../akita-gpu/route/src/bin/akita-quadratic/successor.rs)
+replays the public request from the source, reconstructs both signed
+fold equations, writes the private vector in memory, and checks the F
+and H payloads again from those carried digits. The extra output is the
+compressed row. The program never writes the private vector. The times
+below reuse the existing AIR and link proof. They exclude generating
+them and exclude the recursive opening argument.
+
+| Run | Pack and recheck both paths | Commit successor | Full source replay including both | Peak KiB |
+|---|---:|---:|---:|---:|
+| Synthetic nv30, 9 threads | 187.14 ms | 45.78 ms | 7.47 s | 2,962,288 |
+| Pinned Init A nv32, 12 threads | 590.12 ms | 79.18 ms | 51.86 s | 22,062,652 |
+| Pinned Init A nv32, 8 threads | 391.35 ms | 71.78 ms | 61.80 s | 22,062,352 |
+
+These are individual runs on a shared Xeon. The two Init A runs
+matched on the entire 256-byte successor payload. They reproduced the
+earlier lane trace and both folded-image checksums. The 77,620-byte
+request excludes the new row. Adding the raw row alone would leave
+22,123 bytes under the strict cap before any framing, sum-checks,
+further commitments and terminal opening.
+
+The BLAKE2b-512 digest of the Init A payload is
+
+```text
+848c4179bfd78c45c08b5189d3c8cf7e1d78c4edb0f890c882412bb27c77276dfa493b1758678c468a1bceed0808cc9021f5c556fe649e6cf6589bb0db5b7c8c
+```
+
+The [Lean regression](../scripts/CheckAkitaSuccessor.lean) and the
+Rust identity-gadget test agree on a separate 37,120-byte fixture
+including both inner rows, the outer row and the compressed payload.
+The second block is deliberately incomplete. The full-size Lean
+regression exercises all seven segments and five rejection controls
+per profile. Only the small commitment fixture is compared across
+languages. The Rust prover is outside the Lean kernel.
+
 ## Reproduction
 
 On the shared Xeon, create a fresh session directory on NVMe before
@@ -183,7 +355,7 @@ Archive the review files and verify their checksums before removing
 disposable build directories. Check for shared links before cleanup.
 
 Use Lean 4.37.1, Rust 1.99.1, sibling Akita `3bb2915` and
-Ix `982eb170dd1babd1791e8fe89fa38f5873925be6` on the local
+Ix `57325c3bbdd7b8a03c750e2cbbc94b7fcd1af5b6` on the local
 `jcb/ix-0.7-certiakita` branch. From the paired Cryptix root on a
 CPU host, use absolute paths for the inputs.
 
@@ -195,6 +367,7 @@ cargo test --release --locked --manifest-path "$manifest" --features trace-pcs -
 cargo build --release --locked --manifest-path "$manifest" --bin akita-quadratic
 tool="${CARGO_TARGET_DIR:-$PWD/akita-gpu/route/target}/release/akita-quadratic"
 lake build --wfail Cryptix.CertiAkita CryptixTest.CertiAkita
+lake env lean -DwarningAsError=true --run scripts/CheckAkitaSuccessor.lean
 scratch=$(mktemp -d)
 python3 -B scripts/akita-ixcc/quad-matrix-fixtures.py "$tool" "$scratch/fixtures"
 lake env lean --run scripts/akita-ixcc/CheckQuadMatrix.lean "$scratch/fixtures"
@@ -209,7 +382,13 @@ args=(--hop25 "$ROOT_VK" "$CLAIMS" "$NARROW_VK" "$NARROW_PROOF" "$NARROW_CLAIMS"
 "$tool" matrix-air "$RESULT" "${args[@]}"
 "$tool" matrix-finish "$RESULT" "${args[@]}"
 "$tool" matrix-response "$RESULT" "${args[@]}"
+"$tool" matrix-successor "$RESULT" "${args[@]}"
 ```
+
+The last command repeats the response work. Its `fold_ms` includes
+the nested packing, path rechecks and commitment timings. For a short
+Lean run, pass `--kat` to `CheckAkitaSuccessor.lean` to skip the two
+large in-memory reader tests.
 
 For public replay, `CASE` contains only `context.bin`, `commitment.bin`,
 `air.bin` and `tail.bin`. Supply the original key and claim independently.
@@ -601,10 +780,33 @@ mirrors the [Lean frame controls](../scripts/akita-ixcc/CheckMatrixStdinTest.lea
 In particular, running out of heap, trapping or printing an unexpected
 value fails the regression even on a malformed request.
 
+### Exporting the successor receipt
+
+Use a fresh output directory with `--export-successor`. The original
+`--export` still selects the earlier receipt. Both export commands exit
+5 after producing candidate addresses. Check the reviewed addresses
+against the exact artifacts using the same `--route-d` command.
+
+```bash
+rc=0
+bash scripts/akita-ixcc/matrix-ixcc.sh "$IX_ROOT" "$NEXT_OUT" --export-successor || rc=$?
+test "$rc" = 5 || exit 1
+```
+
+The exported theorem is
+`Ix.Cert.Akita.Wide.MatrixStdin.Successor.receipt`. Its anonymous
+environment contains 74,148 constants and occupies 190,259,755 bytes.
+The named and anonymous theorem exports agreed on the root and
+reported zero ungrounded constants. The 152,488,471-byte program
+environment matched the earlier file byte for byte. The executable
+therefore still reads exactly the original frame. The new theorem
+file digest and theorem address need their own independent review.
+
 ## Remaining work
 
 The public checker must still verify a recursive argument for the
-relations currently recomputed with the full source. The proof needs
+relations currently recomputed with the full source. First select a
+range schedule and bind the successor payload before its probes. The proof needs
 to construct the policies and reader for adversarial transcripts,
 price their failures and matrix conflicts with explicit computational
 budgets under a reviewed setup, and compose the AIR and v7 arguments

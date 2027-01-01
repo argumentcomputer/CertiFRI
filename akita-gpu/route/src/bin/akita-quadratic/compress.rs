@@ -6,10 +6,20 @@ use super::{append, decode, Result, F};
 use akita_types::{derive_public_matrix_prefix, sample_akita_setup_seed};
 use jolt_field::{CanonicalEncoding, Ring};
 
-fn plane<const D: usize>(setup: &[F], words: &[F]) -> Result<[F; D]> {
+fn plane<const D: usize>(
+    setup: &[F],
+    words: &[F],
+    mut digits: Option<&mut [i16]>,
+) -> Result<[F; D]> {
     let len = words.len().checked_mul(128).ok_or("compression overflow")?;
     if len > setup.len() || words.is_empty() || !words.len().is_multiple_of(D) {
         return Err("invalid p275 compression layout".into());
+    }
+    if let Some(dst) = digits.as_mut() {
+        if dst.len() != len {
+            return Err("invalid binary destination".into());
+        }
+        dst.fill(0);
     }
     let mut out = [F::from_u64(0); D];
     for (i, &x) in words.iter().enumerate() {
@@ -20,6 +30,9 @@ fn plane<const D: usize>(setup: &[F], words: &[F]) -> Result<[F; D]> {
             let bit = negative.trailing_zeros() as usize;
             negative &= negative - 1;
             let dst = bit * words.len() + i;
+            if let Some(buffer) = digits.as_mut() {
+                buffer[dst] = -1;
+            }
             let shift = dst % D;
             let start = dst - shift;
             // Each selected digit contributes -X^shift in R[X]/(X^D+1).
@@ -35,6 +48,23 @@ fn plane<const D: usize>(setup: &[F], words: &[F]) -> Result<[F; D]> {
     Ok(out)
 }
 
+/// Save the exact negative-binary planes participating in both images.
+pub(super) fn carried(
+    setup: &[F],
+    raw: &[F],
+    first: &mut [i16],
+    second: &mut [i16],
+) -> Result<Vec<u8>> {
+    if raw.len() != 256 {
+        return Err("expected a 256-element carried row".into());
+    }
+    let middle = plane::<32>(setup, raw, Some(first))?;
+    let payload = plane::<16>(setup, &middle, Some(second))?;
+    let mut bytes = Vec::with_capacity(256);
+    append(&mut bytes, &payload)?;
+    Ok(bytes)
+}
+
 pub(super) fn compress(raw: &[u8]) -> Result<Vec<u8>> {
     if raw.len() != 4096 {
         return Err("expected a 256-element B or D row".into());
@@ -45,8 +75,8 @@ pub(super) fn compress(raw: &[u8]) -> Result<Vec<u8>> {
         .collect::<Result<Vec<_>>>()?;
     let setup = derive_public_matrix_prefix::<F>(32768, &sample_akita_setup_seed());
     let s = setup.as_field_slice();
-    let first = plane::<32>(s, &values)?;
-    let last = plane::<16>(s, &first)?;
+    let first = plane::<32>(s, &values, None)?;
+    let last = plane::<16>(s, &first, None)?;
     let mut out = Vec::with_capacity(256);
     append(&mut out, &last)?;
     Ok(out)
@@ -66,7 +96,10 @@ mod tests {
         let mut x = [z; 8];
         x[1] = -F::from_u64(3);
         x[4] = -F::from_u128_checked(1 << 127).unwrap();
-        assert_eq!(plane::<4>(&s, &x).unwrap(), [-F::from_u64(2), -one, z, z]);
+        assert_eq!(
+            plane::<4>(&s, &x, None).unwrap(),
+            [-F::from_u64(2), -one, z, z]
+        );
         assert_eq!(compress(&[0; 4096]).unwrap(), [0; 256]);
         assert!(compress(&[0; 4095]).is_err());
         assert!(compress(&[255; 4096]).is_err());

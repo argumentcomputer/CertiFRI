@@ -7,6 +7,7 @@ import CryptixTest.CertiAkita.Book
 import CryptixTest.CertiAkita.Linked
 import CryptixTest.CertiAkita.Quad
 import CryptixTest.CertiAkita.MatrixRequest
+import CryptixTest.CertiAkita.QuadSuccessor
 import CryptixTest.CertiAkita.FoldExtract
 import CryptixTest.CertiAkita.FoldRows
 import CryptixTest.CertiAkita.FusedTree

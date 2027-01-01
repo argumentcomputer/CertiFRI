@@ -112,13 +112,14 @@ pub(super) fn run(op: &str, dir: &Path, args: &[OsString]) -> Result<()> {
     candidate_only()?;
     match op {
         "public" => return link::public(dir, args),
-        "response" => return link::run_source(true, dir, args, true, true),
-        "check" => return link::run_source(true, dir, args, true, false),
+        "successor" => return link::run_source(true, dir, args, link::Stage::Successor),
+        "response" => return link::run_source(true, dir, args, link::Stage::Response),
+        "check" => return link::run_source(true, dir, args, link::Stage::Matrix),
         "finish" => {
             if dir.join("tail.bin").try_exists()? {
                 return Err("tail already exists".into());
             }
-            return link::run_source(false, dir, args, true, false);
+            return link::run_source(false, dir, args, link::Stage::Matrix);
         }
         "begin" if dir.try_exists()? => return Err("use a new commitment directory".into()),
         "air" if dir.join("air.bin").try_exists()? => return Err("AIR already exists".into()),

@@ -57,6 +57,7 @@ import Cryptix.CertiAkita.QuadCheck
 import Cryptix.CertiAkita.QuadProduct
 import Cryptix.CertiAkita.QuadSetup
 import Cryptix.CertiAkita.QuadFold
+import Cryptix.CertiAkita.QuadSuccessorPlan
 
 /-!
 # CertiAkita

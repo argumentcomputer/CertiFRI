@@ -3,14 +3,14 @@
 set -euo pipefail
 
 usage() {
-  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--compile|--measure|--nodes|--source-checks' >&2
+  echo 'usage: bash matrix-ixcc.sh IX_ROOT DIRECTORY --export|--export-successor|--compile|--measure|--nodes|--source-checks' >&2
   echo '       bash matrix-ixcc.sh IX_ROOT DIRECTORY --closures-only|--route-d CHECKERS TARGET ENV THM_B2M16 THEOREM' >&2
   exit 2
 }
 [[ $# -ge 3 ]] || usage
 ix=$(cd "$1" && pwd -P)
 action=$3
-if [[ $action == --export ]]; then
+if [[ $action == --export || $action == --export-successor ]]; then
   [[ $# == 3 ]] || usage
   mkdir -- "$2"
 fi
@@ -23,6 +23,9 @@ cmp "$ix/lean-toolchain" "$root/lean-toolchain"
 cmp "$ix/lean-toolchain" "$root/Proofs/lean-toolchain"
 verifier=Ix.Cert.Akita.Wide.MatrixStdin.verify
 theorem=Ix.Cert.Akita.Wide.MatrixStdin.receipt
+proof=QuadFoldHonest
+checks=(MatrixPrimitives MatrixDecEq CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin)
+receipt=CheckMatrixStdin
 budget=(--max-total-bytes 167772160)
 
 case "$action" in
@@ -75,6 +78,12 @@ PY
     exit 5
     ;;
   --export) ;;
+  --export-successor)
+    proof=QuadSuccessorSecurity
+    receipt=CheckMatrixSuccessor
+    checks+=("$receipt")
+    theorem=Ix.Cert.Akita.Wide.MatrixStdin.Successor.receipt
+    ;;
   *) usage ;;
 esac
 
@@ -84,16 +93,16 @@ if [[ -z ${AKITA_IX_COMPILE:-} ]]; then lake build ix-compile; fi
 compiler=${AKITA_IX_COMPILE:-$ix/.lake/build/bin/ix-compile}
 (cd IxCC && lake build IxCC.Nat.Proof.LibEqns)
 (cd "$root" && lake build +Cryptix.CertiAkita.OuterLogUp)
-(cd "$root/Proofs" && lake build CryptixProofs.CertiAkita.{WideResult,QuadFoldHonest})
+(cd "$root/Proofs" && lake build CryptixProofs.CertiAkita.WideResult "CryptixProofs.CertiAkita.$proof")
 proof=$(cd "$root/Proofs" && lake env printenv LEAN_PATH)
 base=$(lake env printenv LEAN_PATH)
 extra=$(cd IxCC && lake env printenv LEAN_PATH)
 export LEAN_PATH="$out:$proof:$extra:$base"
 
-for mod in MatrixPrimitives MatrixDecEq CheckWideCertificate CheckMatrixCertificate CheckMatrixAudit CheckMatrixStdin; do
+for mod in "${checks[@]}"; do
   lean -DautoImplicit=false -DwarningAsError=true -R "$src" -o "$out/$mod.olean" "$src/$mod.lean"
 done
-lean --run Scripts/KernelReplay.lean --worker-strict Ix.Cert.Akita.MatrixStdin MatrixPrimitives MatrixDecEq CheckMatrixStdin
+lean --run Scripts/KernelReplay.lean --worker-strict Ix.Cert.Akita.MatrixStdin MatrixPrimitives MatrixDecEq "$receipt"
 {
   echo 'import MatrixPrimitives'
   echo 'import MatrixDecEq'
@@ -102,7 +111,7 @@ lean --run Scripts/KernelReplay.lean --worker-strict Ix.Cert.Akita.MatrixStdin M
 printf '\ndef airBase : Cryptix.CertiAkita.Fp128.F := 0\ndef quadBase : Cryptix.CertiAkita.QuadField.F := 0\n' >> "$out/Export.lean"
 # Closed witness for the two higher-order quadratic-field computations.
 printf 'def quadValue : Cryptix.CertiAkita.QuadField.E := 0\n' >> "$out/Export.lean"
-printf 'import MatrixLength\nimport CheckMatrixStdin\n' > "$out/ExportSound.lean"
+printf 'import MatrixLength\nimport %s\n' "$receipt" > "$out/ExportSound.lean"
 lean -DwarningAsError=true -R "$out" -o "$out/Export.olean" "$out/Export.lean"
 # Elaborate the length equation before the proof-only imports. Otherwise
 # simp sees different instances and the theorem closure can omit the

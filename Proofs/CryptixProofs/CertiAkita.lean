@@ -210,9 +210,15 @@ import CryptixProofs.CertiAkita.QuadRootAudit
 import CryptixProofs.CertiAkita.QuadPartialAudit
 import CryptixProofs.CertiAkita.QuadLaneAudit
 import CryptixProofs.CertiAkita.QuadFoldAudit
+import CryptixProofs.CertiAkita.QuadSuccessorAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
+
+`QuadSuccessor.Game.explicit_reduction` uses the private successor
+reader on the p275 request. It separates missing pre-lane references,
+missing adaptive reads and bounded row disagreements. Their probabilities
+remain open. See `QuadSuccessorAudit`.
 
 `QuadFold.explicit_reduction` covers the p275 matrix request through
 one conditional fold. The hidden reader, prior interpretations and

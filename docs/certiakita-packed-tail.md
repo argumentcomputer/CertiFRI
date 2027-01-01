@@ -127,7 +127,11 @@ the floor of √e. This alone does not establish individual bit,
 nibble or balanced-digit membership. Recovery of a bounded opening
 is an explicit obligation even when the wire cap passes.
 
-## What the reduction proves
+## Product reduction and signed extension
+
+[The signed reduction](certiakita-third-readout.md) now covers the
+third tape. Its oracle coefficient is 289/16384. The smaller
+coefficient below is for the intermediate product reduction.
 
 [Route.bad_bytes](../Proofs/CryptixProofs/CertiAkita/DirectTailReadout.lean)
 specializes the original failure event to the native reader with a
@@ -170,9 +174,9 @@ The remaining terms are additive.
   that plan. Recording disturbance is charged once.
 
 These bounds do not prove that the measured prover recovers the
-hidden vectors with sufficiently high probability. In particular
-the signed equations of the tail still need a sound reduction to
-the old packed claim on adversarial inputs. No concrete p275 parameter
+hidden vectors with sufficiently high probability. The signed
+extension reduces a false old packed claim to explicit readout,
+row and hash costs. No concrete p275 parameter
 approval, total 128-bit bound, final opening, Aiur relation proof,
 production Route D artifact or Route B privacy result follows.
 

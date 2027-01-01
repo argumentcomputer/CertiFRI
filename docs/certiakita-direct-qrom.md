@@ -1,6 +1,15 @@
 # Direct CertiAkita QROM proof status
 
-## New reduction after the line
+## Current conditional theorem
+
+[Check.pinned](../Proofs/CryptixProofs/CertiAkita/DirectTailCheckPinned.lean)
+covers the third signed tape and the energy product. Its covered
+oracle term is `(289/16384) ((Q+81)/2^128)²`. The remaining
+[private readout test and comparison costs](certiakita-third-readout.md)
+include measurement, computation, matrix, digest and overlap terms.
+The check still returns a pending opening. No release route is enabled.
+
+## Product reduction after the line
 
 [Route.pinned and the third commitment](certiakita-packed-tail.md)
 extend the conditional bound through a 1,992 or 2,060 byte message.
@@ -176,13 +185,14 @@ losses still need production instantiations.
 
 ## Remaining release gates
 
-1. **Final opening.** Authenticate the packed evaluation against the
-   same commitment with no witness replay. Account for the last edge,
+1. **Final opening.** Authenticate the third evaluation under C3 with
+   no witness replay. Account for the last edge,
    terminal inner state, trace, response bounds, nonce, aborts and every
    envelope byte. Require one complete packet under the cap.
 2. **Fold consistency costs.** Bound the remaining hash and matrix
    disagreement events on the shared setup. Realize the recorded
-   circuit and five classical postprocessors. Bound the weighted
+   circuit, five earlier postprocessors, the third decoder and both new
+   signed comparison programs. Bound the weighted
    disagreement factors or their alternative rare-key charges.
 3. **Adversarial registration and extraction.** Produce useful readouts
    from the hidden multilayer commitments and recover the live cells. Account for collapsing,

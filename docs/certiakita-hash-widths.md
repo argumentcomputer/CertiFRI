@@ -60,7 +60,13 @@ The [matrix experiment](certiakita-matrix-fold.md) retains both
 64-byte output. The 256-byte F and H payloads and the experimental
 256-byte successor payload are **sixteen field elements each**.
 They are not 256-bit digests. The paged public setup uses SHAKE256.
-The measured successor has no public transcript entry yet.
+The i16-only trial has no public transcript entry. Its
+[radix-16 replacement](certiakita-range16.md) binds the compressed
+row before the range draws. The three new domains produce a full
+64-byte BLAKE2b-512 response, with two canonical 16-byte coordinates
+and a separate 24-bit work predicate. The optional compact transport
+restores the exact signed fields before hashing. It truncates no
+digests. Both 32-byte Ix input bindings remain.
 
 The [matrix request](certiakita-matrix-fold.md) also uses 64-byte
 BLAKE2b digests for `IX.Akita.QRoot01`, `IX.Akita.QFold01` and

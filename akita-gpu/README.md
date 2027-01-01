@@ -5,6 +5,11 @@ uses `route/src/bin/akita-quadratic.rs` on the CPU. Its public output
 is a challenge request. The complete upstream opening sizes below
 apply only to the original fp128 schedules.
 
+The [radix-16 continuation](../docs/certiakita-range16.md) is also
+CPU-only. It produces the range extension, two sum-checks and a
+product argument ending at one pending opening. Use the documented
+public replay commands to measure it separately from the CUDA path.
+
 The hybrid prover commits to one dense polynomial, retains the private
 opening state and generates a complete Akita opening. It supports the pinned
 14, 20, 24, 26 and 28 variable schedules. The driver compares against a

@@ -1,5 +1,11 @@
 # First Akita fold on the public Ix CPU path
 
+The [radix-16 continuation](certiakita-range16.md) uses the same
+original request. It commits the four small digits and binary tail
+as one vector, checks the two range sum-checks and reduces the
+remaining equations to one opening in a separate product step.
+The i16-only trial below is retained for comparison.
+
 The [pinned matrix request](../scripts/akita-ixcc/CheckMatrixCertificate.lean)
 now starts at the expected Ix output digest and aggregation key, checks
 the wide AIR against a fresh p275 commitment, and issues the first
@@ -823,9 +829,9 @@ remaining computational bounds.
 
 ## Remaining work
 
-The public checker must still verify a recursive argument for the
-relations currently recomputed with the full source. First select a
-range schedule and bind the successor payload before its probes. The proof needs
+The [new checker](certiakita-range16.md) binds the successor before
+its range probes. It still needs authentication of the remaining
+opening and verification of the full product step. The proof needs
 to construct the policies and reader for adversarial transcripts,
 price their failures and matrix conflicts with explicit computational
 budgets under a reviewed setup, and compose the AIR and v7 arguments

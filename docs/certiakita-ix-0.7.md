@@ -1,5 +1,12 @@
 # CertiAkita for Ix 0.7
 
+The [radix-16 continuation](certiakita-range16.md) consumes 88,904
+public section bytes through the two range sum-checks. The additional
+product argument reaches one pending opening at 90,912 bytes, or
+87,183 with an optional short transport. Neither size includes a
+complete recursive opening. The new experimental Ix entry point is
+`Ix.Cert.Akita.Wide.MatrixRange.checkRangeRequest`.
+
 The [p275 first-fold run](certiakita-matrix-fold.md) on pinned Init A
 regenerates the AIR from a compressed commitment, binds the partial
 evaluations and checks the response against the source. The public

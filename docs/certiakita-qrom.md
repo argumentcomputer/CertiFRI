@@ -1,5 +1,13 @@
 # CertiAkita and the 128-bit QROM proof target
 
+The [radix-16 implementation](certiakita-range16.md) now checks two
+range sum-checks on the pinned Init A request. Its next typed
+reduction and public CPU prover reach a single outstanding opening.
+The remaining joint terms cover earlier reference extraction, the
+registered successor and its opening, and bounded matrix disagreements.
+Their computational costs are still open. The additional product
+step and signed transport are outside the native range receipt.
+
 The [linked public verifier](certiakita-linked-opening.md) checks all
 20 AIR columns through one fp128 opening. The [joint link theorem](certiakita-link-channel.md)
 reduces the risk of an accepted incorrect column conclusion to the

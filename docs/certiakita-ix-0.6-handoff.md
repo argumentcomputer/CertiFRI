@@ -121,6 +121,14 @@ must blind before crossing into the transparent prover.
 
 ## New public benchmark after Hop 2.5
 
+The [current continuation](certiakita-range16.md) commits the small
+range digits, verifies both range stages and reduces the fold and
+five pending claims to one opening. The Init A public packet reaches
+90,912 bytes, or 87,183 bytes with exact restoration of the narrower
+signed prefix. The single opening is still pending. These measurements
+do not justify removing the existing 0.6 release verifier. The
+experiment still bypasses all WHIR proof hops on the public route.
+
 The [p275 matrix run](certiakita-matrix-fold.md) on the pinned Init A
 claim now goes through a fresh commitment, AIR, quadratic link and
 first challenge with **zero WHIR proof hops**. The prover checked

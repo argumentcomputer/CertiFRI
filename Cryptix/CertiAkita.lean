@@ -61,7 +61,7 @@ import Cryptix.CertiAkita.QuadSuccessorPlan
 import Cryptix.CertiAkita.QuadSuccessorProduct
 import Cryptix.CertiAkita.QuadSuccessorTransport
 import Cryptix.CertiAkita.DirectClaimExact
-import Cryptix.CertiAkita.DirectSecond
+import Cryptix.CertiAkita.DirectTraceLine
 
 /-!
 # CertiAkita

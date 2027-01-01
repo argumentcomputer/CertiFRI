@@ -225,8 +225,8 @@ fit into the remaining room. A complete standalone cap check and the
 joint QROM proof remain open.
 
 The independent Rust and Lean readers also replayed Session A's native
-first reductions for `base-a`, `arithmetic-a`, `leaf-a` and `leaf-c`,
-including the 922,058,240-cell live prefix of `leaf-c`. No private
+first and second reductions for all six public v2 cases, including
+the 922,058,240-cell live prefix of `leaf-c`. No private
 column stream was copied. The current verifier cost for Aiur is
 [tabulated in the join specification](p275-verifier-spec.md#join-cost-through-the-second-endpoint).
 These counts price transcript hashing only.
@@ -241,3 +241,9 @@ input slot in a block cannot fit at that size. The
 [terminal handoff notes](p275-verifier-spec.md#hold-the-final-recursion-gate)
 give the precise assumptions and cutoffs. No change to the cap is
 assumed.
+
+A [separate trace candidate](certiakita-trace-line.md) changes the
+representation of the pending evaluation after these two checks. Its
+budget is measured on synthetic controls at the native dimensions.
+The 99,999-byte cap remains in force. The candidate uses an experimental
+line restriction in place of a tensor sum-check for this transition.

@@ -160,7 +160,11 @@ fn carried(setup: &[F], digits: &[i16], first: &mut [i16], second: &mut [i16]) -
         .map_err(|_| "image width".into())
 }
 
-fn witness(x: &Input, previous: &Pending, u: &[i16]) -> Result<(Image, Image, Vec<i16>)> {
+pub(crate) fn witness(
+    x: &Input,
+    previous: &Pending,
+    u: &[i16],
+) -> Result<(Image, Image, Vec<i16>)> {
     let layout = range::geometry(previous.point.len(), range::SECOND)?;
     let n = layout.blocks;
     let len = 4 * 36864 * x.profile.width();
@@ -317,9 +321,18 @@ fn check_budget(x: &Input) -> Result<()> {
     Ok(())
 }
 
-fn extend(x: &Input, prev: &Pending, u: &[i16]) -> Result<Vec<u8>> {
+pub(crate) fn extend_retained(
+    x: &Input,
+    prev: &Pending,
+    u: &[i16],
+) -> Result<(Vec<u8>, Pending, Vec<i16>)> {
     let (op, cm2, next) = witness(x, prev, u)?;
-    Ok(reduce(x, prev, &op, Some((&cm2, &next)), None)?.0)
+    let (wire, out) = reduce(x, prev, &op, Some((&cm2, &next)), None)?;
+    Ok((wire, out, next))
+}
+
+fn extend(x: &Input, prev: &Pending, u: &[i16]) -> Result<Vec<u8>> {
+    Ok(extend_retained(x, prev, u)?.0)
 }
 
 /// Producer entry after F and H. Reuse the first reduction's private vector

@@ -1,8 +1,9 @@
 import CryptixProofs.CertiAkita.DirectCommit
 import CryptixProofs.CertiAkita.DirectMLE
-import CryptixProofs.CertiAkita.DirectTerminalBudget
+import CryptixProofs.CertiAkita.DirectTraceBudget
+import CryptixProofs.CertiAkita.DirectTraceHonest
 
-/-! Public direct Aiur proof dependencies, through the second pending evaluation. -/
+/-! Public direct Aiur proof dependencies, through the pending packed evaluation. -/
 
 open Cryptix.CertiAkita.Direct
 
@@ -125,3 +126,79 @@ open Cryptix.CertiAkita.Direct
 /-- info: 'Cryptix.CertiAkita.Direct.Budget.terminal_limit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Budget.terminal_limit
+
+/-- info: 'Cryptix.CertiAkita.Direct.Budget.Dense.lower_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Budget.Dense.lower_bound
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.original_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.original_block
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.two_endpoints' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.two_endpoints
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.honest_degree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.honest_degree
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.honest_eval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.honest_eval
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.sent_endpoints' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.sent_endpoints
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.Ticket.recover' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.Ticket.recover
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.Ticket.rate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.Ticket.rate
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.rejection_rate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.rejection_rate
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.complete
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.joint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.joint
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.transition' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.transition
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.checkEnv_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.checkEnv_exact
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.exact_value_or_mark' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.exact_value_or_mark
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.allowance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.allowance
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.Budget.example_gate' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.Budget.example_gate
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.Budget.remaining' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.Budget.remaining
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.Budget.best20' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.Budget.best20
+
+/-- info: 'Cryptix.CertiAkita.Direct.TraceLine.Budget.need_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms TraceLine.Budget.need_change

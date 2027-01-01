@@ -67,6 +67,10 @@ pub(super) fn hex_bytes(v: &[u8]) -> String {
 pub(super) fn range_nonce(tag: &[u8; 16], parts: &[&[u8]]) -> Result<(u32, u64)> {
     let mut prefix = super::framed(tag, parts);
     prefix.update(&4u64.to_le_bytes());
+    grind(&prefix)
+}
+
+pub(super) fn grind(prefix: &blake2b_simd::State) -> Result<(u32, u64)> {
     let work = AtomicU64::new(0);
     for window in 0..4096u32 {
         let v = (0..256u32).into_par_iter().find_map_first(|chunk| {

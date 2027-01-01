@@ -79,7 +79,7 @@ theorem readPoints_at (b : ByteArray) (zs : List E) (i : Nat)
     rw [List.length_cons,readPoints,(QuadField.read_iff ..).mpr head]
     simp only [Option.bind_eq_bind,Option.bind_some,ih _ eq,Option.pure_def]
 
-private theorem middle (a b c : ByteArray) {i j : Nat} (start : i = a.size)
+theorem middle (a b c : ByteArray) {i j : Nat} (start : i = a.size)
     (stop : j = a.size + b.size) : (a ++ b ++ c).extract i j = b := by
   have eq : (a ++ b ++ c).extract 0 j = a ++ b :=
     ByteArray.extract_append_eq_left (stop.trans ByteArray.size_append.symm)

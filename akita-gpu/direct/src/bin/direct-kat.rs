@@ -115,6 +115,17 @@ fn check(
                 let next = certi_akita_direct::second::replay(&x, &cm, &q, &proof, &second)?;
                 assert_eq!(next.bytes()?, get("pending2.bin")?);
                 println!("matched second reduction, pending nv={}", next.point.len());
+                if dir.join("line.bin").exists() {
+                    let line = get("line.bin")?;
+                    let claim = certi_akita_direct::trace_line::replay(
+                        &x, &cm, &q, &proof, &second, &line,
+                    )?;
+                    assert_eq!(claim.bytes()?, get("trace.bin")?);
+                    println!(
+                        "matched trace switch, packed coordinates={}",
+                        claim.point.len()
+                    );
+                }
             }
             println!(
                 "matched handoff reduction with {} pending variables",
@@ -236,6 +247,40 @@ fn check(
         raw.len(),
         a.width()
     );
+    if matches!(mode, "--line" | "--check-line" | "--prefix") {
+        use certi_akita_direct::trace_line;
+        if mode == "--prefix" {
+            let prefix = trace_line::prove_all(&x, &cm, &q, &op, words.iter().copied())?;
+            let p = reduction::replay(&x, &cm, &q, &prefix.first)?;
+            let p2 =
+                certi_akita_direct::second::replay(&x, &cm, &q, &prefix.first, &prefix.second)?;
+            fs::write(dir.join("reduction.bin"), prefix.first)?;
+            fs::write(dir.join("fold2.bin"), prefix.second)?;
+            fs::write(dir.join("pending.bin"), p.bytes()?)?;
+            fs::write(dir.join("pending2.bin"), p2.bytes()?)?;
+            fs::write(dir.join("line.bin"), prefix.line)?;
+        }
+        let first = fs::read(dir.join("reduction.bin"))?;
+        let second = fs::read(dir.join("fold2.bin"))?;
+        let proof_file = dir.join("line.bin");
+        let out_file = dir.join("trace.bin");
+        if mode == "--line" {
+            let message = trace_line::prove(&x, &cm, &q, &first, &second, words.iter().copied())?;
+            fs::write(&proof_file, &message)?;
+        }
+        let proof = fs::read(proof_file)?;
+        let c = trace_line::replay(&x, &cm, &q, &first, &second, &proof)?;
+        if mode != "--check-line" {
+            fs::write(&out_file, c.bytes()?)?;
+        }
+        assert_eq!(c.bytes()?, fs::read(out_file)?);
+        println!(
+            "line={} coordinates={} packed claim pending",
+            proof.len(),
+            c.point.len()
+        );
+        return Ok(());
+    }
     if matches!(mode, "--fold-two" | "--check-two" | "--both") {
         use certi_akita_direct::second;
         if mode == "--both" {
@@ -324,7 +369,7 @@ fn check(
 fn main() -> Result<()> {
     let argv: Vec<_> = std::env::args_os().collect();
     if !matches!(argv.len(), 3 | 5) {
-        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff|--both|--fold-two|--check-two CASE]".into());
+        return Err("usage direct-kat SESSION-A OUTPUT [--reduce|--replay|--handoff|--both|--prefix|--line|--check-line|--fold-two|--check-two CASE]".into());
     }
     let mode = if argv.len() == 5 {
         argv[3].to_str().ok_or("invalid operation")?

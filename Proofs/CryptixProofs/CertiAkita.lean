@@ -216,9 +216,12 @@ import CryptixProofs.CertiAkita.DirectAudit
 /-!
 # CertiAkita extraction and quantum oracle bounds
 
-`Direct.Second.checkEnv_exact` connects the full-width native statement
-and selected front end through two successive reductions to one pending
-p275² opening. The older bounds below apply to their
+`Direct.TraceLine.checkEnv_exact` connects the full-width native statement
+and selected front end through two reductions and a conjugate line
+to one pending packed p275² opening. `Direct.TraceLine.transition`
+bounds that last switch for a registered vector in the single-oracle
+model. Authentication of the packed opening is still needed.
+The older bounds below apply to their
 respective profiles. Transferring them to the direct verifier is open.
 
 `QuadSuccessor.Radix16.Fusion.Game.reduction` reduces the remaining

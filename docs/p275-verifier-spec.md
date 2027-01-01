@@ -241,3 +241,12 @@ A different encoding, smaller-state reduction or externally reviewed
 schedule is needed. This lower bound concerns exactly those premises.
 It is not a lower bound on all Akita protocols. Keep the recursive
 child acceptance gate closed while the terminal edge is redesigned.
+
+## Optional handoff after Fold 2
+
+[The quadratic trace switch](certiakita-trace-line.md) keeps the same
+commitment and adds one 740- or 772-byte message. The line uses a
+separate `IX.Akita.PLine01` domain. Support is experimental and the
+frozen two-fold handoff stays unchanged. Preserve the exact input
+context when reproducing the existing vectors. A revised package
+identity or arithmetic transcript requires a new root and new proofs.

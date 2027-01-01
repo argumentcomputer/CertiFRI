@@ -1,4 +1,4 @@
-import Cryptix.CertiAkita.DirectSecond
+import Cryptix.CertiAkita.DirectTraceLine
 
 /-!
 # Full-width direct PCS fixture replay
@@ -41,6 +41,23 @@ private def liveV1 : String → Nat
   | "leaf-c" => 922058240
   | _ => 0
 
+private def flipAt (b : ByteArray) (i : Nat) := b.set! i (b[i]! ^^^ 1)
+
+private def checkLine (dir : System.FilePath) (a : Profile) (prev : Reduction.Pending) : IO Unit := do
+  let raw ← IO.FS.readBinFile (dir / "line.bin")
+  let some q := TraceLine.replay? a prev raw | throw (IO.userError "trace switch")
+  unless q.bytes == (← IO.FS.readBinFile (dir / "trace.bin")) do
+    throw (IO.userError "wrong packed claim")
+  let rejects := fun p bs => (TraceLine.replay? a p bs).isNone
+  let some d := Digest64.ofBytes? (flipAt prev.session.toBytes 63) | throw (IO.userError "session")
+  unless rejects prev (raw.push 0) && rejects prev (raw.extract 0 (raw.size-1)) &&
+      rejects prev (flipAt raw 0) && rejects prev (flipAt raw 32) &&
+      rejects prev (flipAt raw (raw.size-1)) && rejects {prev with session := d} raw &&
+      rejects {prev with value := prev.value+1} raw &&
+      rejects prev (Fp128.le 16 p ++ raw.extract 16 raw.size) do
+    throw (IO.userError "trace mutation or invalid length")
+  IO.println s!"line={raw.size} coordinates={q.point.length} packed claim pending"
+
 private def checkHandoff (source dir : System.FilePath) (profile : Profile) (live arith : Nat) :
     IO Unit := do
   let read := fun name => IO.FS.readBinFile (source / name)
@@ -81,8 +98,7 @@ private def checkHandoff (source dir : System.FilePath) (profile : Profile) (liv
       let some r := Second.replay? profile p proof2 | throw (IO.userError "second handoff")
       unless r.bytes == (← actual "pending2.bin") do throw (IO.userError "second opening differs")
       IO.println s!"second={proof2.size} pending={r.point.length} variables"
-
-private def flipAt (b : ByteArray) (i : Nat) := b.set! i (b[i]! ^^^ 1)
+      if ← (dir / "line.bin").pathExists then checkLine dir profile r
 
 private def testCase (source dir : System.FilePath) (a : Profile) (arith : Nat) (reduce : Bool) : IO Unit := do
   let read := fun name => IO.FS.readBinFile (source / name)
@@ -156,6 +172,7 @@ private def testCase (source dir : System.FilePath) (a : Profile) (arith : Nat) 
           rejects2 pending (flipAt proof2 (256+Second.headerBytes a)) do
         throw (IO.userError "second reduction mutation")
       IO.println s!"second={proof2.size} pending={p.point.length} coordinates"
+      if ← (dir / "line.bin").pathExists then checkLine dir a p
   IO.println s!"nv={a.nv} bytes={raw.size} lanes={a.width} OK"
   (← IO.getStdout).flush
 

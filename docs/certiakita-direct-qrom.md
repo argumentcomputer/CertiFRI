@@ -55,6 +55,15 @@ digests are conformance pins and confer no release authority.
 
 ## Pinned PCS reduction
 
+The [signed-fold theorem](certiakita-signed-folds.md) now places both
+signed lane vectors on the same oracle as the range, product and line
+queries. [Physical.pinned_fresh](../Proofs/CryptixProofs/CertiAkita/DirectSignedSound.lean)
+bounds failure of the live-column opening relation. The covered
+oracle term is at most `(193/16384) × ((Q+81)/2¹²⁸)²`. It also charges
+unfinished recovery, physical disagreements, four comparisons of
+fresh preparations, and readout disturbance. The executable still
+ends with a pending packed claim.
+
 The [fold proof](certiakita-fold-equations.md) now derives all
 1,889 lower rows and all five signed evaluations per fold. It
 recovers the first successor scalar from the child's partial
@@ -65,7 +74,7 @@ the original arithmetic request. It retains measured failures,
 conditional disagreement, readout disturbance and the joint oracle
 term. The arithmetic verifier is still a selected callback.
 
-## Joint range, product and line bound
+## Range, product and line bound for a fixed signed tape
 
 [Product.native_iff](../Proofs/CryptixProofs/CertiAkita/DirectProductConcrete.lean)
 connects the pinned native reader to the experiment at BLAKE2b-512.
@@ -152,13 +161,12 @@ losses still need production instantiations.
    same commitment with no witness replay. Account for the last edge,
    terminal inner state, trace, response bounds, nonce, aborts and every
    envelope byte. Require one complete packet under the cap.
-2. **Fold consistency.** Relate the shared response tensors to bounded
-   integer responses. Bound the remaining branches where the F path
-   agrees with its canonical value and the H payload differs from the
-   predecessor's partial commitment. Account for the actual signed
-   challenges and each explicit shared-matrix disagreement.
-3. **Adversarial registration and extraction.** Construct the registries
-   from the hidden multilayer commitments. Account for collapsing,
+2. **Fold consistency costs.** Bound the remaining hash and matrix
+   disagreement events on the shared setup. The two signed challenges
+   now have a joint price. The [four fresh comparisons](certiakita-signed-folds.md)
+   need concrete computational reductions and bounds on rare keys.
+3. **Adversarial registration and extraction.** Produce useful readouts
+   from the hidden multilayer commitments and recover the live cells. Account for collapsing,
    shared setup, response and compression paths, readout loss, incompatible
    openings and the extractor's concrete time and query budgets.
    Instantiate a reviewed p275 parameter certificate and retain explicit

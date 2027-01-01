@@ -27,6 +27,18 @@ variable {l low high : E → Array E}
 
 open Reduction.Projection (Public suffix main pathFold pathMain publicData)
 
+variable {κ : Type} [ShellTape κ]
+
+def imageTerms (c : Second.Public) (point : List E) :=
+  let b := Second.blocks c.h.a
+  let e0 := 5*1024*4
+  let t0 := e0+64*b
+  let g := grid point
+  let dir := eqTable ((c.h.previous.point.drop 2).take 8)
+  let blocks := eqTable (c.h.previous.point.drop 20)
+  shiftedTerms 1024 256 b 32 t0 e0 dir blocks c.radix (readLane .second (Second.seed c.h))
+    g.lo g.hi c.l - outerTerms c.setup 256 t0 e0 (128*b) (64*b) g.lo g.hi c.l
+
 theorem fold_first (h : Header) (c : Claims) (s : Array F)
     (alpha : Degree t a) (lo : Entries q low) (hi : Entries r high) :
     Degree (1888*t+(q+r)) (fun x => pathFold (first h c s (a x)) ⟨low x, high x⟩) := by
@@ -34,7 +46,7 @@ theorem fold_first (h : Header) (c : Claims) (s : Array F)
   let dir := eqTable ((h.q.point.drop 2).take 8)
   let blocks := eqTable (h.q.point.drop (10+w.log2))
   let rad := powers (Reduction.Projection.scalar 65536) 8
-  let bank := (Array.range w).map (lane (seed h.x h.q h.opening))
+  let bank := (Array.range w).map (readLane .first (seed h.x h.q h.opening))
   exact shifted_degree (le_refl 1024) (le_refl 256) w 8 (112*w) (96*w)
     dir blocks rad (fun i => bank[i]!) alpha.bank lo hi
 
@@ -46,7 +58,7 @@ theorem outer_first (h : Header) (c : Claims) (s : Array F)
 
 theorem image_second (h : Second.Header) (c : Claims) (s : Array F)
     {xs : E → List E} (alpha : Degree t a) (pt : Path n xs) :
-    Degree (1888*t+n) (fun x => Second.imageTerms (second h c s (a x)) (xs x)) := by
+    Degree (1888*t+n) (fun x => imageTerms (second h c s (a x)) (xs x)) := by
   obtain ⟨i,j,eq,left,right⟩ := pt.cut 8
   let b := Second.blocks h.a
   let e0 := 5*1024*4
@@ -55,7 +67,7 @@ theorem image_second (h : Second.Header) (c : Claims) (s : Array F)
   let blocks := eqTable (h.previous.point.drop 20)
   let rad := powers (Reduction.Projection.scalar 16) 32
   have folded := shifted_degree (le_refl 1024) (le_refl 256) b 32 t0 e0
-    dir blocks rad (Second.lane (Second.seed h)) alpha.bank left.entries right.entries
+    dir blocks rad (readLane .second (Second.seed h)) alpha.bank left.entries right.entries
   have paths := outer_degree s (le_refl 256) t0 e0 (128*b) (64*b) alpha.bank left.entries right.entries
   rw [← eq]
   exact folded.sub paths

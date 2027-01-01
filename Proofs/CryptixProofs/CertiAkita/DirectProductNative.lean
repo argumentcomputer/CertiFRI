@@ -34,6 +34,9 @@ variable {W U V : Type} [Fintype W] [Fintype U] [Fintype V] (P : Plan W U V)
     (A : Prover Space Digest64 W) (Q : ℕ) (pin : Sequential.Public) (front : Front)
     (input : W → Packet) (later : W → Hash → TraceLine.Claim → Prop)
 
+section
+variable {κ : Type} [ShellTape κ]
+
 def recordBoth : Trial ((W × U) × V) where
   verifier := pipeline front
   input w := input (forget w)
@@ -54,6 +57,9 @@ def continued (w : W) (H : Hash) :=
   pin.input = some (input w).x ∧
   ∃ c, Sequential.execute (pipeline front) (input w) H = some c ∧ later w H c
 
+end
+
+open scoped NativeTape in
 omit [Fintype W] in
 theorem concrete_event (w : W) :
     continued pin front input later w blake ↔
@@ -61,6 +67,8 @@ theorem concrete_event (w : W) :
   apply and_congr_right
   intro ok
   simp only [native_iff ok,Sequential.ran_iff]
+
+variable {κ : Type} [ShellTape κ]
 
 theorem native_recovery {x : Input} (valid : pin.input = some x)
     (room : 2*(2*P.radius) < QuadField.p) :

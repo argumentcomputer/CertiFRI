@@ -11,6 +11,8 @@ positions contribute.
 noncomputable section
 namespace Cryptix.CertiAkita.Direct.Product.Fold
 
+variable {κ : Type} [ShellTape κ]
+
 open QuadField (E F L model)
 open Reduction (Claims Header)
 open Reduction.Projection (eqTable powers sum scale Grid grid rowDot rotate pathFold pathMain)

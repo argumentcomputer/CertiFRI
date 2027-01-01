@@ -13,6 +13,8 @@ separate obligation to interpret their coefficients as fold rows.
 noncomputable section
 namespace Cryptix.CertiAkita.Direct.Product
 
+variable {κ : Type} [ShellTape κ]
+
 open QuadField (E F K L model)
 open QuadCube (basis)
 open Reduction (Claims)

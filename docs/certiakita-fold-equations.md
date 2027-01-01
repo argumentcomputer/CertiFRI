@@ -1,5 +1,9 @@
 # CertiAkita direct fold equations
 
+The [signed-fold reduction](certiakita-signed-folds.md) extends this
+fixed-tape result with the signed challenge probabilities, concrete
+integer response bounds and four fresh-run comparisons.
+
 ## What the pinned theorem establishes
 
 [Fold.pinned_reduction](../Proofs/CryptixProofs/CertiAkita/DirectFoldPinned.lean)
@@ -57,8 +61,9 @@ use the same setup prefix. Their binary matrices read exactly the
 73,728 suffix entries from each registered array. The
 [response equations](../Proofs/CryptixProofs/CertiAkita/DirectFoldResponseEquations.lean)
 use a shared quadratic-field tensor for both row groups in each fold.
-Its relation to a bounded integer response for extraction still needs
-proof.
+The [base-field decoding](../Proofs/CryptixProofs/CertiAkita/DirectSignedResponse.lean)
+and [centered bounds](../Proofs/CryptixProofs/CertiAkita/DirectSignedResponseBound.lean)
+now identify the physical response entries.
 
 ## Why the first scalar is no longer an independent obligation
 
@@ -108,8 +113,9 @@ distinguishes a missing original commitment from a wrong decoded
 partial image. Equal H payloads and distinct decoded images give a
 same-setup row disagreement. With a different H payload, either F
 has a row disagreement or its entire recovered path agrees with
-the canonical one. The latter branch still needs a signed-challenge
-argument. The coefficient difference radii for the main rows are
+the canonical one. The [signed branch argument](../Proofs/CryptixProofs/CertiAkita/DirectSignedBranches.lean)
+now reduces the latter case to a bounded response disagreement or a
+charged prediction event. The coefficient difference radii for the main rows are
 65,535 for the first fold and 15 for the child. Both bit stages have
 radius 1. These are algebraic bounds with no hardness estimate.
 
@@ -122,7 +128,7 @@ resource-bounded game limit. These alternative bounds must not be
 counted twice.
 
 The plan, useful labels, live decoder, numerical failure bounds,
-concrete response extraction and reviewed computational assumptions
+adversarial extraction and reviewed computational assumptions
 are open. So are the arithmetic and remaining oracle costs, the
 compact terminal, the production Route D objects and the separate
 Route B privacy theorem. See [direct status](certiakita-direct-qrom.md)

@@ -63,8 +63,18 @@ def matrix₁ (pub : Reduction.Projection.Public) (xs : List E) :=
   mult * main pub (grid rest) (eqTable (rest.take 10)) (eqTable (rest.drop 10)) +
     suffix pub.l pub.setup (bit xs (36864*pub.h.x.profile.width))
 
+variable {κ : Type} [ShellTape κ]
+
+def evalSecond (c : Second.Public) (xs : List E) :=
+  let count := Second.mainCount c.h.a / 4
+  let atBit := bit xs count
+  let rho := grid c.claims.point
+  let bitEval := sum 73728 fun i => atBit i * rho.get (count+i)
+  Second.response c xs + imageTerms c xs - laneWeight c.l xs * agree xs c.claims.point count +
+    suffix c.l c.setup atBit - c.l[1889]! * bitEval
+
 def matrix₂ (pub : Second.Public) (xs : List E) :=
-  Second.response pub xs + Second.imageTerms pub xs +
+  Second.response pub xs + imageTerms pub xs +
     suffix pub.l pub.setup (bit xs (Second.mainCount pub.h.a / 4))
 
 private theorem rearrange (a b c d : E) : a-b+c-d = (a+c)-(b+d) := by
@@ -78,7 +88,7 @@ theorem split_first (pub : Reduction.Projection.Public) (xs : List E) :
   rearrange _ _ _ _
 
 theorem split_second (pub : Second.Public) (xs : List E) :
-    Second.evaluate pub xs =
+    evalSecond pub xs =
       matrix₂ pub xs - checkWeight pub.l pub.claims xs (Second.mainCount pub.h.a / 4) :=
   rearrange _ _ _ _
 

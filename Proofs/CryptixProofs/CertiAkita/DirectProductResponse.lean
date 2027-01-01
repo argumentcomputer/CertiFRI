@@ -1,3 +1,4 @@
+import CryptixProofs.CertiAkita.DirectSignedTape
 import CryptixProofs.CertiAkita.DirectProductRotate
 
 /-!
@@ -90,8 +91,11 @@ theorem response_degree (setup : Array F) {d : ℕ} (dim : d ≤ 1024) (m limbs 
   exact ((img.add (Degree.byConst (factor i) cd)).mul
     (weighted_digits radix hi (limbs*i) limbs)).mono (Nat.add_assoc (1888*t) q r).le
 
-def first (h : Header) (claims : Claims) (s : Array F) (x : E) :=
-  Reduction.Projection.publicData h claims s x
+variable {κ : Type} [ShellTape κ]
+
+def first (h : Header) (claims : Claims) (s : Array F) (x : E) : Reduction.Projection.Public :=
+  ⟨h,claims,s,bank x,powers (Reduction.Projection.scalar 65536) 8,
+    (Array.range h.x.profile.width).map (readLane .first (seed h.x h.q h.opening))⟩
 
 def second (h : Second.Header) (claims : Claims) (s : Array F) (x : E) :=
   Second.publicData h claims s x

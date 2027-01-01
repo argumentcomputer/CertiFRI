@@ -12,6 +12,8 @@ the lower matrix identity for every batching scalar.
 noncomputable section
 namespace Cryptix.CertiAkita.Direct.Product
 
+variable {κ : Type} [ShellTape κ]
+
 open QuadField (E F K L model)
 open QuadCube (basis)
 open Reduction (Claims)

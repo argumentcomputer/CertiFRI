@@ -41,6 +41,7 @@ open Cryptix.CertiAkita.Direct.Sequential (Packet Surround Evaluation Book Recor
 
 variable {front : Front} {b : Packet} {H : Hash}
 
+variable {κ : Type} [ShellTape κ] in
 theorem issued_first {h : Reduction.Header}
     (ok : start (pipeline front) b H = some h) :
     h.x = b.x ∧ Ready (shape .first b.x.profile) h.rangeContext := by
@@ -67,6 +68,8 @@ theorem measured_size {s : Shape} {h : Reduction.RangeContext} {bs : ByteArray} 
   split at ok
   · next guard => exact guard.2
   · cases ok
+
+open scoped NativeTape
 
 theorem entry_blake (front : Front) (b : Packet) :
     Sequential.first (pipeline front) b blake =

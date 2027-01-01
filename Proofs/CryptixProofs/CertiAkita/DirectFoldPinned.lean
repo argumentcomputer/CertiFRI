@@ -57,6 +57,9 @@ def Relation (v : Sequential.Public) (front : Front) (b : Packet) :=
 variable {W : Type} (pin : Sequential.Public) (front : Front) (input : W → Packet)
     (later : W → Hash → TraceLine.Claim → Prop)
 
+section
+variable {κ : Type} [ShellTape κ]
+
 def Failure (w : W) (H : Hash) :=
   Readout.continued pin front input later w H ∧ ¬Relation pin front (input w)
 
@@ -66,6 +69,11 @@ theorem failure_eq :
   apply propext
   unfold Failure Unexplained Relation
   exact and_congr_right fun cont => by rw [and_iff_right (statement cont.1)]
+
+end
+
+section
+open scoped NativeTape
 
 theorem byte_failure (w : W) :
     Failure pin front input later w blake ↔
@@ -82,6 +90,9 @@ theorem byte_count (w : W) (ok : Readout.continued pin front input later w blake
   obtain ⟨_,_,_,_,_,_,_,_,_,count⟩ := Sequential.scope fixed ran
   exact count
 
+end
+
+variable {κ : Type} [ShellTape κ]
 variable [Fintype W] {U V : Type} [Fintype U] [Fintype V] (P : Plan W U V)
     (live : U → V → Array F) (A : Prover Space Digest64 W) (Q : ℕ)
 

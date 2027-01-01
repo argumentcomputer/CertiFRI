@@ -14,6 +14,8 @@ the entire carried F path is already the canonical one.
 noncomputable section
 namespace Cryptix.CertiAkita.Direct.Product.Fold
 
+variable {κ : Type} [ShellTape κ]
+
 open QuadField (E F K L model)
 open Reduction.Projection (eqTable powers sum scale Grid grid rowDot rotate)
 open QuadSuccessor.Radix16.Fusion (transpose geometric)

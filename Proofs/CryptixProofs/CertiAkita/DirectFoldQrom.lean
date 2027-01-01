@@ -30,14 +30,18 @@ open scoped Classical
 variable {W : Type} (pin : Sequential.Public) (front : Front) (input : W → Packet)
     (later : W → Hash → TraceLine.Claim → Prop)
 
+variable {κ : Type} [ShellTape κ] in
 def Unexplained (w : W) (H : Hash) :=
   Readout.continued pin front input later w H ∧ ¬∃ cells, Application front (input w) cells
 
+open scoped NativeTape in
 theorem native_event (w : W) :
     Unexplained pin front input later w blake ↔
     (pin.input = some (input w).x ∧ ∃ c, pin.native front (input w) = some c ∧ later w blake c) ∧
       ¬∃ cells, Application front (input w) cells := by
   rw [Unexplained,Readout.concrete_event]
+
+variable {κ : Type} [ShellTape κ]
 
 def Residual (B : Book) (cells : W → Hash → Array F) (w : W) (H : Hash) :=
   pin.input = some (input w).x ∧ ∃ r, Ran (pipeline front) (input w) H r ∧

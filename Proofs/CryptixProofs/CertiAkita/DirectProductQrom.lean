@@ -12,6 +12,8 @@ may be correlated with the whole oracle.
 noncomputable section
 namespace Cryptix.CertiAkita.Direct.Product
 
+variable {κ : Type} [ShellTape κ]
+
 open QuadField (E F K L model)
 open QuadCube (basis)
 open Reduction (Claims)

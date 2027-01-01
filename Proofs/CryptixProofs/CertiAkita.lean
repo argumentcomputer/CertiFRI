@@ -215,11 +215,21 @@ import CryptixProofs.CertiAkita.DirectAudit
 import CryptixProofs.CertiAkita.DirectExtractAudit
 import CryptixProofs.CertiAkita.DirectProductAudit
 import CryptixProofs.CertiAkita.DirectFoldAudit
+import CryptixProofs.CertiAkita.DirectSignedAudit
 
 /-!
 # CertiAkita extraction and quantum oracle bounds
 
-`Direct.Product.Fold.pinned_reduction` bounds an unexplained
+`Direct.Product.Physical.pinned_fresh` puts both signed challenge
+tapes, both range and product arguments and the trace switch on
+one physical oracle. `Physical.byte_event` connects the statement
+to the BLAKE2b-512 reader. `Physical.pinned_charged` meters the
+single-outcome disagreement game. The two fresh commitment runs
+and two fresh signed comparisons retain their own costs. The
+terminal opening and readout losses remain explicit.
+
+`Direct.Product.Fold.pinned_reduction` conditions on a fixed signed
+tape and bounds an unexplained
 continuation of the full-width reader. It derives the first successor
 evaluation from the carried partial image. The two conditional
 disagreement costs, disturbance and measured endpoint failures remain

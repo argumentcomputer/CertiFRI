@@ -13,6 +13,8 @@ the evaluation before the line and both matrix identities.
 noncomputable section
 namespace Cryptix.CertiAkita.Direct.Product.Readout
 
+variable {κ : Type} [ShellTape κ]
+
 open QuadField (E F L)
 open DigitCheck (Edge Shape Ready Ticket Register)
 open Cryptix.CertiAkita.Direct.Sequential (Packet Surround Record Book Ran)

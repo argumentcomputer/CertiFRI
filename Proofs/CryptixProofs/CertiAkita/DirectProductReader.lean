@@ -55,6 +55,9 @@ def right (b : Packet) (h : Second.Header) (c : Claims) : Option Request := do
     c.point.length = Second.variables h.a ∧ raw.size = Second.productBytes h.a)
   return ⟨.carried h c s,b.second.extract b.k b.l,raw⟩
 
+section
+variable {κ : Type} [ShellTape κ]
+
 def process₁ (H : Hash) (b : Packet) (h : Reduction.Header) (c : Claims) :
     Option Evaluation := do
   let r ← left b h c
@@ -74,6 +77,10 @@ theorem unmasked (p : Instance) (sc raw : ByteArray) (H : Hash) :
   apply run_local
   intro z active
   exact OracleSplit.outside _ (separate active) H
+
+end
+
+open scoped NativeTape
 
 theorem replay_first (h : Reduction.Header) (c : Claims) (s : Array F) (sc raw : ByteArray)
     (good : Ready (shape .first h.x.profile) h.rangeContext)

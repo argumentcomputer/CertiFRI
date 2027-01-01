@@ -42,13 +42,15 @@ def image : Instance → Image
   | .source h _ _ => h.next
   | .carried h _ _ => h.next
 
+variable {κ : Type} [ShellTape κ]
+
 def initial : Instance → E → E
   | .source h c s, a => Reduction.Projection.target (first h c s a)
   | .carried h c s, a => Second.target (second h c s a)
 
 def publicWeight : Instance → E → List E → E
   | .source h c s, a => Reduction.Projection.evaluate (first h c s a)
-  | .carried h c s, a => Second.evaluate (second h c s a)
+  | .carried h c s, a => evalSecond (second h c s a)
 
 def target : Instance → E → E
   | .source h c s, a => target₁ (first h c s a)
